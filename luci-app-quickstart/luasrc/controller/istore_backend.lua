@@ -13,7 +13,6 @@ local BLOCKSIZE = 2048
 local ISTOREOS_SOCKET = "/var/run/quickstart/http.sock"
 
 function index()
-	entry({"admin", "nas"}, firstchild(), _("NAS") , 45).dependent = false
     entry({"istore"}, call("istore_backend")).leaf=true
 end
 
