@@ -45,6 +45,7 @@ jobs:
           node --check preview/mock.js
           node --check preview/demo.js
           node --check htdocs/luci-static/carbon/carbon.js
+          node --check htdocs/luci-static/carbon/topology.js
           node --check htdocs/luci-static/carbon/brands.js
           for f in htdocs/luci-static/carbon/i18n/*.js; do node --check "$f"; done
       - name: Build static demo

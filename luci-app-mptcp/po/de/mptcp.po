@@ -45,6 +45,10 @@ msgstr ""
 "Ein Gewicht >100 macht ein WAN attraktiver, ein Gewicht <100 weniger "
 "attraktiv. Maximal 256."
 
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:354
+msgid "A WAN gets back to a better state only once its score is this much below the threshold."
+msgstr ""
+
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp_diagnostics.js:74
 msgid "ADD_ADDR echo failed to send"
 msgstr "ADD_ADDR-Echo konnte nicht gesendet werden"
@@ -97,10 +101,18 @@ msgstr "Alle Schnittstellen überlagert, eingehend und ausgehend getrennt"
 msgid "All interfaces – combined view"
 msgstr "Alle Schnittstellen - kombinierte Ansicht"
 
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:350
+msgid "An MPTCP connection opens its additional subflows once it has sent and received this much data. 0 opens them at once."
+msgstr ""
+
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/multipath.js:425
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/multipath.js:618
 msgid "Average"
 msgstr "Durchschnitt"
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:253
+msgid "BBR loss tolerance"
+msgstr ""
 
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:134
 msgid "BPF schedulers (not available on all platforms):"
@@ -195,6 +207,34 @@ msgstr "Schließ-Zeitlimit (s)"
 msgid "Congestion Control"
 msgstr "Überlauf-Steuerung"
 
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:356
+msgid "Congestion check interval (s)"
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:355
+msgid "Congestion hold time (s)"
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:354
+msgid "Congestion hysteresis"
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:352
+msgid "Congestion score (0-100, computed by omr-metrics) at which the subflows of a WAN go backup. 0 disables."
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:353
+msgid "Congestion score at which the subflows of a WAN are closed. Must be above the backup score. 0 disables."
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:352
+msgid "Congestion score for backup"
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:353
+msgid "Congestion score to close subflows"
+msgstr ""
+
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:366
 msgid "Consecutive segments that should be sent for round robin"
 msgstr ""
@@ -221,6 +261,10 @@ msgstr "Zähler"
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/multipath.js:614
 msgid "Current"
 msgstr "Aktuell"
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:254
+msgid "Default (2%)"
+msgstr ""
 
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp_dscp_routing.js:117
 #: luci-app-mptcp/root/usr/share/luci/menu.d/luci-app-mptcp.json:36
@@ -497,6 +541,30 @@ msgstr "JOIN-Versuche mit unbekanntem Token"
 msgid "JOIN request rejected by the path manager"
 msgstr "JOIN-Anfrage vom Pfadmanager abgelehnt"
 
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:351
+msgid "Join delay (s)"
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:350
+msgid "Join threshold (kB)"
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:356
+msgid "Metered WANs"
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:356
+msgid "WANs that carry a connection only once it has moved the metered threshold, or when its own WAN is down or congested. Needs omr-metrics."
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:356
+msgid "Metered threshold (kB)"
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:356
+msgid "An MPTCP connection uses the metered WANs like the others once it has sent and received this much data. 0 uses them at once."
+msgstr ""
+
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp_diagnostics.js:313
 msgid "Kernel MPTCP configuration"
 msgstr "MPTCP-Kernelkonfiguration"
@@ -610,6 +678,10 @@ msgstr "Übertragungswiederholungen auf MPTCP-Ebene"
 msgid "MPTCP-level zero-window probes"
 msgstr "Zero-Window-Sondierungen auf MPTCP-Ebene"
 
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:295
+msgid "MPTCPd"
+msgstr ""
+
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:290
 msgid "MPTCPd Address annoucement flags"
 msgstr "MPTCPd-Flags für Adressankündigungen"
@@ -637,6 +709,10 @@ msgstr "Maximale Subflows"
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/multipath.js:80
 msgid "Mbit/s"
 msgstr "MBit/s"
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:355
+msgid "Minimum seconds a WAN stays in a worse state before it recovers."
+msgstr ""
 
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:188
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp_dscp_routing.js:135
@@ -773,6 +849,10 @@ msgstr "Ausgehend - alle Schnittstellen"
 msgid "Pacing rate"
 msgstr "Taktungsrate"
 
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:253
+msgid "Packet loss rate above which BBR stops increasing its rate. Raise it for radio links (4G/5G, fixed wireless, satellite) that lose packets without being congested. Also applied on the server."
+msgstr ""
+
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:230
 msgid "Path Manager type"
 msgstr "Typ des Pfadmanagers"
@@ -866,6 +946,14 @@ msgstr "SYN-Wiederholungen vor dem TCP-Fallback"
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp_diagnostics.js:303
 msgid "Scheduler"
 msgstr "Scheduler"
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:351
+msgid "Seconds after which an MPTCP connection opens its additional subflows, whatever it moved. 0 turns this off."
+msgstr ""
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:356
+msgid "Seconds between two reads of the omr-metrics congestion scores."
+msgstr ""
 
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp_diagnostics.js:54
 msgid "Segments received outside the MPTCP mapping window"
@@ -1047,6 +1135,10 @@ msgstr ""
 "von mqvpn verwendet — derselbe Wert gilt für Upload und Download "
 "(automatisch zum Gateway gespiegelt). Anders als die DSCP-Zuordnungen oben "
 "ist das Gewicht ein einzelner Wert je WAN, nicht je Verkehrsklasse."
+
+#: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp.js:295
+msgid "Used with the userspace path manager only."
+msgstr ""
 
 #: luci-app-mptcp/htdocs/luci-static/resources/view/mptcp/mptcp_diagnostics.js:297
 msgid "Userspace"
