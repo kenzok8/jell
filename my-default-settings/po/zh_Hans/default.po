@@ -7,6 +7,9 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Generator: Weblate 4.5-dev\n"
 
+msgid "Home"
+msgstr "首页"
+
 msgid "Processor"
 msgstr "处理器"
 
