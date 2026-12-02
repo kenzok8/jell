@@ -15,9 +15,9 @@ override VERSION:=$(if $(PKG_RELEASE),$(PKG_VERSION)-r$(PKG_RELEASE),$(PKG_VERSI
 
 LUCI_TITLE:=LuCI support for Pushbot
 LUCI_PKGARCH:=all
-# 核心依赖：luci-base（界面）、curl/jq（推送 JSON 解析）、iputils-arping（在线检测）
+# 核心依赖：luci-base（界面）、curl/jq（推送 JSON 解析）、iputils-arping（在线检测）、coreutils-timeout（PVE 温度采集）
 # iw（无线检测）、wrtbwmon/nlbwmon（流量统计）为可选功能，x86 上用户可选择不使用，不强制
-LUCI_DEPENDS:=+luci-base +iputils-arping +curl +jq
+LUCI_DEPENDS:=+luci-base +iputils-arping +curl +jq +coreutils-timeout
 
 # 汉化包（luci-i18n-*) 版本与主包保持同步
 PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)
