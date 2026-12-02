@@ -1,12 +1,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=routelinkd
-PKG_VERSION:=1.1.1
+PKG_VERSION:=1.0.0
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
 PKG_SOURCE_URL:=https://github.com/tsix2019/RouteLink/releases/download/agent-v$(PKG_VERSION)
-PKG_HASH:=skip
+PKG_HASH:=83c1b67e162ec650e87fe28442679570fc570b3bb6169ddd680981abcd088707
 
 PKG_MAINTAINER:=Yongjun Tang <tsix2019@gmail.com>
 PKG_LICENSE:=MIT

@@ -97,7 +97,7 @@ endef
 define Download/openssl-compat
   FILE:=$(OPENSSL_COMPAT_SOURCE)
   URL:=https://www.openssl.org/source/old/1.1.1
-  HASH:=skip
+  HASH:=$(OPENSSL_COMPAT_HASH)
 endef
 $(eval $(call Download,extra))
 $(eval $(call Download,openssl-compat))

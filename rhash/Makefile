@@ -10,7 +10,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/rhash/RHash/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=9f6019cfeeae8ace7067ad22da4e4f857bb2cfa6c2deaa2258f55b2227ec937a
 
 PKG_LICENSE:=0BSD
 PKG_LICENSE_FILES:=COPYING

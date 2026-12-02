@@ -11,7 +11,7 @@ PKG_RELEASE:=2
 PKG_SOURCE:=cryptopp$(subst .,,$(PKG_VERSION)).zip
 PKG_SOURCE_URL:=https://github.com/weidai11/cryptopp/releases/download/CRYPTOPP_$(subst .,_,$(PKG_VERSION))/ \
 		https://www.cryptopp.com/
-PKG_HASH:=skip
+PKG_HASH:=4cc0ccc324625b80b695fcd3dee63a66f1a460d3e51b71640cdbfc4cd1a3779c
 
 PKG_LICENSE:=BSL-1.0
 PKG_LICENSE_FILES:=License.txt

@@ -25,7 +25,7 @@ include $(INCLUDE_DIR)/package.mk
 define Download/xr819
   FILE:=xr819.tar.bz2
   URL:=https://github.com/melsem/openwrt-lede_xradio-xr819_soc-audio/raw/master/firmware/
-  HASH:=skip
+  HASH:=bc9bae512267e04b6d00ffe18fe68a4181c9a5af35f765dfbabdeedd28c8f4f7
 endef
 $(eval $(call Download,xr819))
 

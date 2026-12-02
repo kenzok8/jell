@@ -17,13 +17,13 @@ PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_SOURCE_SUBDIR)
 ifeq ($(PKG_UPSTREAM_GITHASH),)
   PKG_SOURCE_URL:=https://codeload.github.com/EHfive/einat-ebpf/tar.gz/refs/tags/v$(PKG_UPSTREAM_VERSION)?
   PKG_SOURCE:=$(PKG_SOURCE_SUBDIR).tar.gz
-  PKG_HASH:=skip
+  PKG_HASH:=24bfa2346bc7de38626d2873aae5cacd95ba686d2fff8e37adaaef52d7b69847
 else
   PKG_SOURCE_PROTO:=git
   PKG_SOURCE_URL:=https://github.com/EHfive/einat-ebpf.git
   PKG_SOURCE_VERSION:=$(PKG_UPSTREAM_GITHASH)
   PKG_SOURCE:=$(PKG_SOURCE_SUBDIR)-$(PKG_SOURCE_VERSION).tar.gz
-  PKG_MIRROR_HASH:=skip
+  PKG_MIRROR_HASH:=6cc83cb1fb80896bb4c3d364d88e6009de0f05cf77373f1f18b1181057b6eff5
 endif
 
 PKG_MAINTAINER:=Anya Lin <hukk1996@gmail.com>

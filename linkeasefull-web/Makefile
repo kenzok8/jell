@@ -37,35 +37,35 @@ define Download/linkeasefull-web-archive
 	URL:=$(LINKEASE_WEB_SOURCE_URLS)
 	URL_FILE:=desktop-shell.web.zip
 	FILE:=$(LINKEASE_WEB_ARCHIVE_DOWNLOAD)
-	HASH:=skip
+	HASH:=455d2c5165ffcd6a9e3d6b0cf6cf7f59d3526d8b86fc2abb945e83358e492ae4
 endef
 
 define Download/linkeasefull-nas-archive
 	URL:=$(LINKEASE_WEB_SOURCE_URLS)
 	URL_FILE:=linkease-nas-web.zip
 	FILE:=$(LINKEASE_NAS_ARCHIVE_DOWNLOAD)
-	HASH:=skip
+	HASH:=b25737855e8014f2c90ee4af586b77d2091f21ec600438729f0cb3aeaffbbd3a
 endef
 
 define Download/linkeasefull-nas-registration
 	URL:=$(LINKEASE_WEB_SOURCE_URLS)
 	URL_FILE:=device-binding.json
 	FILE:=$(LINKEASE_NAS_REGISTRATION_DOWNLOAD)
-	HASH:=skip
+	HASH:=2afdedd24ceca57ff3dbc08b31e1fd1a6963370d84bd498b5ed92ed79948eaff
 endef
 
 define Download/linkeasefull-web-release-set
 	URL:=$(LINKEASE_WEB_SOURCE_URLS)
 	URL_FILE:=release-set.json
 	FILE:=$(LINKEASE_WEB_RELEASE_SET_DOWNLOAD)
-	HASH:=skip
+	HASH:=8af578e5899e7c06f7af3cd85b451ddba9ee2ebd7d8e73b34e72ae987c7b9847
 endef
 
 define Download/linkeasefull-web-package
 	URL:=$(LINKEASE_WEB_SOURCE_URLS)
 	URL_FILE:=package.json
 	FILE:=$(LINKEASE_WEB_PACKAGE_DOWNLOAD)
-	HASH:=skip
+	HASH:=d57b73cb0019fe47d3c49910b9ec644a0b88d0390b5b5aead2446be32921f976
 endef
 
 define Package/$(PKG_NAME)

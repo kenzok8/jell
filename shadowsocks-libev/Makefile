@@ -20,7 +20,7 @@ PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/shadowsocks/shadowsocks-libev.git
 PKG_SOURCE_DATE:=2026-02-09
 PKG_SOURCE_VERSION:=50f1ae54f737aa66f8edba05bdbf7250ff7f8a60
-PKG_MIRROR_HASH:=skip
+PKG_MIRROR_HASH:=d5bdcbeb40f65b55f54dad2aea329fa0001f5e0de01df9868e8b30b7f7fb1cc9
 
 PKG_MAINTAINER:=Yousong Zhou <yszhou4tech@gmail.com>
 

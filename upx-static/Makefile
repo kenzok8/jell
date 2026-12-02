@@ -39,25 +39,25 @@ PKG_SOURCE_URL:=https://github.com/upx/upx/releases/download/$(PKG_SOURCE_VERSIO
 
 # AUTO-GENERATED HASHES BEGIN
 ifeq ($(UPX_ARCH),amd64)
-  PKG_HASH:=skip
+  PKG_HASH:=a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad
 else ifeq ($(UPX_ARCH),i386)
-  PKG_HASH:=skip
+  PKG_HASH:=857cecd35df49decddeb5a15be538f7428ba8a99bfd75ffb248eddb0114bda7e
 else ifeq ($(UPX_ARCH),arm64)
-  PKG_HASH:=skip
+  PKG_HASH:=e227cff8f0458b9754c9fa8747d094237b34be0ad5466d6fc89d7cee542963a8
 else ifeq ($(UPX_ARCH),arm)
-  PKG_HASH:=skip
+  PKG_HASH:=5c4331aecddb5aeea5151f7ba08d2465fa280d84caea9bd6d3eb5d7ae545b143
 else ifeq ($(UPX_ARCH),armeb)
-  PKG_HASH:=skip
+  PKG_HASH:=300110e552a7815e26d7c25893848005fcae512985df127a700eb50cb6ebfc6c
 else ifeq ($(UPX_ARCH),mipsel)
-  PKG_HASH:=skip
+  PKG_HASH:=2e6832c3e1c8c5ef7ab6b3dcb50dc862a46b08c536310c38381ad3f808abe910
 else ifeq ($(UPX_ARCH),mips)
-  PKG_HASH:=skip
+  PKG_HASH:=275e69d452d7cddafe9ac1a1b70b56be2126e1c0e94047788fde400acc78e2cb
 else ifeq ($(UPX_ARCH),powerpc)
-  PKG_HASH:=skip
+  PKG_HASH:=56680a917041074ca92326ef6ef0d572f131c4551b1a4f2c1fb2eed78ffdbc80
 else ifeq ($(UPX_ARCH),powerpc64le)
-  PKG_HASH:=skip
+  PKG_HASH:=df5e2e23d6cac2f8da4d8a79863d833bdd813f0199887e1975f3219c6fdb72bc
 else ifeq ($(UPX_ARCH),riscv64)
-  PKG_HASH:=skip
+  PKG_HASH:=b24e2d981150d205267405f563938afd9ee6ae130c5c9cb8cb7be883414552fc
 else
   $(error Unsupported UPX_ARCH '$(UPX_ARCH)' for upx-static)
 endif

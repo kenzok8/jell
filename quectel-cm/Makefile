@@ -7,7 +7,7 @@ PKG_RELEASE:=1
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/quectel-open-source/Quectel_QConnectManager_Linux
 PKG_SOURCE_VERSION:=170ed7177cc3beb831bc85571aad956492ff7e7e
-PKG_MIRROR_HASH:=skip
+PKG_MIRROR_HASH:=73961dc3bd0086ff7b75937cb446d39d1046b7bfd438a6c7fea6e9a6afbf21dc
 
 include $(INCLUDE_DIR)/package.mk
 

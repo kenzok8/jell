@@ -11,7 +11,7 @@ PKG_RELEASE:=1
 PKG_SOURCE:=dae-src-2026.11.28-2d74a9d47178.tar.gz
 PKG_SOURCE_URL:=https://github.com/kenzok8/openwrt-daede/releases/download/dae-src
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
-PKG_HASH:=skip
+PKG_HASH:=2d74a9d47178f64fead2bb3fb21020c30f5b9c500480907af7e67a1e9923922c
 
 PKG_LICENSE:=AGPL-3.0-only
 PKG_LICENSE_FILE:=LICENSE

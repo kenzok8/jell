@@ -33,7 +33,7 @@ define Download/agentflow
 	URL:=https://fw.koolcenter.com/binary/geili/agentflow/releases/server/0.3.5-20261123-bbd3dcf5/
 	URL_FILE:=$(AGENTFLOW_URL_FILE)
 	FILE:=$(AGENTFLOW_DOWNLOAD)
-	HASH:=skip
+	HASH:=$(AGENTFLOW_HASH_$(ARCH))
 endef
 
 define Package/$(PKG_NAME)

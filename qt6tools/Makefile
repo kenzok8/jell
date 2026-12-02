@@ -12,7 +12,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=qttools-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/qt/qttools/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=7a31bba8823a03e68b4c32a8f56a72b517a03615d9fdfb6c035b311074ab1baa
 
 HOST_BUILD_DIR:=$(BUILD_DIR_HOST)/qttools-$(PKG_VERSION)
 

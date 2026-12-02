@@ -8,7 +8,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/AdguardTeam/AdGuardHome/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=4ebc7855bef72880b2aeb0fd0334dc9453160315e2703d218a2f9734986013aa
 PKG_BUILD_DIR:=$(BUILD_DIR)/AdGuardHome-$(PKG_VERSION)
 
 FRONTEND_DEST:=$(PKG_NAME)-frontend-$(PKG_VERSION).tar.gz
@@ -59,7 +59,7 @@ define Download/adguardhome-frontend
 	URL:=$(FRONTEND_URL)
 	URL_FILE:=AdGuardHome_frontend.tar.gz
 	FILE:=$(FRONTEND_DEST)
-	HASH:=skip
+	HASH:=$(FRONTEND_HASH)
 endef
 
 define Build/Prepare

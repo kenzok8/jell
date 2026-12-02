@@ -10,7 +10,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/ccding/go-stun/tar.gz/refs/tags/v$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=19d5fc61422745e9dd2e4c829ad2bcb8571a3383aac1ae651cf0413397ebbe18
 
 PKG_MAINTAINER:=Anya Lin <hukk1996@gmail.com>
 PKG_LICENSE:=Apache-2.0

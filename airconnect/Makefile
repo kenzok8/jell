@@ -12,7 +12,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=AirConnect-$(PKG_VERSION)-src.tar.xz
 PKG_SOURCE_URL:=https://github.com/sbwml/airconnect-src/releases/download/$(PKG_VERSION)/
-PKG_HASH:=skip
+PKG_HASH:=6822fe28b69cf215c86b1caf4a37e2400f390780bbfff9e1e86bae29b3875932
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/AirConnect-$(PKG_VERSION)
 

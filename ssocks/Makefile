@@ -16,7 +16,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/kenzok8/ssocks/tar.gz/$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=5de8ef81c358bc641a5779fccd869d1ed66dea149a9501f452c159f765ea1cd6
 
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=Tianling Shen <cnsztl@immortalwrt.org>

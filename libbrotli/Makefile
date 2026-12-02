@@ -6,7 +6,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=brotli-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/google/brotli/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f
 
 PKG_MAINTAINER:=Konstantine Shevlakov <kosnt.shell@gmail.com>
 PKG_LICENSE:=MIT

@@ -26,7 +26,7 @@ define Download/kaiplus
 	URL:=https://github.com/istoreos/istoreos-app-hub/releases/download/kaiplus-runtime-v$(PKG_VERSION)/
 	URL_FILE:=$(KAIPLUS_URL_FILE)
 	FILE:=$(KAIPLUS_DOWNLOAD)
-	HASH:=skip
+	HASH:=$(KAIPLUS_HASH)
 endef
 
 define Package/kaiplus-sandbox

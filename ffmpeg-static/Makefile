@@ -14,7 +14,7 @@ PKG_VERSION:=0.0.1
 PKG_RELEASE:=69
 PKG_SOURCE:=ffmpeg-binary-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/Carseason/openwrt-packages/releases/download/prebuilt/
-PKG_HASH:=skip
+PKG_HASH:=4dad394ac404672810ffa57d5d79d3ec0c3475f4b6bb788e967df195ca80d3a0
 PKG_BUILD_DIR:=$(BUILD_DIR)/ffmpeg-binary-$(PKG_VERSION)
 
 PKG_BUILD_PARALLEL:=1

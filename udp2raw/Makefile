@@ -10,7 +10,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/wangyu-/udp2raw/tar.gz/$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=fc36e331a859e6b7d033d7f568d63eae8b59104723ccc8abd81ff45b20ebce71
 
 PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE

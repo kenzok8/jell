@@ -10,7 +10,7 @@ PKG_LICENSE_FILES:=LICENSE
 
 PKG_SOURCE_PROTO:=git
 #PKG_SOURCE_URL:=https://github.com/openwrt-develop/mproxy.git
-#PKG_SOURCE_VERSION:=ea3abaa40c901da6bb8e655cde63d3cac28b83ec
+#PKG_SOURCE_VERSION:=0e0e27192e91ff08f4e235065b6b24c642541334
 PKG_SOURCE_URL:=https://github.com/lonsx/mproxy-mod.git
 PKG_SOURCE_VERSION:=ea3abaa40c901da6bb8e655cde63d3cac28b83ec
 

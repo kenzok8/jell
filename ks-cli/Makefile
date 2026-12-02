@@ -10,7 +10,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=ks-cli-binary-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/kspeeder/docker_kspeeder/releases/download/v$(PKG_VERSION)/
-PKG_HASH:=skip
+PKG_HASH:=cadee7d8b2b6b95ca58156163adc6fc11de8606a5d5355e67b59649ce3209614
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/ks-cli-binary-$(PKG_VERSION)
 

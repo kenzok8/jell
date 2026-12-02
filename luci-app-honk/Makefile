@@ -16,7 +16,7 @@ PKG_SOURCE:=doona-776d7f2b-0a44d3d721ad.tar.gz
 HONK_SOURCE_TAG?=source-46124989576
 PKG_SOURCE_URL?=https://github.com/kenzok8/openwrt-honk/releases/download/$(HONK_SOURCE_TAG)
 PKG_SOURCE_SUBDIR:=doona
-PKG_HASH:=skip
+PKG_HASH:=0a44d3d721ad052693b2a2054e1735ecbc61cc4efa0940fa9216d8d6ac089849
 
 -include $(CURDIR)/generated-doona-stage.mk
 

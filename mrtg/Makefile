@@ -14,7 +14,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=http://oss.oetiker.ch/mrtg/pub/
-PKG_MD5SUM:=skip
+PKG_MD5SUM:=ab1c14acc9af4221f459707339f361b3
 
 PKG_INSTALL:=1
 PKG_FIXUP:=autoreconf

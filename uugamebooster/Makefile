@@ -11,13 +11,13 @@ PKG_RELEASE:=2
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION)-$(ARCH).tar.gz
 PKG_SOURCE_URL:=https://uurouter.gdl.netease.com/uuplugin/openwrt-$(ARCH)/v$(PKG_VERSION)/uu.tar.gz?
 ifeq ($(ARCH),aarch64)
-  PKG_HASH:=skip
+  PKG_HASH:=6db33c00d3c90a61b9f4561329295b4cebd5f4a4a09bed94a3d64b850ca653d3
 else ifeq ($(ARCH),arm)
-  PKG_HASH:=skip
+  PKG_HASH:=43ee73e373c33252f9fd0a96fc911badc265afecd5a832bc0dffad7522ea2063
 else ifeq ($(ARCH),mipsel)
-  PKG_HASH:=skip
+  PKG_HASH:=e604867d42eed57e4c288f9c20107f4baada158a9c3ee8226a914469f7f9c171
 else ifeq ($(ARCH),x86_64)
-  PKG_HASH:=skip
+  PKG_HASH:=d75a2934071b3624774c04fd3037bf46153b2ff5a9088017d00ffe86c4c9a951
 endif
 
 PKG_LICENSE:=Proprietary

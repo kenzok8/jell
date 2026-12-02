@@ -6,7 +6,7 @@ PKG_RELEASE:=2
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/denji/cpulimit/tar.gz/$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=c9591df16e1b90be074fb25ee02f706c84f210f8acc7485fd82e2ec211b5c6e5
 
 PKG_BUILD_PARALLEL:=1
 PKG_LICENSE_FILES:=LICENSE

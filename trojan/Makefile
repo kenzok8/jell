@@ -12,7 +12,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=Trojan-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/kenzok8/trojan/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=832e3f134866ef81f144e34345c22df03091cbb90aa1ad7ce5aaee7e61fe6868
 
 PKG_BUILD_PARALLEL:=1
 PKG_BUILD_DEPENDS:=openssl

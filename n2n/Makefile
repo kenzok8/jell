@@ -15,7 +15,7 @@ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 # (eg, the github action calculates the correct overrides for each build)
 PKG_SOURCE_URL:=https://github.com/ntop/n2n
 PKG_SOURCE_VERSION:=66f557af97b9c2ad42537516101fd04df2639ef0
-PKG_MIRROR_HASH:=skip
+PKG_MIRROR_HASH:=ae7bc5f65e32518ef9c742ce218d0a3f2eb968e8b5ade5d8bedc5a3cf3d062fa
 
 # Apply overrides from the build environment
 ifdef N2N_PKG_SOURCE_URL

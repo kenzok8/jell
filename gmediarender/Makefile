@@ -10,7 +10,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/hzeller/gmrender-resurrect/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=639f3a219621fa34bb06ed8bad100f0b90a5f7e99ebd3972ffc01d0d3bf2cc33
 PKG_BUILD_DIR:=$(BUILD_DIR)/gmrender-resurrect-$(PKG_VERSION)
 
 PKG_FIXUP:=autoreconf

@@ -10,7 +10,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/kenzok8/pdnsd/tar.gz/$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=cb65aed5547a217cec5a6356fcb5e81f95a717e13e17f68d761346875feaef9b
 
 PKG_BUILD_PARALLEL:=1
 PKG_INSTALL:=1

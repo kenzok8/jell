@@ -11,24 +11,24 @@ RELEASE_HEAD:=$(PKG_NAME)
 RELEASE_FOOT:=unknown-linux-musl
 ifeq ($(ARCH),aarch64)
     PKG_ARCH:=$(RELEASE_HEAD)-aarch64-$(RELEASE_FOOT)
-    PKG_HASH:=skip
+    PKG_HASH:=3295476b37f549a68906519d3eaecb74bf3b6eaf9094cebb16ee84f0151373c6
 else ifeq ($(ARCH),arm)
     ifeq ($(CONFIG_CPU_TYPE),cortex-a7)
         PKG_ARCH:=$(RELEASE_HEAD)-armv7-$(RELEASE_FOOT)eabihf
-        PKG_HASH:=skip
+        PKG_HASH:=e6f918a072557c50fd0ea950af9a156a9b102af72c1d010ff85d08d13006c54f
     else ifeq ($(CONFIG_CPU_TYPE),cortex-a9)
         PKG_ARCH:=$(RELEASE_HEAD)-armv7-$(RELEASE_FOOT)eabihf
-        PKG_HASH:=skip
+        PKG_HASH:=e6f918a072557c50fd0ea950af9a156a9b102af72c1d010ff85d08d13006c54f
     else
         PKG_ARCH:=$(RELEASE_HEAD)-arm-$(RELEASE_FOOT)eabi
-        PKG_HASH:=skip
+        PKG_HASH:=b6743bc60e1727972ece0fd5acf3a931e5be05cedee6f637e7e3d8c5b8d58f16
     endif
 else ifeq ($(ARCH),x86_64)
     PKG_ARCH:=$(RELEASE_HEAD)-x86_64-$(RELEASE_FOOT)
-    PKG_HASH:=skip
+    PKG_HASH:=a173f5f2d57f45211b68e10ceeddc15b1791077b914fa89747bc705fddc71532
 else
     PKG_SOURCE:=dummy
-    PKG_HASH:=skip
+    PKG_HASH:=dummy
 endif
 
 PKG_LICENSE:=GPL-3.0
@@ -39,7 +39,7 @@ define Download/shadow-tls
 	URL:=https://github.com/ihciah/shadow-tls/releases/download/v$(PKG_VERSION)
 	URL_FILE:=$(PKG_ARCH)
 	FILE:=$(PKG_ARCH)
-	HASH:=skip
+	HASH:=$(PKG_HASH)
 endef
 
 define Package/shadow-tls

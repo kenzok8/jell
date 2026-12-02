@@ -7,7 +7,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=quickstart-netpolicy
-PKG_VERSION:=linkease-runtime-v1.7.7
+PKG_VERSION:=0.2.1-rc20261113
 PKG_RELEASE:=1
 NETPOLICY_TARGET_x86_64:=x86_64-unknown-linux-musl
 NETPOLICY_TARGET_aarch64:=aarch64-unknown-linux-musl
@@ -16,11 +16,11 @@ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION)-$(NETPOLICY_TARGET).tar.gz
 PKG_SOURCE_URL:=https://github.com/istoreos/istoreos-app-hub/releases/download/quickstart-runtime-v0.17.1-rc20261028/
 PKG_HASH_x86_64:=39861c6d508a900d691315b6443f274ea1e283bc3f8c9f9fa91b4e992814a372
 PKG_HASH_aarch64:=ef2dd2c67ce02b945e89c9fbff66650586fb1c1410717b9306e583c4ad53e480
-PKG_HASH:=skip
+PKG_HASH:=$(PKG_HASH_$(ARCH))
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 
 ifeq ($(CONFIG_USE_APK),y)
-PKG_VERSION:=linkease-runtime-v1.7.7
+PKG_VERSION:=$(subst -rc,_rc,$(PKG_VERSION))
 endif
 
 PKG_BUILD_PARALLEL:=1

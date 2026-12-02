@@ -14,7 +14,7 @@ PKG_VERSION:=5.6
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://sourceware.org/systemtap/ftp/releases/
-PKG_HASH:=skip
+PKG_HASH:=29c4a53481591faf2f30086a16a58cadd8a963d540c0b0f10ec464a99003d93c
 
 PKG_BUILD_DIR:=$(KERNEL_BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 PKG_BUILD_DEPENDS:=systemtap/host

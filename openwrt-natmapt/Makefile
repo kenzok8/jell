@@ -19,13 +19,13 @@ PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_SOURCE_SUBDIR)
 ifeq ($(PKG_UPSTREAM_GITHASH),)
   PKG_SOURCE_URL:=https://github.com/heiher/natmap/releases/download/$(PKG_UPSTREAM_VERSION)
   PKG_SOURCE:=$(PKG_SOURCE_SUBDIR).tar.xz
-  PKG_HASH:=skip
+  PKG_HASH:=1b34055b8df2b9bfd79d7fd519dedb6d1cca50e8bcf37b348e3c86760a718c88
 else
   PKG_SOURCE_PROTO:=git
   PKG_SOURCE_URL:=https://github.com/heiher/natmap.git
   PKG_SOURCE_VERSION:=$(PKG_UPSTREAM_GITHASH)
   PKG_SOURCE:=$(PKG_SOURCE_SUBDIR)-$(PKG_SOURCE_VERSION).tar.gz
-  PKG_MIRROR_HASH:=skip
+  PKG_MIRROR_HASH:=d1baa9250ce52cb9f0cac05508705ed4fc14a14a0dbece648a1002f9a95d594b
 endif
 
 PKG_MAINTAINER:=Anya Lin <hukk1996@gmail.com>, Richard Yu <yurichard3839@gmail.com>, Ray Wang <r@hev.cc>

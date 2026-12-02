@@ -6,7 +6,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=rrdtool-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://oss.oetiker.ch/rrdtool/pub/archive
-PKG_HASH:=skip
+PKG_HASH:=3190efea410a6dd035799717948b2df09910f608d72d23ee81adad4cd0184ae9
 PKG_BUILD_DIR:=$(BUILD_DIR)/rrdtool-$(PKG_VERSION)
 
 PKG_LICENSE:=GPL-2.0

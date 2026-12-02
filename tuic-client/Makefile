@@ -23,32 +23,32 @@ include $(INCLUDE_DIR)/package.mk
 
 ifeq ($(ARCH),aarch64)
 	TUIC_ARCH:=tuic-client-aarch64-linux-musl
-	PKG_HASH:=skip
+	PKG_HASH:=$(TUIC_HASH_AARCH64)
 else ifeq ($(ARCH),arm)
 	ARM_CPU_FEATURES:=$(word 2,$(subst +,$(space),$(call qstrip,$(CONFIG_CPU_TYPE))))
 	ifeq ($(ARM_CPU_FEATURES),)
 		TUIC_ARCH:=tuic-client-armv7-linux-musl
-		PKG_HASH:=skip
+		PKG_HASH:=$(TUIC_HASH_ARMV7)
 	else
 		TUIC_ARCH:=tuic-client-armv7-linux-muslhf
-		PKG_HASH:=skip
+		PKG_HASH:=$(TUIC_HASH_ARMV7HF)
 	endif
 else ifeq ($(ARCH),i386)
 	TUIC_ARCH:=tuic-client-i686-linux-musl
-	PKG_HASH:=skip
+	PKG_HASH:=$(TUIC_HASH_I686)
 else ifeq ($(ARCH),x86_64)
 	TUIC_ARCH:=tuic-client-x86_64-linux-musl
-	PKG_HASH:=skip
+	PKG_HASH:=$(TUIC_HASH_X86_64)
 else
 	PKG_SOURCE:=dummy
-	PKG_HASH:=skip
+	PKG_HASH:=dummy
 endif
 
 define Download/tuic-client
 	URL:=https://github.com/Itsusinn/tuic/releases/download/v$(PKG_UPSTREAM_VERSION)/
 	URL_FILE:=$(TUIC_ARCH)
 	FILE:=$(TUIC_ARCH)-$(PKG_UPSTREAM_VERSION)
-	HASH:=skip
+	HASH:=$(PKG_HASH)
 endef
 
 $(eval $(call Download,tuic-client))

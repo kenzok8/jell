@@ -23,7 +23,7 @@ PKG_SOURCE_URL:=https://github.com/timsaya/bandix/releases/download/v$(RUST_BAND
 
 # 修正二进制文件校验值
 ifeq ($(ARCH),aarch64)
-	PKG_HASH:=skip
+	PKG_HASH:=9d3c0266e966b879dd5a1a4471fc5e37925c2d5fb006865e4d4ea53b68d652cc
 else ifeq ($(ARCH),arm) # update.sh skip this tag, do not delete this comment
 	# Ref https://github.com/openwrt/packages/blob/master/lang/rust/rust-values.mk
 
@@ -39,30 +39,30 @@ else ifeq ($(ARCH),arm) # update.sh skip this tag, do not delete this comment
 	endif
 
 	ifeq ($(ARM_CPU_TYPE),arm-armel)
-		PKG_HASH:=skip
+		PKG_HASH:=f8f097dba4978bc6906741304bff4922f20a70d0fd998fffa3a23e2dd67c4d30
 	else ifeq ($(ARM_CPU_TYPE),arm-armhf)
-		PKG_HASH:=skip
+		PKG_HASH:=cc8966d7959d62e575c8fba3ddd38de50be7a8064bba5316e5c3076b141fe90e
 	else ifeq ($(ARM_CPU_TYPE),armv5te-armel)
-		PKG_HASH:=skip
+		PKG_HASH:=5e669f7a7e8094ea34c554945a35e7787458905c5c5b0001043837bb4ebc2b6b
 	else ifeq ($(ARM_CPU_TYPE),armv7-armel)
-		PKG_HASH:=skip
+		PKG_HASH:=8a05b351259e4ff83589cdbcb7c40c06b59e7407b49e207c126caf01d8a77a0b
 	else ifeq ($(ARM_CPU_TYPE),armv7-armhf)
-		PKG_HASH:=skip
+		PKG_HASH:=d35e43ff355b0ea0d197c500565a0cdafebeb60f173e38115280cc5ae7057563
 	else
-		PKG_HASH:=skip
+		PKG_HASH:=dummy
 	endif
 else ifeq ($(ARCH),mips)
-	PKG_HASH:=skip
+	PKG_HASH:=07049c912b0be9904aa32a1e62a68d533f8a752152ccd169b293f251a4e75d1e
 else ifeq ($(ARCH),mipsel)
-	PKG_HASH:=skip
+	PKG_HASH:=5d0a3c20a060d2ecbad2c3bd200cfddd060f28334d2c68e9ae24142e893b4a87
 else ifeq ($(ARCH),powerpc64)
-	PKG_HASH:=skip
+	PKG_HASH:=f58d1b8dfb49d01573ee585f525594bc316399e1d0310dce6e0989ddaec17d92
 else ifeq ($(ARCH),riscv64)
-	PKG_HASH:=skip
+	PKG_HASH:=1428ac0a492e4944c40f641bffccb9fe1cb68cc068edec328ab4ae93267de3d3
 else ifeq ($(ARCH),x86_64)
-	PKG_HASH:=skip
+	PKG_HASH:=a951a64b835fc0eb9c53b3166154fbc067b85f9e6a4a5d6ebdd4282ef7b492dd
 else
-	PKG_HASH:=skip
+	PKG_HASH:=dummy
 endif
 
 # Build an unreleased service with an SDK without changing published hashes:

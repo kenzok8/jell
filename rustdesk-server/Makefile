@@ -11,7 +11,7 @@ PKG_RELEASE:=1
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/rustdesk/rustdesk-server.git
 PKG_SOURCE_VERSION:=a04cdde016751bf97b6be455e647edf7248a9ff9
-PKG_MIRROR_HASH:=skip
+PKG_MIRROR_HASH:=777d1155eebbc6e19149bcbc7b175f212509d2f188f16afae26a6cc7c3a0a961
 
 PKG_MAINTAINER:=Tianling Shen <cnsztl@immortalwrt.org>
 PKG_LICENSE:=AGPL-3.0-only
