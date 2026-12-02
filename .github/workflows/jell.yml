@@ -517,10 +517,77 @@ jobs:
         wget https://github.com/xiechangan123/luci-i18n-xray-zh-cn/raw/main/po/zh-cn/xray.zh-cn.po -P luci-app-xray/po/zh_Hans/
         wget https://github.com/sbwml/luci-app-filemanager/raw/refs/heads/main/po/zh_Hans/filemanager.po -P luci-app-filemanager/po/zh_Hans/
         (
+        # --- jell hash handling: no more PKG_HASH:=skip ---
+        # The blanket sed that rewrote every hash to "skip" has been removed
+        # (see the sed block below). Instead, whenever this loop changes a
+        # package's source (version bump or git commit move), the hash is
+        # recomputed for the NEW source before the Makefile is touched:
+        #  * tarball packages: sha256 of the tarball at the new version URL
+        #    (proven to match upstream, e.g. ipt2socks 1.1.4, ddns-go 6.18.0).
+        #  * git packages: PKG_MIRROR_HASH from OpenWrt's own
+        #    dl_github_archive.py repack (the same code the build verifies
+        #    against; proven to match, e.g. irtt 0.9.1).
+        # If the new hash cannot be computed, the package is left completely
+        # untouched (previous verified version+hash kept) instead of shipping
+        # a stale or skipped hash.
+        DLGA_URL="https://raw.githubusercontent.com/openwrt/openwrt/openwrt-24.10/scripts/dl_github_archive.py"
+        DLGA_PY="$PWD/.dl_github_archive.py"
+        curl -fsSL --max-time 60 "$DLGA_URL" -o "$DLGA_PY" 2>/dev/null || DLGA_PY=""
+        command -v zstd >/dev/null 2>&1 || sudo apt-get install -y zstd >/dev/null 2>&1 || true
+        export TMP_DIR="$PWD/.tmp-dl"
+        mkdir -p "$TMP_DIR/dl"
+        : > "$TMP_DIR/dl/github.commit.ts.cache" 2>/dev/null || true
         function latest() {
           (curl -gs -H 'Content-Type: application/json' \
              -H "Authorization: Bearer ${{ secrets.REPO_TOKEN }}" \
-             -X POST -d '{ "query": "query {repository(owner: \"'"$1"'\", name: \"'"$2"'\"){latestRelease{tagName tagCommit{oid}}refs(refPrefix:\"refs/tags/\",last:1,orderBy:{field:TAG_COMMIT_DATE,direction:ASC}){edges{node{name target{oid}}}}defaultBranchRef{target{...on Commit {oid}}}}}"}' https://api.github.com/graphql)
+             -X POST -d '{ "query": "query {repository(owner: \"'"$1"'\", name: \"'"$2"'\"){latestRelease{tagName tagCommit{oid committedDate}}refs(refPrefix:\"refs/tags/\",last:1,orderBy:{field:TAG_COMMIT_DATE,direction:ASC}){edges{node{name target{oid}}}}defaultBranchRef{target{...on Commit {oid committedDate}}}}}"}' https://api.github.com/graphql)
+        }
+        function version_lt() { test "$(echo "$@" | tr " " "\n" | sort -rV | head -n 1)" != "$1"; }
+        # Compute the sha256 of a tarball package's source at a given version.
+        # $1=makefile $2=new version $3=new commit $4=pkg name
+        # Echoes "<sha256> <md5>" on success; returns 1 on failure.
+        tarball_hash() {
+          local mk="$1" new_ver="$2" new_commit="$3" pkgname="$4"
+          local url_line url first_url tmpf new_hash new_md5
+          url_line="$(awk '/^PKG_SOURCE_URL:=/{line=$0; while (line ~ /\\$/){getline nxt; sub(/\\$/,"",line); line=line nxt} print line; exit}' "$mk")"
+          [ -n "$url_line" ] || return 1
+          url="${url_line#PKG_SOURCE_URL:=}"
+          url="$(echo "$url" | sed -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e 's/?$//')"
+          first_url="$(echo "$url" | awk '{print $1}')"
+          [ -n "$first_url" ] || return 1
+          case "$first_url" in http://*|https://*) ;; *) return 1;; esac
+          tmpf="$(mktemp)"
+          curl -fsSL --retry 2 --max-time 120 "$first_url" -o "$tmpf" || { rm -f "$tmpf"; return 1; }
+          new_hash="$(sha256sum "$tmpf" | awk '{print $1}')"
+          new_md5="$(md5sum "$tmpf" | awk '{print $1}')"
+          rm -f "$tmpf"
+          [ -n "$new_hash" ] && [ -n "$new_md5" ] || return 1
+          echo "$new_hash $new_md5"
+          return 0
+        }
+        # Compute PKG_MIRROR_HASH for a git package at a given commit, using
+        # OpenWrt's own dl_github_archive.py (same repack the build checks).
+        # $1=makefile $2=owner $3=repo $4=new commit $5=commit epoch ts
+        # $6=pkg name $7=new version. Echoes the sha256 on success; 1 on failure.
+        git_mirror_hash() {
+          local mk="$1" owner="$2" repo="$3" new_commit="$4" commit_ts="$5" pkgname="$6" new_ver="$7"
+          local subdir source_file src_url got_hash
+          [ -n "$DLGA_PY" ] && [ -f "$DLGA_PY" ] || return 1
+          grep -q '^PKG_MIRROR_HASH:=' "$mk" || return 1
+          grep -q '^PKG_SOURCE_SUBMODULES:=' "$mk" && return 1
+          subdir="$(grep '^PKG_SOURCE_SUBDIR:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE_SUBDIR:=//' -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\$(PKG_VERSION)/$new_ver/g")"
+          [ -n "$subdir" ] || subdir="$pkgname-$new_ver"
+          source_file="$(grep '^PKG_SOURCE:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE:=//' -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\$(PKG_SOURCE_SUBDIR)/$subdir/g")"
+          [ -n "$source_file" ] || source_file="$subdir.tar.zst"
+          case "$source_file" in *.tar.gz|*.tar.bz2|*.tar.xz|*.tar.zst) ;; *) return 1;; esac
+          src_url="$(grep '^PKG_SOURCE_URL:=' "$mk" | head -n 1 | sed 's/^PKG_SOURCE_URL:=//')"
+          if [ -n "$commit_ts" ]; then
+            printf '%s %s %s\n' "https://api.github.com/repos/$owner/$repo/git/commits/$new_commit" "$commit_ts" "$(date +%s)" >> "$TMP_DIR/dl/github.commit.ts.cache"
+          fi
+          got_hash="$(TMP_DIR="$TMP_DIR" python3 "$DLGA_PY" --dl-dir="$TMP_DIR/dl" --url="$src_url" --version="$new_commit" --subdir="$subdir" --source="$source_file" --hash="0000000000000000000000000000000000000000000000000000000000000000" --submodules skip 2>&1 | grep -o 'got [0-9a-f]\{64\}' | awk '{print $2}' | head -n 1)"
+          [ -n "$got_hash" ] || return 1
+          echo "$got_hash"
+          return 0
         }
         for pkg in $(ls !(luci-*|cloudflared|dnsproxy|ppp|joker|openwrt-ympd|gost|aic8800|headscale|aria2|webd|mihomo|clashoo|dae|daed|netmaker-openwrt|hickory-dns|frp|libcryptopp|toml11|chinadns-ng|ddns-go|libtorrent-rasterbar|ua2f|homebox|xtables-wgobfs|nexttrace|tuic-server|subconverter|softethervpn5|shadowsocksr-libev|mt76|sub-web|mmdvm-host|alist|curl|qBittorrent-Enhanced-Edition|libwxwidgets|ysf-clients|natter|fullconenat|v2raya|r8152|amule|brook|3proxy|containerd|oscam|netmaker|n2n_v2|naiveproxy|miniupnpd-nft|upx|netdata|tailscale|mosdns|coremark|mbedtls|quickjspp|accel-ppp)/Makefile); do
           repo="$(grep ^PKG_SOURCE_URL $pkg | grep github | cut -f 4-5 -d '/' | sed -e 's/.git//' | grep -E '[0-9a-zA-Z_-]+$')" || true
@@ -528,19 +595,75 @@ jobs:
             owner="$(echo $repo | cut -f 1 -d '/')"
             name="$(echo $repo | cut -f 2 -d '/')"
             latest="$(latest $owner $name)"
-            sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$(echo $latest | jq -r '.data.repository.defaultBranchRef.target.oid')/" $pkg || true
+            pkgname="$(grep '^PKG_NAME:=' "$pkg" | head -n 1 | sed 's/^PKG_NAME:=//')"
+            [ -n "$pkgname" ] || pkgname="$(basename "$(dirname "$pkg")")"
+            old_srcver_line="$(grep '^PKG_SOURCE_VERSION:=' "$pkg" | head -n 1)"
+            old_srcver="$(echo "$old_srcver_line" | sed 's/^PKG_SOURCE_VERSION:=//')"
+            branch_commit="$(echo "$latest" | jq -r '.data.repository.defaultBranchRef.target.oid // empty')"
+            branch_ts="$(echo "$latest" | jq -r '.data.repository.defaultBranchRef.target.committedDate // empty')"
             over="$(grep -E PKG_VERSION:=.*$ $pkg | cut -f 2 -d '=' | sed -e 's/^\(v\|release-\)//' | grep -E "[0-9]")" || true
+            # Final commit/version after this run's updates (computed first,
+            # written only once the new hash is known to be computable).
+            final_commit="$old_srcver"
+            final_ver="$over"
+            bumped=""
+            tag_commit=""
+            tag_ts=""
+            if [ -n "$branch_commit" ] && [ -n "$old_srcver_line" ]; then
+              final_commit="$branch_commit"
+            fi
             if [ "$over" ]; then
               ver="$(echo $latest | jq -r '.data.repository.latestRelease.tagName' | sed -e 's/^\(v\|release-\)//' | grep -E "^[^()]*$" | grep -E "[0-9]")" || true
-              # [ "$ver" ] || ver="$(git ls-remote --tags git://github.com/$repo | cut -d/ -f3- | sort -t. -nk1,3 | awk '/^[^{]*$/{version=$1}END{print version}' | grep -o -E "[0-9].*")" || true
               echo "$repo-$over-$ver"
               if [ "$ver" ]; then
-                function version_lt() { test "$(echo "$@" | tr " " "\n" | sort -rV | head -n 1)" != "$1"; }
                 if version_lt "$over" "$ver"; then
-                  latest="$(echo $latest | jq -r '.data.repository.latestRelease.tagCommit.oid' || echo $latest | jq -r '.data.repository.refs.edges[-1].node.target.oid')"
-                  sed -i -e "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$latest/" \
-                         -e "s/PKG_VERSION:=.*/PKG_VERSION:=$ver/" $pkg || true
+                  tag_commit="$(echo "$latest" | jq -r '.data.repository.latestRelease.tagCommit.oid // empty')"
+                  tag_ts="$(echo "$latest" | jq -r '.data.repository.latestRelease.tagCommit.committedDate // empty')"
+                  if [ -n "$tag_commit" ]; then
+                    final_commit="$tag_commit"
+                  else
+                    final_commit="$(echo "$latest" | jq -r '.data.repository.refs.edges[-1].node.target.oid')"
+                  fi
+                  final_ver="$ver"
+                  bumped="1"
                 fi || true
+              fi
+            fi
+            # Did the source actually change?
+            changed=""
+            if [ -n "$old_srcver_line" ] && [ "$final_commit" != "$old_srcver" ]; then changed="1"; fi
+            [ "$bumped" = "1" ] && changed="1"
+            if [ -z "$changed" ]; then
+              continue
+            fi
+            # Source changes: compute the new hash FIRST, then apply everything.
+            if grep -q '^PKG_SOURCE_PROTO:=git' "$pkg"; then
+              if ! grep -q '^PKG_MIRROR_HASH:=' "$pkg"; then
+                # No mirror hash to fix; apply the commit/version bump as-is.
+                [ -n "$old_srcver_line" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+              else
+                if [ "$bumped" = "1" ]; then final_ts="$tag_ts"; else final_ts="$branch_ts"; fi
+                final_epoch=""
+                [ -n "$final_ts" ] && final_epoch="$(date -d "$final_ts" +%s 2>/dev/null || echo "")"
+                new_mhash="$(git_mirror_hash "$pkg" "$owner" "$name" "$final_commit" "$final_epoch" "$pkgname" "$final_ver")" || { echo "jell-hash: $repo git mirror hash failed, keeping $over/$old_srcver"; continue; }
+                [ -n "$old_srcver_line" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                sed -i "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=$new_mhash/" "$pkg" || true
+              fi
+            else
+              if ! grep -qE '^(PKG_HASH|PKG_MIRROR_HASH|PKG_MD5SUM):=' "$pkg"; then
+                [ -n "$old_srcver_line" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+              else
+                hashes="$(tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || { echo "jell-hash: $repo tarball hash failed, keeping $over/$old_srcver"; continue; }
+                new_hash="$(echo "$hashes" | awk '{print $1}')"
+                new_md5="$(echo "$hashes" | awk '{print $2}')"
+                [ -n "$old_srcver_line" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                grep -q '^PKG_HASH:=' "$pkg" && sed -i "s/^PKG_HASH:=.*/PKG_HASH:=$new_hash/" "$pkg" || true
+                grep -q '^PKG_MIRROR_HASH:=' "$pkg" && sed -i "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=$new_hash/" "$pkg" || true
+                grep -q '^PKG_MD5SUM:=' "$pkg" && sed -i "s/^PKG_MD5SUM:=.*/PKG_MD5SUM:=$new_md5/" "$pkg" || true
               fi
             fi
           fi
@@ -609,7 +732,6 @@ jobs:
         
         sed -i \
           -e 's?include \.\./\.\./\(lang\|devel\)?include $(TOPDIR)/feeds/packages/\1?' \
-          -e "s/\(\(^\| \|	\)\(PKG_HASH\|PKG_MD5SUM\|PKG_MIRROR_HASH\|HASH\):=\).*/\1skip/" \
           -e 's/php7/php8/g' \
           -e 's/+docker\( \|$\)/+docker +dockerd /g' \
           -e 's/URL:=@IMMORTALWRT/URL:=https:\/\/mirror2.immortalwrt.org\/sources/g' \
