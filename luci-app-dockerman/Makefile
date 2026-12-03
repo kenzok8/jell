@@ -15,7 +15,7 @@ PKG_MAINTAINER:=lisaac <lisaac.cn@gmail.com> \
 		Florian Eckert <fe@dev.tdt.de>
 
 PKG_VERSION:=v0.5.26
-PKG_RELEASE:=706
+PKG_RELEASE:=707
 
 include $(TOPDIR)/feeds/luci/luci.mk
 
