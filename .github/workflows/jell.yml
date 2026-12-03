@@ -822,6 +822,22 @@ jobs:
                 tag_commit="${agent_rest%% *}"
                 tag_ts="${agent_rest#* }"
               fi
+              # miniupnp ships two release lines in one repo (daemon
+              # miniupnpd_* and client library miniupnpc_*); this
+              # package follows the daemon line only. The tag uses
+              # underscores (miniupnpd_2_3_11), the version dots.
+              # No newer daemon tag means nothing to do: skip silently,
+              # with no jell-hash line (a client release must never
+              # trigger a bump).
+              if [ "$repo" = "miniupnp/miniupnp" ]; then
+                daemon_info="$(prefixed_latest "$latest" "miniupnpd_")" || continue
+                daemon_tag="${daemon_info%% *}"
+                ver="${daemon_tag#miniupnpd_}"
+                ver="${ver//_/.}"
+                daemon_rest="${daemon_info#* }"
+                tag_commit="${daemon_rest%% *}"
+                tag_ts="${daemon_rest#* }"
+              fi
               # istoreos-app-hub: one repo, one release per app (79 tags);
               # a single global latestRelease cannot serve 16 packages.
               # Six packages follow their own tag prefix and bump through
