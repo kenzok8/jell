@@ -552,7 +552,7 @@ jobs:
           url_line="$(awk '/^PKG_SOURCE_URL:=/{line=$0; while (line ~ /\\$/){getline nxt; sub(/\\$/,"",line); line=line nxt} print line; exit}' "$mk")"
           [ -n "$url_line" ] || return 1
           url="${url_line#PKG_SOURCE_URL:=}"
-          url="$(echo "$url" | sed -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e 's/?$//')"
+          url="$(echo "$url" | sed -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\${PKG_SOURCE_VERSION}/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g" -e 's/?$//')"
           first_url="$(echo "$url" | awk '{print $1}')"
           [ -n "$first_url" ] || return 1
           case "$first_url" in http://*|https://*) ;; *) return 1;; esac
@@ -560,7 +560,7 @@ jobs:
           if ! curl -fsSL --retry 2 --max-time 120 "$first_url" -o "$tmpf"; then
             # PKG_SOURCE_URL is often a directory (e.g. .../releases/download/v$(PKG_VERSION));
             # the real filename lives in PKG_SOURCE. Retry with it appended.
-            source_file="$(grep '^PKG_SOURCE:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE:=//' -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g")"
+            source_file="$(grep '^PKG_SOURCE:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE:=//' -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\${PKG_SOURCE_VERSION}/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g")"
             [ -n "$source_file" ] || { rm -f "$tmpf"; return 1; }
             case "$source_file" in *'$('*) rm -f "$tmpf"; return 1;; esac
             curl -fsSL --retry 2 --max-time 120 "${first_url%/}/$source_file" -o "$tmpf" || { rm -f "$tmpf"; return 1; }
@@ -582,9 +582,9 @@ jobs:
           [ -n "$DLGA_PY" ] && [ -f "$DLGA_PY" ] || return 1
           grep -q '^PKG_MIRROR_HASH:=' "$mk" || return 1
           grep -q '^PKG_SOURCE_SUBMODULES:=' "$mk" && return 1
-          subdir="$(grep '^PKG_SOURCE_SUBDIR:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE_SUBDIR:=//' -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\$(PKG_VERSION)/$new_ver/g")"
+          subdir="$(grep '^PKG_SOURCE_SUBDIR:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE_SUBDIR:=//' -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g" -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g")"
           [ -n "$subdir" ] || subdir="$pkgname-$new_ver"
-          source_file="$(grep '^PKG_SOURCE:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE:=//' -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\$(PKG_SOURCE_SUBDIR)/$subdir/g")"
+          source_file="$(grep '^PKG_SOURCE:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE:=//' -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g" -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_SUBDIR)/$subdir/g" -e "s/\${PKG_SOURCE_SUBDIR}/$subdir/g")"
           [ -n "$source_file" ] || source_file="$subdir.tar.zst"
           case "$source_file" in *.tar.gz|*.tar.bz2|*.tar.xz|*.tar.zst) ;; *) return 1;; esac
           src_url="$(grep '^PKG_SOURCE_URL:=' "$mk" | head -n 1 | sed 's/^PKG_SOURCE_URL:=//')"
@@ -608,7 +608,7 @@ jobs:
             old_srcver="$(echo "$old_srcver_line" | sed 's/^PKG_SOURCE_VERSION:=//')"
             branch_commit="$(echo "$latest" | jq -r '.data.repository.defaultBranchRef.target.oid // empty')"
             branch_ts="$(echo "$latest" | jq -r '.data.repository.defaultBranchRef.target.committedDate // empty')"
-            over="$(grep -E PKG_VERSION:=.*$ $pkg | cut -f 2 -d '=' | sed -e 's/^\(v\|release-\)//' | grep -E "[0-9]")" || true
+            over="$(grep -E PKG_VERSION:=.*$ $pkg | cut -f 2 -d '=' | sed -e 's|^.*/||' -e 's/^\(v\|release-\|Release\)//' | grep -E "[0-9]")" || true
             # Final commit/version after this run's updates (computed first,
             # written only once the new hash is known to be computable).
             final_commit="$old_srcver"
@@ -620,7 +620,7 @@ jobs:
               final_commit="$branch_commit"
             fi
             if [ "$over" ]; then
-              ver="$(echo $latest | jq -r '.data.repository.latestRelease.tagName' | sed -e 's/^\(v\|release-\)//' | grep -E "^[^()]*$" | grep -E "[0-9]")" || true
+              ver="$(echo $latest | jq -r '.data.repository.latestRelease.tagName' | sed -e 's|^.*/||' -e 's/^\(v\|release-\|Release\)//' | grep -E "^[^()]*$" | grep -E "[0-9]")" || true
               echo "$repo-$over-$ver"
               if [ "$ver" ]; then
                 if version_lt "$over" "$ver"; then
