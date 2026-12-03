@@ -543,6 +543,26 @@ jobs:
              -X POST -d '{ "query": "query {repository(owner: \"'"$1"'\", name: \"'"$2"'\"){latestRelease{tagName tagCommit{oid committedDate}}refs(refPrefix:\"refs/tags/\",last:1,orderBy:{field:TAG_COMMIT_DATE,direction:ASC}){edges{node{name target{oid}}}}defaultBranchRef{target{...on Commit {oid committedDate}}}}}"}' https://api.github.com/graphql)
         }
         function version_lt() { test "$(echo "$@" | tr " " "\n" | sort -rV | head -n 1)" != "$1"; }
+        # Expand GNU make $(subst from,to,text) calls in a URL/filename.
+        # e.g. miniupnp's $(subst .,_,$(PKG_VERSION)) becomes 2_3_9 once
+        # PKG_VERSION is substituted. Innermost-first so nested calls expand
+        # correctly; the text must not contain '$' or parens, which forces
+        # each match onto the innermost call. Unclosed calls are left alone.
+        expand_subst() {
+          local s="$1" from to text expanded
+          while [[ "$s" =~ \$\(subst[[:space:]]*([^,]*),([^,]*),([^()$]*)\) ]]; do
+            from="${BASH_REMATCH[1]}"
+            to="${BASH_REMATCH[2]}"
+            text="${BASH_REMATCH[3]}"
+            if [ -z "$from" ]; then
+              expanded="$text"
+            else
+              expanded="${text//$from/$to}"
+            fi
+            s="${s/"${BASH_REMATCH[0]}"/$expanded}"
+          done
+          printf '%s' "$s"
+        }
         # Compute the sha256 of a tarball package's source at a given version.
         # $1=makefile $2=new version $3=new commit $4=pkg name
         # Echoes "<sha256> <md5>" on success; returns 1 on failure.
@@ -553,6 +573,7 @@ jobs:
           [ -n "$url_line" ] || return 1
           url="${url_line#PKG_SOURCE_URL:=}"
           url="$(echo "$url" | sed -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\${PKG_SOURCE_VERSION}/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g" -e 's/?$//')"
+          url="$(expand_subst "$url")"
           first_url="$(echo "$url" | awk '{print $1}')"
           [ -n "$first_url" ] || return 1
           case "$first_url" in http://*|https://*) ;; *) return 1;; esac
@@ -561,6 +582,7 @@ jobs:
             # PKG_SOURCE_URL is often a directory (e.g. .../releases/download/v$(PKG_VERSION));
             # the real filename lives in PKG_SOURCE. Retry with it appended.
             source_file="$(grep '^PKG_SOURCE:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE:=//' -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\${PKG_SOURCE_VERSION}/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g")"
+            source_file="$(expand_subst "$source_file")"
             [ -n "$source_file" ] || { rm -f "$tmpf"; return 1; }
             case "$source_file" in *'$('*) rm -f "$tmpf"; return 1;; esac
             curl -fsSL --retry 2 --max-time 120 "${first_url%/}/$source_file" -o "$tmpf" || { rm -f "$tmpf"; return 1; }
