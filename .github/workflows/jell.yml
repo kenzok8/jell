@@ -565,33 +565,58 @@ jobs:
         }
         # Compute the sha256 of a tarball package's source at a given version.
         # $1=makefile $2=new version $3=new commit $4=pkg name
-        # Echoes "<sha256> <md5>" on success; returns 1 on failure.
+        # Echoes "<sha256> <md5> <url>" on success, where <url> is the URL the
+        # tarball was actually fetched from; returns 1 on failure. If a
+        # .tar.gz URL 404s, its .tar.xz variant is tried (direct URL and
+        # PKG_SOURCE-appended retry alike).
         tarball_hash() {
           local mk="$1" new_ver="$2" new_commit="$3" pkgname="$4"
-          local url_line url first_url tmpf new_hash new_md5
+          local url_line url first_url tmpf new_hash new_md5 used_url=""
           url_line="$(awk '/^PKG_SOURCE_URL:=/{line=$0; while (line ~ /\\$/){getline nxt; sub(/\\$/,"",line); line=line nxt} print line; exit}' "$mk")"
           [ -n "$url_line" ] || return 1
           url="${url_line#PKG_SOURCE_URL:=}"
-          url="$(echo "$url" | sed -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\${PKG_SOURCE_VERSION}/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g" -e 's/?$//')"
+          url="$(echo "$url" | sed -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_DATE)/$new_ver/g" -e "s/\${PKG_SOURCE_DATE}/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\${PKG_SOURCE_VERSION}/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g" -e 's/?$//')"
           url="$(expand_subst "$url")"
           first_url="$(echo "$url" | awk '{print $1}')"
           [ -n "$first_url" ] || return 1
           case "$first_url" in http://*|https://*) ;; *) return 1;; esac
           tmpf="$(mktemp)"
-          if ! curl -fsSL --retry 2 --max-time 120 "$first_url" -o "$tmpf"; then
-            # PKG_SOURCE_URL is often a directory (e.g. .../releases/download/v$(PKG_VERSION));
-            # the real filename lives in PKG_SOURCE. Retry with it appended.
-            source_file="$(grep '^PKG_SOURCE:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE:=//' -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\${PKG_SOURCE_VERSION}/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g")"
-            source_file="$(expand_subst "$source_file")"
-            [ -n "$source_file" ] || { rm -f "$tmpf"; return 1; }
-            case "$source_file" in *'$('*) rm -f "$tmpf"; return 1;; esac
-            curl -fsSL --retry 2 --max-time 120 "${first_url%/}/$source_file" -o "$tmpf" || { rm -f "$tmpf"; return 1; }
+          if curl -fsSL --retry 2 --max-time 120 "$first_url" -o "$tmpf"; then
+            used_url="$first_url"
+          else
+            # A .tar.gz URL may 404 where the .tar.xz variant exists (e.g.
+            # natmap switched to .tar.xz upstream); try it before giving up.
+            case "$first_url" in *.tar.gz)
+              if curl -fsSL --retry 2 --max-time 120 "${first_url%.tar.gz}.tar.xz" -o "$tmpf"; then
+                used_url="${first_url%.tar.gz}.tar.xz"
+              fi
+              ;;
+            esac
+            if [ -z "$used_url" ]; then
+              # PKG_SOURCE_URL is often a directory (e.g. .../releases/download/v$(PKG_VERSION));
+              # the real filename lives in PKG_SOURCE. Retry with it appended.
+              source_file="$(grep '^PKG_SOURCE:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE:=//' -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_DATE)/$new_ver/g" -e "s/\${PKG_SOURCE_DATE}/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\${PKG_SOURCE_VERSION}/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g")"
+              source_file="$(expand_subst "$source_file")"
+              [ -n "$source_file" ] || { rm -f "$tmpf"; return 1; }
+              case "$source_file" in *'$('*) rm -f "$tmpf"; return 1;; esac
+              if curl -fsSL --retry 2 --max-time 120 "${first_url%/}/$source_file" -o "$tmpf"; then
+                used_url="${first_url%/}/$source_file"
+              else
+                case "$source_file" in *.tar.gz)
+                  if curl -fsSL --retry 2 --max-time 120 "${first_url%/}/${source_file%.tar.gz}.tar.xz" -o "$tmpf"; then
+                    used_url="${first_url%/}/${source_file%.tar.gz}.tar.xz"
+                  fi
+                  ;;
+                esac
+                [ -n "$used_url" ] || { rm -f "$tmpf"; return 1; }
+              fi
+            fi
           fi
           new_hash="$(sha256sum "$tmpf" | awk '{print $1}')"
           new_md5="$(md5sum "$tmpf" | awk '{print $1}')"
           rm -f "$tmpf"
           [ -n "$new_hash" ] && [ -n "$new_md5" ] || return 1
-          echo "$new_hash $new_md5"
+          echo "$new_hash $new_md5 $used_url"
           return 0
         }
         # Compute PKG_MIRROR_HASH for a git package at a given commit, using
@@ -628,9 +653,18 @@ jobs:
             [ -n "$pkgname" ] || pkgname="$(basename "$(dirname "$pkg")")"
             old_srcver_line="$(grep '^PKG_SOURCE_VERSION:=' "$pkg" | head -n 1)"
             old_srcver="$(echo "$old_srcver_line" | sed 's/^PKG_SOURCE_VERSION:=//')"
+            # PKG_SOURCE_VERSION may be a make variable (e.g. $(ARCH_HEXCODE)), not a
+            # commit: never overwrite a variable reference with a commit hash.
+            srcver_is_literal="1"
+            case "$old_srcver" in *'$('*) srcver_is_literal="";; *'${'*) srcver_is_literal="";; esac
             branch_commit="$(echo "$latest" | jq -r '.data.repository.defaultBranchRef.target.oid // empty')"
             branch_ts="$(echo "$latest" | jq -r '.data.repository.defaultBranchRef.target.committedDate // empty')"
             over="$(grep -E PKG_VERSION:=.*$ $pkg | cut -f 2 -d '=' | sed -e 's|^.*/||' -e 's/^\(v\|release-\|Release\)//' | grep -E "[0-9]")" || true
+            # Some packages carry their version in PKG_SOURCE_DATE instead of
+            # PKG_VERSION (e.g. istoreenhance, fail2banop); fall back to it.
+            if [ -z "$over" ]; then
+              over="$(grep '^PKG_SOURCE_DATE:=' "$pkg" | head -n 1 | cut -f 2 -d '=' | grep -E "[0-9]")" || true
+            fi
             # Final commit/version after this run's updates (computed first,
             # written only once the new hash is known to be computable).
             final_commit="$old_srcver"
@@ -669,27 +703,38 @@ jobs:
             if grep -q '^PKG_SOURCE_PROTO:=git' "$pkg"; then
               if ! grep -q '^PKG_MIRROR_HASH:=' "$pkg"; then
                 # No mirror hash to fix; apply the commit/version bump as-is.
-                [ -n "$old_srcver_line" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                 [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
               else
                 if [ "$bumped" = "1" ]; then final_ts="$tag_ts"; else final_ts="$branch_ts"; fi
                 final_epoch=""
                 [ -n "$final_ts" ] && final_epoch="$(date -d "$final_ts" +%s 2>/dev/null || echo "")"
                 new_mhash="$(git_mirror_hash "$pkg" "$owner" "$name" "$final_commit" "$final_epoch" "$pkgname" "$final_ver")" || { echo "jell-hash: $repo git mirror hash failed, keeping $over/$old_srcver"; continue; }
-                [ -n "$old_srcver_line" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                 [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
                 sed -i "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=$new_mhash/" "$pkg" || true
               fi
             else
               if ! grep -qE '^(PKG_HASH|PKG_MIRROR_HASH|PKG_MD5SUM):=' "$pkg"; then
-                [ -n "$old_srcver_line" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                 [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
               else
                 hashes="$(tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || { echo "jell-hash: $repo tarball hash failed, keeping $over/$old_srcver"; continue; }
                 new_hash="$(echo "$hashes" | awk '{print $1}')"
                 new_md5="$(echo "$hashes" | awk '{print $2}')"
-                [ -n "$old_srcver_line" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                new_url="$(echo "$hashes" | awk '{print $3}')"
+                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                 [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                # PKG_SOURCE_DATE doubles as the version when there is no PKG_VERSION.
+                if [ "$bumped" = "1" ] && ! grep -q '^PKG_VERSION:=' "$pkg"; then
+                  grep -q '^PKG_SOURCE_DATE:=' "$pkg" && sed -i "s/^PKG_SOURCE_DATE:=.*/PKG_SOURCE_DATE:=$final_ver/" "$pkg" || true
+                fi
+                # The hash came from a .tar.xz URL but PKG_SOURCE still says .tar.gz:
+                # the build would download the (nonexistent) .tar.gz. Fix the suffix.
+                case "$new_url" in *.tar.xz)
+                  sed -i -e 's/^\(PKG_SOURCE:=.*\)\.tar\.gz$/\1.tar.xz/' "$pkg" || true
+                  ;;
+                esac
                 grep -q '^PKG_HASH:=' "$pkg" && sed -i "s/^PKG_HASH:=.*/PKG_HASH:=$new_hash/" "$pkg" || true
                 grep -q '^PKG_MIRROR_HASH:=' "$pkg" && sed -i "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=$new_hash/" "$pkg" || true
                 grep -q '^PKG_MD5SUM:=' "$pkg" && sed -i "s/^PKG_MD5SUM:=.*/PKG_MD5SUM:=$new_md5/" "$pkg" || true
