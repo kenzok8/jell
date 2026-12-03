@@ -2,12 +2,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mergerfs
-PKG_VERSION:=2.40.2
+PKG_VERSION:=2.42.0
 PKG_RELEASE:=5
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/trapexit/mergerfs/releases/download/$(PKG_VERSION)/
-PKG_HASH:=595a7a108f5a20e0cd20b6d08a360b283940d81b1a66b118d27dfa93540878b0
+PKG_HASH:=546d6eed694d48ef13e058a46c6fb3da34dc9dfc48ee51af6487f353787780bd
 
 PKG_MAINTAINER:=jjm2473 <jjm2473@gmail.com>
 PKG_LICENSE:=ISC

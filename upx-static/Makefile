@@ -7,7 +7,7 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=upx-static
 PKG_VERSION:=5.3.1
 PKG_RELEASE:=1
-PKG_SOURCE_VERSION:=733a65dfbb2f7632cdf39c7c652146bc793dd659
+PKG_SOURCE_VERSION:=cc57ba7da6d80e5d58fcdef64f6340923b4d0e8b
 
 # Map OpenWrt $(ARCH) to UPX pre-built binary arch name.
 # NOTE: OpenWrt uses "aarch64", UPX tarball uses "arm64".
