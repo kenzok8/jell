@@ -557,7 +557,14 @@ jobs:
           [ -n "$first_url" ] || return 1
           case "$first_url" in http://*|https://*) ;; *) return 1;; esac
           tmpf="$(mktemp)"
-          curl -fsSL --retry 2 --max-time 120 "$first_url" -o "$tmpf" || { rm -f "$tmpf"; return 1; }
+          if ! curl -fsSL --retry 2 --max-time 120 "$first_url" -o "$tmpf"; then
+            # PKG_SOURCE_URL is often a directory (e.g. .../releases/download/v$(PKG_VERSION));
+            # the real filename lives in PKG_SOURCE. Retry with it appended.
+            source_file="$(grep '^PKG_SOURCE:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE:=//' -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g")"
+            [ -n "$source_file" ] || { rm -f "$tmpf"; return 1; }
+            case "$source_file" in *'$('*) rm -f "$tmpf"; return 1;; esac
+            curl -fsSL --retry 2 --max-time 120 "${first_url%/}/$source_file" -o "$tmpf" || { rm -f "$tmpf"; return 1; }
+          fi
           new_hash="$(sha256sum "$tmpf" | awk '{print $1}')"
           new_md5="$(md5sum "$tmpf" | awk '{print $1}')"
           rm -f "$tmpf"
