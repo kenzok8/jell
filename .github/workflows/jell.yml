@@ -619,6 +619,117 @@ jobs:
           echo "$new_hash $new_md5 $used_url"
           return 0
         }
+        # Resolve one arch variable for one arch from the Makefile.
+        # $1=makefile $2=varname $3=arch (x86_64|aarch64). Echoes the
+        # value; returns 1 when it cannot be resolved. Two forms are
+        # understood: per-arch assignments (MISE_ARCH_x86_64:=x64) and
+        # flat ARCH ifeq blocks (sun-panel's GO_ARCH).
+        arch_var_value() {
+          local mk="$1" var="$2" arch="$3" v=""
+          v="$(grep -E "^${var}_${arch}:=" "$mk" | head -n 1 | sed -e "s/^${var}_${arch}:=//" -e 's/[[:space:]]*$//')"
+          if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+          v="$(awk -v var="$var" -v arch="$arch" '
+            /ifeq/ && /\$\(ARCH\)/ {
+              n = split($0, parts, ",")
+              cond = parts[2]
+              gsub(/[^A-Za-z0-9_]/, "", cond)
+              next
+            }
+            /^[[:space:]]*endif/ { cond = ""; next }
+            cond == arch {
+              line = $0
+              sub(/^[[:space:]]*/, "", line)
+              if (index(line, var ":=") == 1) {
+                val = substr(line, length(var) + 3)
+                gsub(/[[:space:]]*$/, "", val)
+                print val
+                exit
+              }
+            }
+          ' "$mk")"
+          [ -n "$v" ] || return 1
+          printf '%s' "$v"
+          return 0
+        }
+        # Compute one sha256 per arch for packages whose PKG_SOURCE
+        # names the tarball with an arch variable (mise: $(MISE_ARCH),
+        # sun-panel: $(GO_ARCH)). The per-arch values come from the
+        # Makefile itself via arch_var_value. $1=makefile $2=new version
+        # $3=new commit $4=pkg name. Echoes
+        # "<sha256-x86_64> <sha256-aarch64> <VAR>" on success; returns 1
+        # on failure, including: no arch variable left in PKG_SOURCE, an
+        # arch value that cannot be resolved, or any download 404.
+        # No .tar.xz fallback here: a per-arch filename is pinned by the
+        # Makefile's PKG_SOURCE, so a missing file means the whole
+        # PKG_SOURCE is stale, not a format switch.
+        per_arch_tarball_hash() {
+          local mk="$1" new_ver="$2" new_commit="$3" pkgname="$4"
+          local url_line url first_url source_file arch_var
+          local a aval expanded tmpf h64 harm
+          url_line="$(awk '/^PKG_SOURCE_URL:=/{line=$0; while (line ~ /\\$/){getline nxt; sub(/\\$/,"",line); line=line nxt} print line; exit}' "$mk")"
+          [ -n "$url_line" ] || return 1
+          url="${url_line#PKG_SOURCE_URL:=}"
+          url="$(echo "$url" | sed -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_DATE)/$new_ver/g" -e "s/\${PKG_SOURCE_DATE}/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\${PKG_SOURCE_VERSION}/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g" -e 's/?$//')"
+          url="$(expand_subst "$url")"
+          first_url="$(echo "$url" | awk '{print $1}')"
+          [ -n "$first_url" ] || return 1
+          case "$first_url" in http://*|https://*) ;; *) return 1;; esac
+          source_file="$(grep '^PKG_SOURCE:=' "$mk" | head -n 1 | sed -e 's/^PKG_SOURCE:=//' -e "s/\$(PKG_VERSION)/$new_ver/g" -e "s/\${PKG_VERSION}/$new_ver/g" -e "s/\$(PKG_SOURCE_DATE)/$new_ver/g" -e "s/\${PKG_SOURCE_DATE}/$new_ver/g" -e "s/\$(PKG_SOURCE_VERSION)/$new_commit/g" -e "s/\${PKG_SOURCE_VERSION}/$new_commit/g" -e "s/\$(PKG_NAME)/$pkgname/g" -e "s/\${PKG_NAME}/$pkgname/g")"
+          source_file="$(expand_subst "$source_file")"
+          [ -n "$source_file" ] || return 1
+          case "$source_file" in *'$('*) ;; *) return 1;; esac
+          arch_var="$(echo "$source_file" | grep -oE '\$\([A-Za-z_][A-Za-z0-9_]*\)' | head -n 1 | sed -e 's/^\$(//' -e 's/)$//')"
+          [ -n "$arch_var" ] || return 1
+          for a in x86_64 aarch64; do
+            aval="$(arch_var_value "$mk" "$arch_var" "$a")" || return 1
+            [ -n "$aval" ] || return 1
+            expanded="${source_file//\$\($arch_var\)/$aval}"
+            tmpf="$(mktemp)"
+            if curl -fsSL --retry 2 --max-time 120 "${first_url//\$\($arch_var\)/$aval}" -o "$tmpf"; then
+              :
+            elif curl -fsSL --retry 2 --max-time 120 "${first_url%/}/$expanded" -o "$tmpf"; then
+              :
+            else
+              rm -f "$tmpf"; return 1
+            fi
+            if [ "$a" = "x86_64" ]; then h64="$(sha256sum "$tmpf" | awk '{print $1}')"; else harm="$(sha256sum "$tmpf" | awk '{print $1}')"; fi
+            rm -f "$tmpf"
+          done
+          [ -n "$h64" ] && [ -n "$harm" ] || return 1
+          echo "$h64 $harm $arch_var"
+          return 0
+        }
+        # Write per-arch hashes back into the Makefile. $1=makefile,
+        # $2=per_arch_tarball_hash output ("<h64> <harm> <VAR>").
+        # Only rewrites a line when the stored value differs, so a
+        # re-run with already-correct hashes leaves no diff. Two
+        # layouts are understood, and the single-value PKG_HASH write
+        # is deliberately NOT done here: for these packages PKG_HASH is
+        # a variable reference (mise: $(MISE_HASH_$(ARCH))), not a hash.
+        write_per_arch_hashes() {
+          local mk="$1" arch_hashes="$2"
+          local h64 harm arch_var stem
+          h64="$(echo "$arch_hashes" | awk '{print $1}')"
+          harm="$(echo "$arch_hashes" | awk '{print $2}')"
+          arch_var="$(echo "$arch_hashes" | awk '{print $3}')"
+          [ -n "$h64" ] && [ -n "$harm" ] && [ -n "$arch_var" ] || return 1
+          stem="${arch_var%_ARCH}"
+          # Per-arch variable lines (mise: MISE_HASH_x86_64 / MISE_HASH_aarch64).
+          if grep -q "^${stem}_HASH_x86_64:=" "$mk"; then
+            grep -q "^${stem}_HASH_x86_64:=$h64" "$mk" || sed -i "s|^${stem}_HASH_x86_64:=.*|${stem}_HASH_x86_64:=$h64|" "$mk" || true
+          fi
+          if grep -q "^${stem}_HASH_aarch64:=" "$mk"; then
+            grep -q "^${stem}_HASH_aarch64:=$harm" "$mk" || sed -i "s|^${stem}_HASH_aarch64:=.*|${stem}_HASH_aarch64:=$harm|" "$mk" || true
+          fi
+          # Single-line $(if ...) form (sun-panel): PKG_HASH picks a
+          # hash by ARCH.
+          if grep -q '^PKG_HASH:=$(if $(filter x86_64,$(ARCH)),' "$mk"; then
+            if ! grep -qF "$h64" "$mk" || ! grep -qF "$harm" "$mk"; then
+              sed -i 's|^PKG_HASH:=.*|PKG_HASH:=$(if $(filter x86_64,$(ARCH)),'"$h64"','"$harm"')|' "$mk" || true
+            fi
+          fi
+          return 0
+        }
         # Compute PKG_MIRROR_HASH for a git package at a given commit, using
         # OpenWrt's own dl_github_archive.py (same repack the build checks).
         # $1=makefile $2=owner $3=repo $4=new commit $5=commit epoch ts
@@ -696,6 +807,23 @@ jobs:
             changed=""
             if [ -n "$old_srcver_line" ] && [ "$final_commit" != "$old_srcver" ]; then changed="1"; fi
             [ "$bumped" = "1" ] && changed="1"
+            # sun-panel is pinned at 1.8.1: v2.0.2 ships no linux_musl_*
+            # assets, so the musl URL 404s and the bump must not be
+            # taken (dropping _musl_ from PKG_SOURCE is a separate
+            # change; remove this pin when that lands, or the pin will
+            # block a legitimate bump). While pinned, repair the stored
+            # per-arch hashes at the pinned version instead: the 1.8.1
+            # values in the Makefile are wrong (verified live: amd64
+            # 2d7eecbd..., arm64 d5d58348...). A failed repair is a
+            # transient download problem, not a version problem: leave
+            # the file alone and say so WITHOUT a jell-hash line, so
+            # the pin keeps the residual row gone; the next run retries.
+            if [ "$repo" = "hslr-s/sun-panel" ]; then
+              bumped=""; final_ver="$over"; changed=""
+              arch_hashes="$(per_arch_tarball_hash "$pkg" "$over" "$final_commit" "$pkgname")" || { echo "sun-panel hash repair skipped (download failed), keeping $over"; continue; }
+              write_per_arch_hashes "$pkg" "$arch_hashes"
+              continue
+            fi
             if [ -z "$changed" ]; then
               continue
             fi
@@ -719,7 +847,20 @@ jobs:
                 [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                 [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
               else
-                hashes="$(tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || { echo "jell-hash: $repo tarball hash failed, keeping $over/$old_srcver"; continue; }
+                hashes="$(tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || hashes=""
+                if [ -z "$hashes" ]; then
+                  # The tarball filename names an arch variable (e.g.
+                  # mise's $(MISE_ARCH)): one hash cannot cover both
+                  # arches. Compute one hash per arch instead; the
+                  # per-arch values are written below, never as a
+                  # single PKG_HASH (these packages keep PKG_HASH as a
+                  # variable reference, e.g. $(MISE_HASH_$(ARCH))).
+                  arch_hashes="$(per_arch_tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || { echo "jell-hash: $repo tarball hash failed, keeping $over/$old_srcver"; continue; }
+                  [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                  [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                  write_per_arch_hashes "$pkg" "$arch_hashes"
+                  continue
+                fi
                 new_hash="$(echo "$hashes" | awk '{print $1}')"
                 new_md5="$(echo "$hashes" | awk '{print $2}')"
                 new_url="$(echo "$hashes" | awk '{print $3}')"
