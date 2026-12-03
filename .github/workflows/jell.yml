@@ -505,6 +505,13 @@ jobs:
 
 
     - name: Modify
+      # REPO_TOKEN lives in step env, NOT inside the run script: a run
+      # script containing ${{ }} is parsed as one expression template
+      # with a 21000-char limit, and this script is already ~26k. (A
+      # run that pushes the script over the limit fails to parse with
+      # zero jobs; see run 47106386364.)
+      env:
+        REPO_TOKEN: ${{ secrets.REPO_TOKEN }}
       run: |
         shopt -s extglob
         set +e
@@ -539,7 +546,7 @@ jobs:
         : > "$TMP_DIR/dl/github.commit.ts.cache" 2>/dev/null || true
         function latest() {
           (curl -gs -H 'Content-Type: application/json' \
-             -H "Authorization: Bearer ${{ secrets.REPO_TOKEN }}" \
+             -H "Authorization: Bearer $REPO_TOKEN" \
              -X POST -d '{ "query": "query {repository(owner: \"'"$1"'\", name: \"'"$2"'\"){latestRelease{tagName tagCommit{oid committedDate}}refs(refPrefix:\"refs/tags/\",last:1,orderBy:{field:TAG_COMMIT_DATE,direction:ASC}){edges{node{name target{oid}}}}defaultBranchRef{target{...on Commit {oid committedDate}}}}}"}' https://api.github.com/graphql)
         }
         function version_lt() { test "$(echo "$@" | tr " " "\n" | sort -rV | head -n 1)" != "$1"; }
