@@ -547,9 +547,23 @@ jobs:
         function latest() {
           (curl -gs -H 'Content-Type: application/json' \
              -H "Authorization: Bearer $REPO_TOKEN" \
-             -X POST -d '{ "query": "query {repository(owner: \"'"$1"'\", name: \"'"$2"'\"){latestRelease{tagName tagCommit{oid committedDate}}refs(refPrefix:\"refs/tags/\",last:1,orderBy:{field:TAG_COMMIT_DATE,direction:ASC}){edges{node{name target{oid}}}}defaultBranchRef{target{...on Commit {oid committedDate}}}}}"}' https://api.github.com/graphql)
+             -X POST -d '{ "query": "query {repository(owner: \"'"$1"'\", name: \"'"$2"'\"){latestRelease{tagName tagCommit{oid committedDate}}refs(refPrefix:\"refs/tags/\",last:100,orderBy:{field:TAG_COMMIT_DATE,direction:ASC}){edges{node{name target{oid ...on Tag{target{...on Commit{oid committedDate}}} ...on Commit{oid committedDate}}}}}defaultBranchRef{target{...on Commit {oid committedDate}}}}}"}' https://api.github.com/graphql)
         }
         function version_lt() { test "$(echo "$@" | tr " " "\n" | sort -rV | head -n 1)" != "$1"; }
+        # Newest tag whose name starts with $2, from an already-fetched
+        # latest() JSON. Echoes "<tag> <commit-oid> <committed-date>" and
+        # returns 1 when the repo has no such tag in the fetched window.
+        # The commit is dereferenced through annotated tags (target.oid
+        # alone would be the tag object, not the commit -- verified live:
+        # every RouteLink tag but v1.1.1 is annotated, as are 8 app-hub tags).
+        prefixed_latest() {
+          local json="$1" prefix="$2" out
+          out="$(echo "$json" | jq -r --arg p "$prefix" '
+            [.data.repository.refs.edges[] | select(.node.name | startswith($p))]
+            | if length == 0 then empty else .[-1] | "\(.node.name) \(.node.target.target.oid // .node.target.oid) \(.node.target.target.committedDate // .node.target.committedDate // "")" end')"
+          [ -n "$out" ] || return 1
+          printf '%s' "$out"
+        }
         # Expand GNU make $(subst from,to,text) calls in a URL/filename.
         # e.g. miniupnp's $(subst .,_,$(PKG_VERSION)) becomes 2_3_9 once
         # PKG_VERSION is substituted. Innermost-first so nested calls expand
@@ -795,11 +809,70 @@ jobs:
             fi
             if [ "$over" ]; then
               ver="$(echo $latest | jq -r '.data.repository.latestRelease.tagName' | sed -e 's|^.*/||' -e 's/^\(v\|release-\|Release\)//' | grep -E "^[^()]*$" | grep -E "[0-9]")" || true
+              # --- per-package version sources ---
+              # RouteLink ships two release lines in one repo (App v* and
+              # agent agent-v*); this package follows the agent line only.
+              # No newer agent tag means nothing to do: skip silently, with
+              # no jell-hash line (the App release must never trigger a bump).
+              if [ "$repo" = "tsix2019/RouteLink" ]; then
+                agent_info="$(prefixed_latest "$latest" "agent-v")" || continue
+                agent_tag="${agent_info%% *}"
+                ver="${agent_tag#agent-v}"
+                agent_rest="${agent_info#* }"
+                tag_commit="${agent_rest%% *}"
+                tag_ts="${agent_rest#* }"
+              fi
+              # istoreos-app-hub: one repo, one release per app (79 tags);
+              # a single global latestRelease cannot serve 16 packages.
+              # Six packages follow their own tag prefix and bump through
+              # the generic path below. The rest are frozen or structural
+              # and are excluded from auto-bump (manual bump is a separate
+              # case); they print a note and skip with no jell-hash line.
+              # Frozen, verified live 2026-12-03 (no artifact in any of the
+              # 79 releases; upstream recipes unchanged): kai_session has no
+              # kai-runtime-v0.0.30 tarball (upstream still 0.0.28);
+              # linkease-common-bin has no linkease-runtime-v1.7.7 tarball
+              # (that release ships linkease-bin only; upstream still 1.7.6).
+              # Structural, all at their latest already: linkspace and
+              # changeguard (per-arch hashes live in release.mk, not the
+              # Makefile), linkease, linkease-app-entry and linkeasefull
+              # (per-arch hashes in ARCH_HEXCODE ifeq chains),
+              # quickstart-netpolicy (URL pins a runtime version instead of
+              # $(PKG_VERSION)). Re-check the frozen two when upstream ships
+              # a new tarball for them; the structural ones need their own
+              # per-arch handling first.
+              if [ "$repo" = "istoreos/istoreos-app-hub" ]; then
+                pkgdir="$(basename "$(dirname "$pkg")")"
+                case "$pkgdir" in
+                  kai|kai-agent|kai-runtime-tools) app_prefix="kai-runtime-v" ;;
+                  fastnet) app_prefix="fastnet-runtime-v" ;;
+                  dockermanager) app_prefix="dockermanager-runtime-v" ;;
+                  baidudrive) app_prefix="baidudrive-runtime-v" ;;
+                  kai_session|linkease-common-bin|linkspace|changeguard|linkease|linkease-app-entry|linkeasefull|quickstart-netpolicy)
+                    echo "istoreos-app-hub: $pkgdir excluded from auto-bump (frozen/structural, manual only), keeping $over"
+                    continue
+                    ;;
+                  *)
+                    echo "istoreos-app-hub: $pkgdir has no version prefix mapping, skipping"
+                    continue
+                    ;;
+                esac
+                prefixed_info="$(prefixed_latest "$latest" "$app_prefix")" || { echo "istoreos-app-hub: $pkgdir: no $app_prefix tag, skipping"; continue; }
+                prefixed_tag="${prefixed_info%% *}"
+                ver="${prefixed_tag#$app_prefix}"
+                prefixed_rest="${prefixed_info#* }"
+                tag_commit="${prefixed_rest%% *}"
+                tag_ts="${prefixed_rest#* }"
+              fi
               echo "$repo-$over-$ver"
               if [ "$ver" ]; then
                 if version_lt "$over" "$ver"; then
-                  tag_commit="$(echo "$latest" | jq -r '.data.repository.latestRelease.tagCommit.oid // empty')"
-                  tag_ts="$(echo "$latest" | jq -r '.data.repository.latestRelease.tagCommit.committedDate // empty')"
+                  # tag_commit/tag_ts may already come from a per-package
+                  # prefix lookup above; only fall back to latestRelease.
+                  if [ -z "$tag_commit" ]; then
+                    tag_commit="$(echo "$latest" | jq -r '.data.repository.latestRelease.tagCommit.oid // empty')"
+                    tag_ts="$(echo "$latest" | jq -r '.data.repository.latestRelease.tagCommit.committedDate // empty')"
+                  fi
                   if [ -n "$tag_commit" ]; then
                     final_commit="$tag_commit"
                   else
