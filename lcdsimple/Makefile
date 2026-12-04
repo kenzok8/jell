@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=lcdsimple
 PKG_VERSION:=1.0.3
-PKG_RELEASE:=824
+PKG_RELEASE:=825
 
 include $(INCLUDE_DIR)/package.mk
 
