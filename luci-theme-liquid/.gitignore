@@ -10,3 +10,4 @@
 reasonix.toml
 # CDP/headless 调试临时目录
 .liquid-tmp/
+.deploy-tmp/

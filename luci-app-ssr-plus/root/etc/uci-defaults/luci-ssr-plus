@@ -139,6 +139,9 @@ if [ -s "/etc/uwsgi/vassals/luci-webui.ini" ];then
 	/etc/init.d/uwsgi restart
 fi
 
+grep -q ip-api.com /etc/ssrplus/black.list ||
+	sed -i '$a ip-api.com' /etc/ssrplus/black.list
+
 rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
 rm -rf /tmp/luci-modulecache/
 exit 0

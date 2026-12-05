@@ -136,7 +136,7 @@ define Package/pgyvpn/install
 	$(INSTALL_DIR) $(1)/usr/share/pgyvpn
 	$(INSTALL_DIR) $(1)/usr/lib/pgyvpn
 
-	$(CP) $(PKG_BUILD_DIR)/{pgyvpn_oraysl,pgyvpnsvr} $(1)/usr/sbin
+	$(CP) $(PKG_BUILD_DIR)/pgyvpn_oraysl $(1)/usr/sbin
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/openssl-$(OPENSSL_COMPAT_VERSION)/libssl.so.1.1 $(1)/usr/lib/pgyvpn
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/openssl-$(OPENSSL_COMPAT_VERSION)/libcrypto.so.1.1 $(1)/usr/lib/pgyvpn
 	$(INSTALL_BIN) ./files/etc/init.d/* $(1)/etc/init.d
