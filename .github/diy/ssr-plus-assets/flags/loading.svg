@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 36" width="48" height="36">
+  <circle cx="24" cy="18" r="12" fill="none" stroke="#888888" stroke-width="4" opacity="0.25"/>
+  <circle cx="24" cy="18" r="12" fill="none" stroke="#007aff" stroke-width="4" stroke-linecap="round" stroke-dasharray="56 20">
+    <animateTransform attributeName="transform" type="rotate" from="0 24 18" to="360 24 18" dur="1s" repeatCount="indefinite"/>
+  </circle>
+</svg>

@@ -1072,7 +1072,11 @@ jobs:
         mkdir -p luci-app-passwall/root/www/luci-static/passwall luci-app-passwall2/root/www/luci-static/passwall2 luci-app-ssr-plus/root/www/luci-static/shadowsocksr
         cp -rf luci-app-bypass/root/www/luci-static/bypass/* luci-app-passwall/root/www/luci-static/passwall/
         cp -rf luci-app-bypass/root/www/luci-static/bypass/* luci-app-passwall2/root/www/luci-static/passwall2/
-        cp -rf luci-app-bypass/root/www/luci-static/bypass/* luci-app-ssr-plus/root/www/luci-static/shadowsocksr/
+        # NOTE (2026-12-05 batch 3): the ssr-plus bypass cp is dropped — kiddin9/kwrt-packages
+        # needs auth, so luci-app-bypass never exists at Modify time and the cp was
+        # a no-op every run. ssr-plus flags/site icons are provisioned by the
+        # foreground block after the wait loop below (flag-icons tarball +
+        # .github/diy/ssr-plus-assets), not from bypass.
         echo "#page>div:first-child{display:none}
         button.btn_styles.color1:last-child{display:none}" >>luci-app-quickstart/htdocs/luci-static/quickstart/style.css
         sed -i '/\/etc\/init\.d\/tailscale/d;/\/etc\/config\/tailscale/d;' tailscale/Makefile
@@ -1093,6 +1097,30 @@ jobs:
             echo "wait"
           sleep 1
         done
+
+        # Batch 3 (2026-12-05): provision ssr-plus status-page static assets.
+        # Foreground (not a background subshell) so a failure fails the step:
+        # this step runs with set +e, hence every command carries || exit 1.
+        # Sources: lipis/flag-icons v7.6.0 (MIT, 271 SVGs incl. un.svg) +
+        # vendored .github/diy/ssr-plus-assets (8 PNGs + loading.svg).
+        # The page (ssr-plus.patch's status_bottom.htm) reads flags/<code>.svg
+        # and img/site_icon_0N.png / site_icon1_0N.png under
+        # /luci-static/shadowsocksr/; the old bypass cp for ssr-plus was dead
+        # (see the NOTE at the removed :1075 line above).
+        SSR_DEST="luci-app-ssr-plus/root/www/luci-static/shadowsocksr"
+        mkdir -p "$SSR_DEST/flags" "$SSR_DEST/img" || exit 1
+        curl -fsSL --retry 2 -o /tmp/flag-icons-v7.6.0.tar.gz \
+          "https://codeload.github.com/lipis/flag-icons/tar.gz/refs/tags/v7.6.0" || exit 1
+        echo "1adb180ded51b201003bf5f88776306421e955c9ad7336ce62b6eda4e8eeb604  /tmp/flag-icons-v7.6.0.tar.gz" | sha256sum -c - || exit 1
+        rm -rf /tmp/flag-icons-x && mkdir -p /tmp/flag-icons-x || exit 1
+        tar -xzf /tmp/flag-icons-v7.6.0.tar.gz -C /tmp/flag-icons-x || exit 1
+        cp /tmp/flag-icons-x/flag-icons-7.6.0/flags/4x3/*.svg "$SSR_DEST/flags/" || exit 1
+        cp .github/diy/ssr-plus-assets/img/*.png "$SSR_DEST/img/" || exit 1
+        cp .github/diy/ssr-plus-assets/flags/loading.svg "$SSR_DEST/flags/" || exit 1
+        svg_n="$(ls "$SSR_DEST/flags"/*.svg 2>/dev/null | wc -l)"
+        png_n="$(ls "$SSR_DEST/img"/*.png 2>/dev/null | wc -l)"
+        echo "ssr-plus assets: $svg_n svg (want 272: 271 flags + loading), $png_n png (want 8)"
+        [ "$svg_n" = "272" ] && [ "$png_n" = "8" ] || exit 1
 
     - name: update jell
       run: |
