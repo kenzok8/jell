@@ -40,3 +40,5 @@
 /qtools
 /libcups
 /nat64
+/.tmp-dl/
+/.dl_github_archive.py
