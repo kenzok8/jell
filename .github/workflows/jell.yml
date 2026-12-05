@@ -535,9 +535,12 @@ jobs:
         (
         # --- jell hash handling: no more PKG_HASH:=skip ---
         # The blanket sed that rewrote every hash to "skip" has been removed
-        # (see the sed block below). Instead, whenever this loop changes a
-        # package's source (version bump or git commit move), the hash is
-        # recomputed for the NEW source before the Makefile is touched:
+        # (FORBIDDEN to reintroduce: never sed PKG_HASH|PKG_MD5SUM|
+        # PKG_MIRROR_HASH|HASH to skip across */Makefile). Instead, whenever
+        # this loop changes a package's source (version bump or git commit
+        # move under tip-track), the hash is recomputed for the NEW source
+        # before the Makefile is touched. A later skip-sweep also repairs
+        # residual :=skip without bumping versions:
         #  * tarball packages: sha256 of the tarball at the new version URL
         #    (proven to match upstream, e.g. ipt2socks 1.1.4, ddns-go 6.18.0).
         #  * git packages: PKG_MIRROR_HASH from OpenWrt's own
@@ -581,6 +584,81 @@ jobs:
             | if length == 0 then empty else .[-1] | "\(.node.name) \(.node.target.target.oid // .node.target.oid) \(.node.target.target.committedDate // .node.target.committedDate // "")" end')"
           [ -n "$out" ] || return 1
           printf '%s' "$out"
+        }
+        # Classify PKG_SOURCE_VERSION tracking for a git package.
+        # Echoes "tag" or "tip". Uses ONLY the already-fetched latest()
+        # JSON (no extra GitHub API calls).
+        # Approved rules (2026-12-05 compromise):
+        #  * Fresh usable release/tag → "tag": bump PKG_VERSION only on a
+        #    newer tag (existing version_lt path); do NOT move
+        #    PKG_SOURCE_VERSION to default-branch tip each run.
+        #  * No tag/release in the fetched data, OR stale tag → "tip":
+        #    stale means the newest tag/release commit is older than 90
+        #    days AND the default-branch tip commit is newer than that
+        #    tag (and tip oid != tag oid). Then follow tip; when
+        #    PKG_SOURCE_VERSION changes with PKG_VERSION unchanged,
+        #    PKG_RELEASE+=1 (see tip_release_bump).
+        source_track_mode() {
+          local json="$1"
+          local tip_oid tip_ts tag_oid tag_ts tag_epoch tip_epoch now age_sec newest
+          tip_oid="$(echo "$json" | jq -r '.data.repository.defaultBranchRef.target.oid // empty')"
+          tip_ts="$(echo "$json" | jq -r '.data.repository.defaultBranchRef.target.committedDate // empty')"
+          tag_oid="$(echo "$json" | jq -r '.data.repository.latestRelease.tagCommit.oid // empty')"
+          tag_ts="$(echo "$json" | jq -r '.data.repository.latestRelease.tagCommit.committedDate // empty')"
+          if [ -z "$tag_oid" ] || [ -z "$tag_ts" ]; then
+            newest="$(echo "$json" | jq -r '
+              [.data.repository.refs.edges[]?
+               | {oid: (.node.target.target.oid // .node.target.oid // ""),
+                  ts: (.node.target.target.committedDate // .node.target.committedDate // "")}]
+              | map(select(.oid != "" and .ts != ""))
+              | if length == 0 then empty else .[-1] | "\(.oid) \(.ts)" end')"
+            if [ -n "$newest" ]; then
+              tag_oid="${newest%% *}"
+              tag_ts="${newest#* }"
+            fi
+          fi
+          if [ -z "$tag_oid" ] || [ -z "$tag_ts" ]; then
+            echo tip
+            return 0
+          fi
+          now="$(date -u +%s)"
+          tag_epoch="$(date -u -d "$tag_ts" +%s 2>/dev/null)" || tag_epoch=""
+          tip_epoch="$(date -u -d "$tip_ts" +%s 2>/dev/null)" || tip_epoch=""
+          if [ -n "$tag_epoch" ] && [ -n "$tip_epoch" ]; then
+            age_sec=$((now - tag_epoch))
+            # 90 days = 7776000 seconds
+            if [ "$age_sec" -gt 7776000 ] && [ "$tip_epoch" -gt "$tag_epoch" ] && [ -n "$tip_oid" ] && [ "$tip_oid" != "$tag_oid" ]; then
+              echo tip
+              return 0
+            fi
+          fi
+          echo tag
+        }
+        # When tip-tracking moved PKG_SOURCE_VERSION without a VERSION bump,
+        # increment numeric PKG_RELEASE so opkg/apk sees a newer package.
+        # Non-numeric RELEASE values are left alone (logged). follow_tip and
+        # bumped are read from the caller scope.
+        tip_release_bump() {
+          local mk="$1"
+          local cur_rel head_rel want
+          [ "$follow_tip" = "1" ] || return 0
+          [ "$bumped" = "1" ] && return 0
+          cur_rel="$(grep -E '^PKG_RELEASE:=' "$mk" | head -n 1 | cut -d= -f2-)"
+          if [ -z "$cur_rel" ]; then
+            head_rel="$(git show "HEAD:$(dirname "$mk")/Makefile" 2>/dev/null | grep -E '^PKG_RELEASE:=' | head -n 1 | cut -d= -f2-)"
+            cur_rel="$head_rel"
+          fi
+          if [[ "$cur_rel" =~ ^[0-9]+$ ]]; then
+            want=$((cur_rel + 1))
+            if grep -q '^PKG_RELEASE:=' "$mk"; then
+              sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$want/" "$mk" || true
+            else
+              sed -i "s/\(PKG_VERSION:=.*\)/\1\nPKG_RELEASE:=$want/" "$mk" || true
+            fi
+            echo "jell-release: tip-follow SOURCE_VERSION moved, PKG_RELEASE $cur_rel -> $want ($(dirname "$mk"))"
+          else
+            echo "jell-release: tip-follow SOURCE_VERSION moved but PKG_RELEASE='$cur_rel' non-numeric, leaving alone ($(dirname "$mk"))"
+          fi
         }
         # Expand GNU make $(subst from,to,text) calls in a URL/filename.
         # e.g. miniupnp's $(subst .,_,$(PKG_VERSION)) becomes 2_3_9 once
@@ -817,13 +895,26 @@ jobs:
             fi
             # Final commit/version after this run's updates (computed first,
             # written only once the new hash is known to be computable).
+            # SOURCE_VERSION tracking (compromise 2026-12-05):
+            #  * track_mode=tag (fresh release/tag): keep old_srcver unless
+            #    a version bump sets final_commit to the tag commit below.
+            #    Do NOT chase default-branch tip on every upstream commit.
+            #  * track_mode=tip (no tag, or tag stale >90d with newer tip):
+            #    follow branch_commit; tip_release_bump +1 when SOURCE moves
+            #    without a VERSION bump.
             final_commit="$old_srcver"
             final_ver="$over"
             bumped=""
             tag_commit=""
             tag_ts=""
-            if [ -n "$branch_commit" ] && [ -n "$old_srcver_line" ]; then
+            follow_tip=""
+            track_mode="tag"
+            if [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ]; then
+              track_mode="$(source_track_mode "$latest")"
+            fi
+            if [ "$track_mode" = "tip" ] && [ -n "$branch_commit" ] && [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ]; then
               final_commit="$branch_commit"
+              follow_tip="1"
             fi
             if [ "$over" ]; then
               ver="$(echo $latest | jq -r '.data.repository.latestRelease.tagName' | sed -e 's|^.*/||' -e 's/^\(v\|release-\|Release\)//' | grep -E "^[^()]*$" | grep -E "[0-9]")" || true
@@ -947,6 +1038,7 @@ jobs:
                 # No mirror hash to fix; apply the commit/version bump as-is.
                 [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                 [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                tip_release_bump "$pkg"
               else
                 if [ "$bumped" = "1" ]; then final_ts="$tag_ts"; else final_ts="$branch_ts"; fi
                 final_epoch=""
@@ -955,11 +1047,13 @@ jobs:
                 [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                 [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
                 sed -i "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=$new_mhash/" "$pkg" || true
+                tip_release_bump "$pkg"
               fi
             else
               if ! grep -qE '^(PKG_HASH|PKG_MIRROR_HASH|PKG_MD5SUM):=' "$pkg"; then
                 [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                 [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                tip_release_bump "$pkg"
               else
                 hashes="$(tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || hashes=""
                 if [ -z "$hashes" ]; then
@@ -973,6 +1067,7 @@ jobs:
                   [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                   [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
                   write_per_arch_hashes "$pkg" "$arch_hashes"
+                  tip_release_bump "$pkg"
                   continue
                 fi
                 new_hash="$(echo "$hashes" | awk '{print $1}')"
@@ -993,10 +1088,85 @@ jobs:
                 grep -q '^PKG_HASH:=' "$pkg" && sed -i "s/^PKG_HASH:=.*/PKG_HASH:=$new_hash/" "$pkg" || true
                 grep -q '^PKG_MIRROR_HASH:=' "$pkg" && sed -i "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=$new_hash/" "$pkg" || true
                 grep -q '^PKG_MD5SUM:=' "$pkg" && sed -i "s/^PKG_MD5SUM:=.*/PKG_MD5SUM:=$new_md5/" "$pkg" || true
+                tip_release_bump "$pkg"
               fi
             fi
           fi
         done
+        # --- residual skip hash sweep (approved 2026-12-05) ---
+        # Complements da5d23c4: that commit stopped the blanket sed that
+        # rewrote every hash to "skip", but left existing :=skip values
+        # alone when the source did not change, and never touched
+        # bump-exclusion-list packages (aria2, netdata, tailscale, ...).
+        # This pass tries to replace literal skip with a real hash for
+        # EVERY Makefile under the tree (hash only; no version bump).
+        # NEVER reintroduce a sed that writes skip globally.
+        while IFS= read -r pkg; do
+          [ -f "$pkg" ] || continue
+          grep -qE '^(PKG_HASH|PKG_MIRROR_HASH|PKG_MD5SUM):=skip$' "$pkg" || continue
+          pkgname="$(grep '^PKG_NAME:=' "$pkg" | head -n 1 | sed 's/^PKG_NAME:=//')"
+          [ -n "$pkgname" ] || pkgname="$(basename "$(dirname "$pkg")")"
+          over="$(grep -E '^PKG_VERSION:=' "$pkg" | head -n 1 | cut -d= -f2-)"
+          [ -n "$over" ] || over="$(grep '^PKG_SOURCE_DATE:=' "$pkg" | head -n 1 | cut -d= -f2-)"
+          srcver="$(grep '^PKG_SOURCE_VERSION:=' "$pkg" | head -n 1 | sed 's/^PKG_SOURCE_VERSION:=//')"
+          case "$srcver" in *'$('*|*'${'*) srcver="";; esac
+          pkgdir="$(dirname "$pkg")"
+          if grep -q '^PKG_MIRROR_HASH:=skip$' "$pkg"; then
+            repo_s="$(grep ^PKG_SOURCE_URL "$pkg" | grep github | cut -f 4-5 -d '/' | sed -e 's/.git//' | grep -E '[0-9a-zA-Z_-]+$' || true)"
+            if [ -n "$repo_s" ] && [ -n "$srcver" ] && [ -n "$DLGA_PY" ]; then
+              owner_s="$(echo "$repo_s" | cut -f 1 -d '/')"
+              name_s="$(echo "$repo_s" | cut -f 2 -d '/')"
+              new_mhash="$(git_mirror_hash "$pkg" "$owner_s" "$name_s" "$srcver" "" "$pkgname" "$over")" || new_mhash=""
+              if [ -n "$new_mhash" ]; then
+                sed -i "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=$new_mhash/" "$pkg" || true
+                echo "jell-skip-sweep: $pkgdir PKG_MIRROR_HASH repaired"
+              fi
+            fi
+          fi
+          if grep -qE '^(PKG_HASH|PKG_MD5SUM):=skip$' "$pkg"; then
+            hashes="$(tarball_hash "$pkg" "$over" "$srcver" "$pkgname")" || hashes=""
+            if [ -n "$hashes" ]; then
+              new_hash="$(echo "$hashes" | awk '{print $1}')"
+              new_md5="$(echo "$hashes" | awk '{print $2}')"
+              new_url="$(echo "$hashes" | awk '{print $3}')"
+              grep -q '^PKG_HASH:=skip$' "$pkg" && sed -i "s/^PKG_HASH:=.*/PKG_HASH:=$new_hash/" "$pkg" || true
+              grep -q '^PKG_MD5SUM:=skip$' "$pkg" && sed -i "s/^PKG_MD5SUM:=.*/PKG_MD5SUM:=$new_md5/" "$pkg" || true
+              case "$new_url" in *.tar.xz)
+                sed -i -e 's/^\(PKG_SOURCE:=.*\)\.tar\.gz$/\1.tar.xz/' "$pkg" || true
+                ;;
+              esac
+              echo "jell-skip-sweep: $pkgdir tarball hash repaired"
+            else
+              arch_hashes="$(per_arch_tarball_hash "$pkg" "$over" "$srcver" "$pkgname")" || arch_hashes=""
+              if [ -n "$arch_hashes" ]; then
+                write_per_arch_hashes "$pkg" "$arch_hashes"
+                if grep -q '^PKG_HASH:=skip$' "$pkg"; then
+                  echo "jell-skip-sweep: $pkgdir per-arch hashes written; PKG_HASH:=skip still present"
+                else
+                  echo "jell-skip-sweep: $pkgdir per-arch hash repaired"
+                fi
+              fi
+            fi
+          fi
+          if grep -qE '^(PKG_HASH|PKG_MIRROR_HASH|PKG_MD5SUM):=skip$' "$pkg"; then
+            old_mk="$(git show "HEAD:$pkg" 2>/dev/null)" || old_mk=""
+            restored=""
+            for field in PKG_HASH PKG_MIRROR_HASH PKG_MD5SUM; do
+              if grep -q "^${field}:=skip$" "$pkg"; then
+                old_val="$(echo "$old_mk" | grep -E "^${field}:=" | head -n 1 | cut -d= -f2-)"
+                if [ -n "$old_val" ] && [ "$old_val" != "skip" ]; then
+                  sed -i "s/^${field}:=.*/${field}:=$old_val/" "$pkg" || true
+                  restored="1"
+                fi
+              fi
+            done
+            if [ "$restored" = "1" ]; then
+              echo "jell-skip-sweep: $pkgdir restored non-skip hash(es) from HEAD"
+            else
+              echo "jell-skip-sweep: $pkgdir still skip (compute failed, HEAD had no real hash)"
+            fi
+          fi
+        done < <(find . -name Makefile -not -path './.git/*' -not -path './.github/*')
         touch /tmp/ok
         ) &
         
@@ -1021,9 +1191,10 @@ jobs:
         # the version is unchanged, keep the release jell shipped last time
         # (read from HEAD); reset to 1 only on a version bump or a new
         # package. A Makefile that already carries a non-empty release
-        # (upstream's own, or a frozen value) is left alone.
-        # The old rev-list --count value grew by 1 on every run -- each
-        # run's own commit raised the count -- even with no version change.
+        # (upstream's own, or a frozen value, or tip_release_bump's +1) is
+        # left alone. Do NOT restore git rev-list --count (that grew +1 on
+        # every run even with no version change). Tip-follow SOURCE moves
+        # without a VERSION bump already did PKG_RELEASE+1 in the bump loop.
         for pkg in $(ls -d */); do
           pkg="${pkg%/}"
           [ -f "$pkg/Makefile" ] || continue
