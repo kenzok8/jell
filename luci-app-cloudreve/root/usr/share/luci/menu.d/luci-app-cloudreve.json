@@ -1,0 +1,36 @@
+{
+	"admin/nas": {
+		"title": "NAS",
+		"order": 45,
+		"action": {
+			"type": "firstchild"
+		}
+	},
+	"admin/nas/cloudreve": {
+		"title": "Cloudreve",
+		"order": 30,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-cloudreve" ],
+			"uci": { "cloudreve": true }
+		}
+	},
+	"admin/nas/cloudreve/config": {
+		"title": "Configuration",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "cloudreve/config"
+		}
+	},
+	"admin/nas/cloudreve/log": {
+		"title": "Log",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "cloudreve/log"
+		}
+	}
+}

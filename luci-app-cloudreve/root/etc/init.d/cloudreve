@@ -1,37 +1,432 @@
 #!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: Apache-2.0
 
 START=99
+STOP=10
 USE_PROCD=1
 
-homedir="/etc/cloudreve"
+CONF="cloudreve"
+RUN_DIR="/var/run/cloudreve"
+LOG_FILE="/var/log/cloudreve.log"
+LOG_MAX_BYTES=1048576
 
-get_config() {
-	config_get_bool enabled $1 enabled 0
-	config_get port $1 port 8052
+log_msg() {
+	local level="$1"
+	local msg="$2"
+	local prio="daemon.info"
+	[ "$level" = "Error" ] && prio="daemon.err"
+	[ "$level" = "Warn" ] && prio="daemon.warn"
+	logger -t cloudreve -p "$prio" "$msg"
+	mkdir -p /var/log 2>/dev/null
+	printf "[%s]\t %s [init.d] %s\n" "$level" "$(date '+%Y-%m-%d %H:%M:%S')" "$msg" >>"$LOG_FILE" 2>/dev/null
+}
+
+rand_alnum() {
+	local len="${1:-64}"
+	tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c "$len"
+}
+
+is_external_mounted() {
+	local target="$1"
+	awk -v path="$target" '
+		$2 != "/" && $2 != "/rom" && $2 != "/overlay" {
+			mp = $2
+			if (path == mp || index(path "/", mp "/") == 1) {
+				found = 1
+				exit 0
+			}
+		}
+		END { exit(found ? 0 : 1) }
+	' /proc/mounts 2>/dev/null
+}
+
+wait_for_external_mount() {
+	local dir="$1"
+	case "$dir" in
+		/mnt/*|/media/*) ;;
+		*) return 0 ;;
+	esac
+
+	is_external_mounted "$dir" && return 0
+
+	local elapsed=0
+	local timeout=30
+	log_msg "Info" "Waiting up to ${timeout}s for external storage mount at $dir..."
+	while [ "$elapsed" -lt "$timeout" ]; do
+		if is_external_mounted "$dir"; then
+			log_msg "Info" "External storage mount ready after ${elapsed}s."
+			return 0
+		fi
+		sleep 1
+		elapsed=$((elapsed + 1))
+	done
+
+	log_msg "Error" "External storage ($dir) is not mounted; aborting startup to protect router flash."
+	return 1
+}
+
+ensure_secrets() {
+	local dir="$1"
+	local secrets_file="$dir/.secrets"
+	SESSION_SECRET=""
+	HASH_ID_SALT=""
+
+	if [ -f "$secrets_file" ]; then
+		SESSION_SECRET="$(sed -n 's/^SESSION_SECRET=//p' "$secrets_file" | head -n 1)"
+		HASH_ID_SALT="$(sed -n 's/^HASH_ID_SALT=//p' "$secrets_file" | head -n 1)"
+	fi
+
+	if [ -z "$SESSION_SECRET" ]; then
+		for legacy_ini in "$dir/conf.ini" "$dir/cloudreve.ini"; do
+			if [ -f "$legacy_ini" ]; then
+				SESSION_SECRET="$(sed -n 's/^[[:space:]]*SessionSecret[[:space:]]*=[[:space:]]*//p' "$legacy_ini" | head -n 1 | tr -d '\r')"
+				HASH_ID_SALT="$(sed -n 's/^[[:space:]]*HashIDSalt[[:space:]]*=[[:space:]]*//p' "$legacy_ini" | head -n 1 | tr -d '\r')"
+				[ -n "$SESSION_SECRET" ] && break
+			fi
+		done
+	fi
+
+	[ -z "$SESSION_SECRET" ] || [ "$SESSION_SECRET" = "{SessionSecret}" ] && SESSION_SECRET="$(rand_alnum 64)"
+	[ -z "$HASH_ID_SALT" ] || [ "$HASH_ID_SALT" = "{HashIDSalt}" ] && HASH_ID_SALT="$(rand_alnum 64)"
+
+	umask 077
+	cat >"$secrets_file" <<-EOF
+		SESSION_SECRET=${SESSION_SECRET}
+		HASH_ID_SALT=${HASH_ID_SALT}
+	EOF
+}
+
+# Update LuCI-managed keys in conf.ini while preserving any custom sections/keys
+# (such as [Database] MySQL/Postgres, [Redis], [Slave], [CORS], ProxyHeader).
+sync_conf_ini() {
+	local conf_file="$1"
+	local port="$2"
+	local log_level="$3"
+	local session_secret="$4"
+	local hash_salt="$5"
+	local use_ssl="$6"
+	local ssl_cert="$7"
+	local ssl_key="$8"
+	local default_db="$9"
+	local temp_dir="${10}"
+
+	umask 077
+	if [ ! -f "$conf_file" ]; then
+		cat >"$conf_file" <<-EOF
+			[System]
+			Mode = master
+			Listen = :${port}
+			Debug = false
+			LogLevel = ${log_level}
+			SessionSecret = ${session_secret}
+			HashIDSalt = ${hash_salt}
+
+			[Database]
+			Type = sqlite
+			DBFile = ${default_db}
+		EOF
+		if [ "$use_ssl" = "1" ]; then
+			cat >>"$conf_file" <<-EOF
+
+				[SSL]
+				Listen = :${port}
+				CertPath = ${ssl_cert}
+				KeyPath = ${ssl_key}
+			EOF
+		fi
+		if [ -n "$temp_dir" ]; then
+			cat >>"$conf_file" <<-EOF
+
+				[OptionOverwrite]
+				temp_path = ${temp_dir}
+			EOF
+		fi
+		return 0
+	fi
+
+	local tmp_conf="${conf_file}.tmp"
+	awk \
+		-v port=":${port}" \
+		-v log_level="$log_level" \
+		-v sec="$session_secret" \
+		-v salt="$hash_salt" \
+		-v use_ssl="$use_ssl" \
+		-v cert="$ssl_cert" \
+		-v key="$ssl_key" \
+		-v def_db="$default_db" \
+		-v tdir="$temp_dir" '
+	function flush_section() {
+		if (sect == "System") {
+			if (!seen_mode) print "Mode = master"
+			if (!seen_listen) print "Listen = " port
+			if (!seen_loglevel) print "LogLevel = " log_level
+			if (!seen_sec) print "SessionSecret = " sec
+			if (!seen_salt) print "HashIDSalt = " salt
+		} else if (sect == "SSL" && use_ssl == "1") {
+			if (!seen_ssl_listen) print "Listen = " port
+			if (!seen_ssl_cert) print "CertPath = " cert
+			if (!seen_ssl_key) print "KeyPath = " key
+		} else if (sect == "Database") {
+			for (i = 1; i <= db_n; i++) {
+				line = db_lines[i]
+				if (!db_external && line ~ /^[[:space:]]*DBFile[[:space:]]*=/) {
+					print "DBFile = " def_db
+					seen_dbfile = 1
+				} else {
+					print line
+				}
+			}
+			if (!db_external) {
+				if (!seen_dbtype) print "Type = sqlite"
+				if (!seen_dbfile) print "DBFile = " def_db
+			}
+		} else if (sect == "OptionOverwrite" && tdir != "") {
+			if (!seen_tdir) print "temp_path = " tdir
+		}
+	}
+	BEGIN {
+		sect = ""
+	}
+	{
+		sub(/\r$/, "")
+		if ($0 ~ /^[[:space:]]*\[[^]]+\][[:space:]]*$/) {
+			flush_section()
+			sect = $0
+			sub(/^[[:space:]]*\[/, "", sect)
+			sub(/\][[:space:]]*$/, "", sect)
+
+			if (sect == "System") has_sys = 1
+			if (sect == "SSL") {
+				has_ssl = 1
+				if (use_ssl != "1") next
+			}
+			if (sect == "Database") {
+				has_db = 1
+				db_n = 0
+				db_external = 0
+			}
+			if (sect == "OptionOverwrite") has_opt = 1
+			print $0
+			next
+		}
+
+		if (sect == "SSL" && use_ssl != "1") {
+			next
+		}
+
+		if (sect == "System") {
+			if ($0 ~ /^[[:space:]]*Mode[[:space:]]*=/) seen_mode = 1
+			if ($0 ~ /^[[:space:]]*Listen[[:space:]]*=/) { print "Listen = " port; seen_listen = 1; next }
+			if ($0 ~ /^[[:space:]]*LogLevel[[:space:]]*=/) { print "LogLevel = " log_level; seen_loglevel = 1; next }
+			if ($0 ~ /^[[:space:]]*SessionSecret[[:space:]]*=/) {
+				val = $0; sub(/^[^=]*=[[:space:]]*/, "", val)
+				if (val == "" || val == "{SessionSecret}") print "SessionSecret = " sec
+				else print $0
+				seen_sec = 1
+				next
+			}
+			if ($0 ~ /^[[:space:]]*HashIDSalt[[:space:]]*=/) {
+				val = $0; sub(/^[^=]*=[[:space:]]*/, "", val)
+				if (val == "" || val == "{HashIDSalt}") print "HashIDSalt = " salt
+				else print $0
+				seen_salt = 1
+				next
+			}
+		} else if (sect == "SSL" && use_ssl == "1") {
+			if ($0 ~ /^[[:space:]]*Listen[[:space:]]*=/) { print "Listen = " port; seen_ssl_listen = 1; next }
+			if ($0 ~ /^[[:space:]]*CertPath[[:space:]]*=/) { print "CertPath = " cert; seen_ssl_cert = 1; next }
+			if ($0 ~ /^[[:space:]]*KeyPath[[:space:]]*=/) { print "KeyPath = " key; seen_ssl_key = 1; next }
+		} else if (sect == "Database") {
+			db_lines[++db_n] = $0
+			if ($0 ~ /^[[:space:]]*Type[[:space:]]*=/) {
+				seen_dbtype = 1
+				tval = tolower($0)
+				sub(/^[^=]*=[[:space:]]*/, "", tval)
+				gsub(/[[:space:]]/, "", tval)
+				if (tval != "" && tval != "sqlite" && tval != "sqlite3" && tval != "unset")
+					db_external = 1
+			}
+			if ($0 ~ /^[[:space:]]*DatabaseURL[[:space:]]*=/) {
+				uval = $0; sub(/^[^=]*=[[:space:]]*/, "", uval)
+				if (uval != "") db_external = 1
+			}
+			next
+		} else if (sect == "OptionOverwrite") {
+			if ($0 ~ /^[[:space:]]*temp_path[[:space:]]*=/) {
+				if (tdir != "") {
+					print "temp_path = " tdir
+					seen_tdir = 1
+				}
+				next
+			}
+		}
+
+		print $0
+	}
+	END {
+		flush_section()
+		if (!has_sys) {
+			print "\n[System]"
+			print "Mode = master"
+			print "Listen = " port
+			print "LogLevel = " log_level
+			print "SessionSecret = " sec
+			print "HashIDSalt = " salt
+		}
+		if (!has_db) {
+			print "\n[Database]"
+			print "Type = sqlite"
+			print "DBFile = " def_db
+		}
+		if (use_ssl == "1" && !has_ssl) {
+			print "\n[SSL]"
+			print "Listen = " port
+			print "CertPath = " cert
+			print "KeyPath = " key
+		}
+		if (tdir != "" && !has_opt) {
+			print "\n[OptionOverwrite]"
+			print "temp_path = " tdir
+		}
+	}
+	' "$conf_file" >"$tmp_conf" && mv "$tmp_conf" "$conf_file"
+	chmod 600 "$conf_file" 2>/dev/null
+}
+
+load_section_config() {
+	[ "$CFG_LOADED" = "1" ] && return 0
+	CFG_LOADED=1
+
+	config_get_bool CFG_ENABLED "$1" enabled 0
+	config_get CFG_PORT "$1" port "5212"
+	config_get_bool CFG_OPEN_FIREWALL "$1" open_firewall 0
+	config_get_bool CFG_ENABLE_SSL "$1" enable_ssl 0
+	config_get CFG_SSL_CERT "$1" ssl_cert ""
+	config_get CFG_SSL_KEY "$1" ssl_key ""
+	config_get CFG_BIN_PATH "$1" bin_path "/usr/bin/cloudreve"
+	config_get CFG_DATA_DIR "$1" data_dir "/etc/cloudreve"
+	config_get CFG_TEMP_DIR "$1" temp_dir "/tmp/cloudreve/temp"
+	config_get CFG_GOMEMLIMIT "$1" gomemlimit ""
+	config_get CFG_LOG_LEVEL "$1" log_level "info"
 }
 
 start_service() {
-	config_load cloudreve
-	config_foreach get_config cloudreve
-	[ $enabled != 1 ] && return 1
-	mkdir -p "$homedir"
-	if [ -f "$homedir/cloudreve.ini" ]; then
-		sed -i "s/Listen = :[0-9]*/Listen = :$port/g" "$homedir/cloudreve.ini"
-	else
-		cat >"$homedir/cloudreve.ini"<<EOF
-[System]
-Debug = false
-Mode = master
-Listen = :${port}
-EOF
+	CFG_LOADED=0
+	config_load "$CONF"
+	config_foreach load_section_config cloudreve
+
+	[ "$CFG_ENABLED" = "1" ] || return 0
+
+	if [ ! -x "$CFG_BIN_PATH" ]; then
+		log_msg "Error" "Cloudreve binary not found or not executable: $CFG_BIN_PATH"
+		return 1
 	fi
-	procd_open_instance
-	procd_set_param command /usr/bin/cloudreve -c $homedir/cloudreve.ini
-	procd_set_param stderr 1
-	procd_set_param respawn
+
+	local use_ssl=0
+	if [ "$CFG_ENABLE_SSL" = "1" ]; then
+		if [ ! -f "$CFG_SSL_CERT" ] || [ ! -f "$CFG_SSL_KEY" ]; then
+			log_msg "Error" "HTTPS is enabled, but SSL certificate or private key file does not exist."
+			return 1
+		fi
+		use_ssl=1
+	fi
+
+	wait_for_external_mount "$CFG_DATA_DIR" || return 1
+	[ -n "$CFG_TEMP_DIR" ] && { wait_for_external_mount "$CFG_TEMP_DIR" || return 1; }
+
+	mkdir -p "$CFG_DATA_DIR" "$CFG_DATA_DIR/data" "$RUN_DIR" /var/log || {
+		log_msg "Error" "Failed to create data directory: $CFG_DATA_DIR"
+		return 1
+	}
+	[ -n "$CFG_TEMP_DIR" ] && mkdir -p "$CFG_TEMP_DIR" 2>/dev/null
+	touch "$LOG_FILE" 2>/dev/null
+
+	local is_v4=0
+	if "$CFG_BIN_PATH" --help 2>&1 | grep -q "Available Commands:"; then
+		is_v4=1
+		printf "v4\n" >"$RUN_DIR/cli_mode"
+	else
+		printf "v3\n" >"$RUN_DIR/cli_mode"
+	fi
+
+	local default_db="$CFG_DATA_DIR/data/cloudreve.db"
+	[ "$is_v4" = "0" ] && default_db="$CFG_DATA_DIR/cloudreve.db"
+
+	ensure_secrets "$CFG_DATA_DIR"
+
+	local conf_file="$CFG_DATA_DIR/conf.ini"
+	if [ ! -f "$conf_file" ] && [ -f "$CFG_DATA_DIR/cloudreve.ini" ] && [ "$is_v4" = "0" ]; then
+		cp -f "$CFG_DATA_DIR/cloudreve.ini" "$conf_file"
+	fi
+
+	sync_conf_ini \
+		"$conf_file" \
+		"$CFG_PORT" \
+		"$CFG_LOG_LEVEL" \
+		"$SESSION_SECRET" \
+		"$HASH_ID_SALT" \
+		"$use_ssl" \
+		"$CFG_SSL_CERT" \
+		"$CFG_SSL_KEY" \
+		"$default_db" \
+		"$CFG_TEMP_DIR"
+
+	procd_open_instance "main"
+	if [ "$is_v4" = "1" ]; then
+		procd_set_param command /bin/sh -c 'cd "$1" && shift && log="$1" && shift && exec "$@" >>"$log" 2>&1' \
+			sh "$CFG_DATA_DIR" "$LOG_FILE" "$CFG_BIN_PATH" server --use-working-dir -c "$conf_file"
+	else
+		procd_set_param command /bin/sh -c 'cd "$1" && shift && log="$1" && shift && exec "$@" >>"$log" 2>&1' \
+			sh "$CFG_DATA_DIR" "$LOG_FILE" "$CFG_BIN_PATH" -c "$conf_file"
+	fi
+
+	procd_set_param env NO_COLOR=1 HOME="$CFG_DATA_DIR"
+	[ -n "$CFG_GOMEMLIMIT" ] && procd_append_param env GOMEMLIMIT="$CFG_GOMEMLIMIT"
+	procd_set_param limits nofile="65535 65535"
+	procd_set_param file "$conf_file"
+	procd_set_param respawn 3600 5 5
+
+	if [ "$CFG_OPEN_FIREWALL" = "1" ]; then
+		procd_open_data
+		json_add_array firewall
+			json_add_object ""
+			json_add_string type rule
+			json_add_string name "Allow-Cloudreve"
+			json_add_string src "wan"
+			json_add_string dest_port "$CFG_PORT"
+			json_add_string proto "tcp"
+			json_add_string target "ACCEPT"
+			json_close_object
+		json_close_array
+		procd_close_data
+	fi
+	procd_close_instance
+
+	procd_open_instance "logrotate"
+	procd_set_param command /bin/sh -c '
+		log="$1"; max="$2"; keep=$((max / 2))
+		while sleep 60; do
+			[ -f "$log" ] || continue
+			sz=$(wc -c <"$log" 2>/dev/null || echo 0)
+			if [ "$sz" -gt "$max" ] 2>/dev/null; then
+				tail -c "$keep" "$log" >"${log}.tmp" 2>/dev/null && \
+					cat "${log}.tmp" >"$log" 2>/dev/null && \
+					rm -f "${log}.tmp"
+			fi
+		done
+	' sh "$LOG_FILE" "$LOG_MAX_BYTES"
+	procd_set_param respawn 3600 10 0
 	procd_close_instance
 }
 
 service_triggers() {
-	procd_add_reload_trigger "cloudreve"
+	procd_add_reload_trigger "$CONF"
+}
+
+service_started() {
+	procd_set_config_changed firewall
+}
+
+service_stopped() {
+	procd_set_config_changed firewall
 }

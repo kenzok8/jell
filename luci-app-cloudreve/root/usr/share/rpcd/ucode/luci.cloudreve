@@ -1,0 +1,470 @@
+'use strict';
+
+import * as fs from 'fs';
+import * as uci from 'uci';
+import * as ubus from 'ubus';
+
+const RUN_DIR = '/var/run/cloudreve';
+const LOG_FILE = '/var/log/cloudreve.log';
+const ANSI_RE = regexp("\x1b\\[[0-9;]*[A-Za-z]", "g");
+
+function strip_ansi(s) {
+	if (type(s) != 'string' || !length(s))
+		return '';
+	return replace(s, ANSI_RE, '');
+}
+
+function read_first_line(path) {
+	let content = fs.readfile(path);
+	if (type(content) != 'string')
+		return '';
+	let lines = split(content, '\n');
+	return length(lines) > 0 ? trim(lines[0]) : '';
+}
+
+function load_uci_cfg() {
+	let cfg = {
+		enabled: '0',
+		port: '5212',
+		open_firewall: '0',
+		enable_ssl: '0',
+		ssl_cert: '',
+		ssl_key: '',
+		bin_path: '/usr/bin/cloudreve',
+		data_dir: '/etc/cloudreve',
+		temp_dir: '/tmp/cloudreve/temp',
+		gomemlimit: '',
+		log_level: 'info'
+	};
+
+	let ctx = uci.cursor();
+	if (!ctx)
+		return cfg;
+
+	ctx.foreach('cloudreve', 'cloudreve', function(s) {
+		for (let k in cfg) {
+			if (s[k] != null && s[k] != '')
+				cfg[k] = '' + s[k];
+		}
+		return false;
+	});
+
+	return cfg;
+}
+
+function read_proc_metrics(pid) {
+	let res = { rss_bytes: 0, uptime: 0 };
+	if (!pid || pid <= 0)
+		return res;
+
+	let status_txt = fs.readfile('/proc/' + pid + '/status');
+	if (type(status_txt) == 'string') {
+		for (let line in split(status_txt, '\n')) {
+			let m = match(line, /^VmRSS:[[:space:]]*([0-9]+)[[:space:]]*kB/);
+			if (m) {
+				res.rss_bytes = int(m[1]) * 1024;
+				break;
+			}
+		}
+	}
+
+	let up_txt = fs.readfile('/proc/uptime');
+	let stat_txt = fs.readfile('/proc/' + pid + '/stat');
+	if (type(up_txt) == 'string' && type(stat_txt) == 'string') {
+		let up_parts = split(trim(up_txt), /[[:space:]]+/);
+		let rparen = rindex(stat_txt, ')');
+		if (length(up_parts) > 0 && rparen > 0) {
+			let sys_up = int(split(up_parts[0], '.')[0]);
+			let rest = trim(substr(stat_txt, rparen + 1));
+			let fields = split(rest, /[[:space:]]+/);
+			if (length(fields) > 19) {
+				let start_sec = int(int(fields[19]) / 100);
+				if (sys_up >= start_sec)
+					res.uptime = sys_up - start_sec;
+			}
+		}
+	}
+
+	return res;
+}
+
+function detect_version(bin_path) {
+	let st = fs.stat(bin_path);
+	if (!st || st.type != 'file')
+		return '';
+
+	let sig = st.size + ':' + st.mtime;
+	let cache_path = RUN_DIR + '/version_cache';
+	let cached = fs.readfile(cache_path);
+	if (type(cached) == 'string') {
+		let parts = split(trim(cached), '|', 2);
+		if (length(parts) == 2 && parts[0] == sig && length(parts[1]) > 0)
+			return parts[1];
+	}
+
+	let ver = '';
+
+	if (fs.access(LOG_FILE, 'r')) {
+		let fp = fs.open(LOG_FILE, 'r');
+		if (fp) {
+			let lst = fs.stat(LOG_FILE);
+			if (lst && lst.size > 65536)
+				fp.seek(-65536, 2);
+			let chunk = fp.read('all');
+			fp.close();
+			if (type(chunk) == 'string') {
+				for (let line in split(chunk, '\n')) {
+					let m = match(line, /V([0-9]+\.[0-9]+\.[0-9]+[-A-Za-z0-9.]*)[[:space:]]+Commit/);
+					if (m)
+						ver = m[1];
+				}
+			}
+		}
+	}
+
+	if (!length(ver) && fs.access('/lib/apk/db/installed', 'r')) {
+		let fp = fs.open('/lib/apk/db/installed', 'r');
+		if (fp) {
+			let in_pkg = false;
+			for (let line = fp.read('line'); length(line); line = fp.read('line')) {
+				let t = rtrim(line, '\r\n');
+				if (t == '') {
+					if (in_pkg)
+						break;
+					continue;
+				}
+				if (t == 'P:cloudreve')
+					in_pkg = true;
+				else if (in_pkg && substr(t, 0, 2) == 'V:') {
+					ver = substr(t, 2);
+					break;
+				}
+			}
+			fp.close();
+		}
+	}
+
+	if (!length(ver) && fs.access('/usr/lib/opkg/status', 'r')) {
+		let fp = fs.open('/usr/lib/opkg/status', 'r');
+		if (fp) {
+			let in_pkg = false;
+			for (let line = fp.read('line'); length(line); line = fp.read('line')) {
+				let t = rtrim(line, '\r\n');
+				if (t == '') {
+					if (in_pkg)
+						break;
+					continue;
+				}
+				if (t == 'Package: cloudreve')
+					in_pkg = true;
+				else if (in_pkg && substr(t, 0, 9) == 'Version: ') {
+					ver = trim(substr(t, 9));
+					break;
+				}
+			}
+			fp.close();
+		}
+	}
+
+	if (length(ver) > 0) {
+		fs.mkdir(RUN_DIR, 0o755);
+		fs.writefile(cache_path, sig + '|' + ver + '\n');
+	}
+
+	return ver;
+}
+
+function parse_mounts() {
+	let list = [];
+	let txt = fs.readfile('/proc/mounts');
+	if (type(txt) != 'string')
+		return list;
+
+	let skip_fs = {
+		proc: true, sysfs: true, devtmpfs: true, devpts: true,
+		cgroup: true, cgroup2: true, pstore: true, bpf: true,
+		debugfs: true, tracefs: true, securityfs: true, squashfs: true
+	};
+
+	for (let line in split(txt, '\n')) {
+		if (!length(line))
+			continue;
+		let f = split(line, ' ');
+		if (length(f) < 3)
+			continue;
+		let dev = f[0];
+		let mp = replace(f[1], /\\040/g, ' ');
+		let fstype = f[2];
+		if (skip_fs[fstype])
+			continue;
+		if (substr(mp, 0, 5) == '/dev/' || substr(mp, 0, 5) == '/sys/' || substr(mp, 0, 6) == '/proc/')
+			continue;
+
+		let total = 0;
+		let avail = 0;
+		if (type(fs.statvfs) == 'function') {
+			let vfs = fs.statvfs(mp);
+			if (vfs) {
+				let unit = vfs.frsize || vfs.bsize || 4096;
+				total = vfs.blocks * unit;
+				avail = vfs.bavail * unit;
+			}
+		}
+
+		push(list, {
+			device: dev,
+			mountpoint: mp,
+			fstype: fstype,
+			total_bytes: total,
+			avail_bytes: avail,
+			is_external: (substr(mp, 0, 5) == '/mnt/' || substr(mp, 0, 7) == '/media/' || mp == '/opt')
+		});
+	}
+
+	return list;
+}
+
+function inspect_storage_path(target_path, mounts) {
+	let probe = target_path || '/etc/cloudreve';
+	while (length(probe) > 1 && !fs.stat(probe)) {
+		let parent = fs.dirname(probe);
+		if (!parent || parent == probe)
+			break;
+		probe = parent;
+	}
+
+	let best = null;
+	for (let m in mounts) {
+		let mp = m.mountpoint;
+		if (mp == '/' || target_path == mp || substr(target_path + '/', 0, length(mp) + 1) == mp + '/') {
+			if (!best || length(mp) > length(best.mountpoint))
+				best = m;
+		}
+	}
+
+	let total = best ? best.total_bytes : 0;
+	let avail = best ? best.avail_bytes : 0;
+	if ((!total) && type(fs.statvfs) == 'function') {
+		let vfs = fs.statvfs(probe);
+		if (vfs) {
+			let unit = vfs.frsize || vfs.bsize || 4096;
+			total = vfs.blocks * unit;
+			avail = vfs.bavail * unit;
+		}
+	}
+
+	let mp_name = best ? best.mountpoint : '/';
+	let fstype = best ? best.fstype : '';
+	let on_flash = (mp_name == '/' || mp_name == '/overlay' || mp_name == '/rom' || fstype == 'overlay' || fstype == 'jffs2' || fstype == 'ubifs');
+
+	return {
+		path: target_path,
+		mountpoint: mp_name,
+		fstype: fstype,
+		total_bytes: total,
+		avail_bytes: avail,
+		on_flash: on_flash
+	};
+}
+
+function classify_log_level(line) {
+	if (index(line, '[Error]') >= 0 || index(line, '[Panic]') >= 0 || index(line, 'daemon.err') >= 0)
+		return 'error';
+	if (index(line, '[Warn]') >= 0 || index(line, '[Warning]') >= 0 || index(line, 'daemon.warn') >= 0)
+		return 'warning';
+	if (index(line, '[Debug]') >= 0 || index(line, 'daemon.debug') >= 0)
+		return 'debug';
+	if (index(line, '[Info]') >= 0 || index(line, 'daemon.info') >= 0)
+		return 'info';
+	return 'other';
+}
+
+function read_tail_lines(path, max_bytes) {
+	if (!path || !fs.access(path, 'r'))
+		return [];
+
+	let st = fs.stat(path);
+	if (!st || st.type != 'file' || st.size <= 0)
+		return [];
+
+	let fp = fs.open(path, 'r');
+	if (!fp)
+		return [];
+
+	let truncated = false;
+	if (st.size > max_bytes) {
+		fp.seek(-max_bytes, 2);
+		fp.read('line');
+		truncated = true;
+	}
+
+	let raw = fp.read('all');
+	fp.close();
+	if (type(raw) != 'string' || !length(raw))
+		return [];
+
+	let lines = split(rtrim(raw, '\r\n'), '\n');
+	if (truncated && length(lines) > 0 && !length(lines[0]))
+		shift(lines);
+
+	return lines;
+}
+
+function read_syslog_lines() {
+	let lines = [];
+	let pipe = fs.popen('/sbin/logread -e cloudreve 2>/dev/null', 'r');
+	if (!pipe)
+		return lines;
+
+	for (let line = pipe.read('line'); length(line); line = pipe.read('line')) {
+		push(lines, rtrim(line, '\r\n'));
+		if (length(lines) > 2000)
+			shift(lines);
+	}
+	pipe.close();
+	return lines;
+}
+
+const methods = {
+	get_status: {
+		call: function() {
+			let cfg = load_uci_cfg();
+			let running = false;
+			let pid = 0;
+
+			let ub = ubus.connect();
+			if (ub) {
+				let svc = ub.call('service', 'list', { name: 'cloudreve' });
+				let inst = svc?.cloudreve?.instances?.main;
+				if (!inst && svc?.cloudreve?.instances) {
+					for (let k in svc.cloudreve.instances) {
+						inst = svc.cloudreve.instances[k];
+						break;
+					}
+				}
+				if (inst) {
+					running = (inst.running === true);
+					pid = int(inst.pid || 0);
+				}
+			}
+
+			let bin_exists = fs.access(cfg.bin_path, 'x') === true;
+			let proc = running ? read_proc_metrics(pid) : { rss_bytes: 0, uptime: 0 };
+			let version = bin_exists ? detect_version(cfg.bin_path) : '';
+			let cli_mode = read_first_line(RUN_DIR + '/cli_mode');
+			if (!length(cli_mode) && length(version) > 0)
+				cli_mode = (substr(version, 0, 2) == '3.') ? 'v3' : 'v4';
+
+			let mounts = parse_mounts();
+			let storage = inspect_storage_path(cfg.data_dir, mounts);
+			let use_ssl = (cfg.enable_ssl == '1' && length(cfg.ssl_cert) > 0 && length(cfg.ssl_key) > 0);
+
+			return {
+				running: running,
+				pid: pid,
+				rss_bytes: proc.rss_bytes,
+				uptime: proc.uptime,
+				bin_exists: bin_exists,
+				bin_path: cfg.bin_path,
+				version: version,
+				cli_mode: cli_mode,
+				https: use_ssl,
+				port: int(cfg.port || 5212),
+				storage: storage
+			};
+		}
+	},
+
+	list_mounts: {
+		call: function() {
+			return { mounts: parse_mounts() };
+		}
+	},
+
+	service_action: {
+		args: { action: '' },
+		call: function(req) {
+			let action = req?.args?.action || '';
+			if (action != 'start' && action != 'stop' && action != 'restart' && action != 'reload')
+				return { result: false, error: 'Invalid action' };
+
+			if (!fs.access('/etc/init.d/cloudreve', 'x'))
+				return { result: false, error: 'Init script not found' };
+
+			let rc = system(['/etc/init.d/cloudreve', action]);
+			return { result: (rc == 0), code: rc };
+		}
+	},
+
+	get_logs: {
+		args: { lines: '200', level: '', keyword: '' },
+		call: function(req) {
+			let max_lines = int(req?.args?.lines || '200');
+			if (max_lines < 20)
+				max_lines = 20;
+			if (max_lines > 1000)
+				max_lines = 1000;
+
+			let filter_level = lc(trim(req?.args?.level || ''));
+			let keyword = lc(trim(req?.args?.keyword || ''));
+
+			let log_size = 0;
+			let st = fs.stat(LOG_FILE);
+			if (st && st.type == 'file')
+				log_size = st.size;
+
+			let raw_lines = read_tail_lines(LOG_FILE, 262144);
+			if (length(raw_lines) == 0)
+				raw_lines = read_syslog_lines();
+
+			let matched = [];
+			let admin_hint = '';
+
+			for (let raw in raw_lines) {
+				let clean = rtrim(strip_ansi(raw), '\r');
+				if (!length(clean))
+					continue;
+
+				let m_pwd = match(clean, /Admin password:[[:space:]]*([^[:space:]]+)/);
+				if (m_pwd)
+					admin_hint = m_pwd[1];
+
+				let lvl = classify_log_level(clean);
+				if (length(filter_level) > 0 && filter_level != 'all' && lvl != filter_level)
+					continue;
+
+				if (length(keyword) > 0 && index(lc(clean), keyword) < 0)
+					continue;
+
+				push(matched, {
+					level: lvl,
+					text: clean
+				});
+			}
+
+			let total_matched = length(matched);
+			if (total_matched > max_lines)
+				matched = slice(matched, total_matched - max_lines);
+
+			return {
+				log_file: LOG_FILE,
+				log_size: log_size,
+				total: total_matched,
+				admin_password_hint: admin_hint,
+				entries: matched
+			};
+		}
+	},
+
+	clear_logs: {
+		call: function() {
+			if (!fs.access(LOG_FILE, 'f'))
+				return { result: true };
+
+			let ok = fs.writefile(LOG_FILE, '');
+			return { result: (ok !== null) };
+		}
+	}
+};
+
+return { 'luci.cloudreve': methods };

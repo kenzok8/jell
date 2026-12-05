@@ -1,11 +1,31 @@
 {
 	"luci-app-cloudreve": {
-		"description": "Grant UCI access for luci-app-cloudreve",
+		"description": "Grant UCI and RPC access for luci-app-cloudreve",
 		"read": {
-			"uci": [ "cloudreve" ]
+			"ubus": {
+				"luci.cloudreve": [
+					"get_status",
+					"get_logs",
+					"list_mounts"
+				],
+				"service": [
+					"list"
+				]
+			},
+			"uci": [
+				"cloudreve"
+			]
 		},
 		"write": {
-			"uci": [ "cloudreve" ]
+			"ubus": {
+				"luci.cloudreve": [
+					"service_action",
+					"clear_logs"
+				]
+			},
+			"uci": [
+				"cloudreve"
+			]
 		}
 	}
 }

@@ -1,0 +1,283 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Project-Id-Version: luci-app-cloudreve\n"
+
+#: root/usr/share/luci/menu.d/luci-app-cloudreve.json
+msgid "NAS"
+msgstr ""
+
+#: root/usr/share/luci/menu.d/luci-app-cloudreve.json
+#: htdocs/luci-static/resources/view/cloudreve/config.js:195
+msgid "Cloudreve"
+msgstr ""
+
+#: root/usr/share/luci/menu.d/luci-app-cloudreve.json
+msgid "Configuration"
+msgstr ""
+
+#: root/usr/share/luci/menu.d/luci-app-cloudreve.json
+msgid "Log"
+msgstr ""
+
+#: root/usr/share/rpcd/acl.d/luci-app-cloudreve.json
+msgid "Grant UCI and RPC access for luci-app-cloudreve"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:73
+msgid "Service action failed: %s"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:80
+msgid "RPC error: %s"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:96
+msgid "Version"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:98
+msgid "Core"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:104
+msgid "Memory"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:106
+msgid "Uptime"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:110
+msgid "Data Dir"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:112
+#: htdocs/luci-static/resources/view/cloudreve/config.js:256
+msgid "Free"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:121
+msgid "Cloudreve executable not found at %s."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:127
+msgid "Router Flash Notice: Data directory (%s) is on internal flash. Switching to external storage (/mnt/...) is recommended."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:139
+msgid "Open Web Interface"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:151
+msgid "Start"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:160
+msgid "Restart"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:168
+msgid "Stop"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:174
+msgid "RUNNING"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:174
+msgid "NOT RUNNING"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:196
+msgid "Self-hosted file management and sharing system. Storage policies, users, WebDAV, and offline downloaders are managed inside the Cloudreve Web UI."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:221
+msgid "Enable"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:224
+msgid "Listen Port"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:230
+msgid "Allow Access from WAN"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:231
+msgid "Automatically open the listen port on WAN via fw4 while Cloudreve is running."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:235
+msgid "Enable HTTPS"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:238
+msgid "SSL Certificate Path"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:243
+msgid "SSL Private Key Path"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:248
+msgid "Data Directory"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:249
+msgid "Stores conf.ini, SQLite database, and local uploads. External storage (/mnt/...) is automatically waited for at boot; custom sections in conf.ini are preserved."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:252
+msgid "Router Flash"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:261
+msgid "Temp Directory"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:262
+msgid "Used for upload chunks and archive tasks. Defaults to RAM (/tmp) to avoid flash wear; switch to external disk for multi-GB uploads."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:266
+msgid "RAM tmpfs"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:274
+msgid "Binary Path"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:275
+msgid "Supports placing the Cloudreve executable on external storage on small-ROM routers."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:280
+msgid "Memory Limit (GOMEMLIMIT)"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:281
+msgid "Caps Go heap memory on low-RAM routers to prevent OOM during heavy transfers."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:282
+msgid "Unlimited"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:293
+msgid "Expecting Go memory size format such as 256MiB or 512MiB"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:296
+msgid "Log Level"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:297
+#: htdocs/luci-static/resources/view/cloudreve/log.js:152
+msgid "Info"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:298
+#: htdocs/luci-static/resources/view/cloudreve/log.js:151
+msgid "Warning"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:299
+#: htdocs/luci-static/resources/view/cloudreve/log.js:150
+msgid "Error"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/config.js:300
+#: htdocs/luci-static/resources/view/cloudreve/log.js:153
+msgid "Debug"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:83
+msgid "Log file cleared."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:86
+msgid "Failed to clear log file."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:90
+msgid "Clear Logs"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:94
+msgid "Log File: %s (%s)"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:95
+msgid "Matched Lines: %d"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:101
+msgid "Detected Cloudreve v3 initial admin password in logs: %s"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:105
+msgid "Tip: On Cloudreve v4, the first account registered in the Web UI automatically becomes Administrator."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:115
+msgid "No log entries found."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:149
+msgid "All Levels"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:164
+msgid "100 Lines"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:165
+msgid "200 Lines"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:166
+msgid "500 Lines"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:167
+msgid "1000 Lines"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:178
+msgid "Oldest First"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:179
+msgid "Newest First"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:187
+msgid "Filter keyword..."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:213
+msgid "Refresh"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:223
+#: htdocs/luci-static/resources/view/cloudreve/log.js:231
+msgid "Logs copied to clipboard."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:234
+msgid "Copy"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:251
+msgid "Download"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:262
+msgid "Cloudreve Log"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/cloudreve/log.js:275
+msgid "Auto Refresh"
+msgstr ""

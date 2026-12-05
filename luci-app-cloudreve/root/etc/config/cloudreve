@@ -1,4 +1,10 @@
-
-config cloudreve
+config cloudreve 'main'
 	option enabled '0'
-	option port '8052'
+	option port '5212'
+	option open_firewall '0'
+	option enable_ssl '0'
+	option bin_path '/usr/bin/cloudreve'
+	option data_dir '/etc/cloudreve'
+	option temp_dir '/tmp/cloudreve/temp'
+	option gomemlimit ''
+	option log_level 'info'
