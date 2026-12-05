@@ -125,7 +125,7 @@ jobs:
               echo "总字节: $(wc -c < openwrt/private-key.pem)（EC 私钥标准 227）"
               echo "首行字符: $(head -1 openwrt/private-key.pem | tr -d '\n' | wc -c)（标准 30 = -----BEGIN EC PRIVATE KEY-----）"
               echo "末行字符: $(tail -1 openwrt/private-key.pem | tr -d '\n' | wc -c)（标准 28 = -----END EC PRIVATE KEY-----）"
-              echo "::error::PEM 结束标记必须精确：两边各 5 个连字符，多一个都解析失败；请用 cat 直接复制编译机上的 PEM 文件，勿手改"
+              echo "::error::PEM 结束标记必须精确：两边各 5 个连字符，多一个都解析失败；请直接复制签发端导出的 PEM 文件，勿手改"
               exit 1
             fi
             openssl pkey -in openwrt/private-key.pem -pubout -out openwrt/public-key.pem
