@@ -8,7 +8,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/gtsteffaniak/filebrowser/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=skip
+PKG_HASH:=93ce1586fb3a5377352a32589a0132de26bbd213c09c6acdde0959d37de5605b
 PKG_BUILD_DIR:=$(BUILD_DIR)/filebrowser-$(PKG_VERSION)
 
 PKG_LICENSE:=Apache-2.0

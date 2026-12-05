@@ -13,7 +13,7 @@ PKG_VERSION:=1.0.3
 PKG_RELEASE:=1046
 PKG_SOURCE:=$(PKG_NAME)-binary-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/linkease/istore-packages/releases/download/baidudrive/
-PKG_HASH:=skip
+PKG_HASH:=c824e60cded9c499403992d373fc0f5a2d5a0e506f27a117be1afd219ef4f91e
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-binary-$(PKG_VERSION)
 
 PKG_BUILD_PARALLEL:=1
