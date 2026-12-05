@@ -1,33 +1,35 @@
+diff --git a/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js b/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js
+index 7a86d96..9aad4c0 100644
 --- a/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js
 +++ b/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js
-@@ -184,7 +184,7 @@ function parseList(s, dest)
+@@ -186,7 +186,7 @@ function parseList(s, dest)
  			val = RegExp.$2.trim();
  		}
  		else if (pkg) {
 -			dest.pkgs[pkg.name] = pkg;
 +			dest.pkgs[pkg.name] = dest.pkgs[pkg.name] ? dest.pkgs[pkg.name] : pkg;
  
- 			var provides = dest.providers[pkg.name] ? [] : [ pkg.name ];
+ 			const provides = dest.providers[pkg.name] ? [] : [ pkg.name ];
  
-@@ -248,7 +248,7 @@ function display(pattern)
- 			var avail = packages.available.pkgs[name],
- 			    inst  = packages.installed.pkgs[name];
+@@ -303,7 +303,7 @@ function display(pattern)
+ 			const avail = packages.available.pkgs[name];
+ 			const inst  = packages.installed.pkgs[name];
  
--			if (!inst || !inst.installed)
-+			if (!inst || !inst.installed || pkg.name.includes('kmod-') || pkg.name.includes('busybox') || pkg.name.includes('base-files'))
+-			if (!isPkgInstalled(inst))
++			if (!isPkgInstalled(inst) || pkg.name.includes('kmod-') || pkg.name.includes('busybox') || pkg.name.includes('base-files'))
  				continue;
  
  			if (!avail || compareVersion(avail.version, pkg.version) <= 0)
-@@ -288,7 +288,7 @@ function display(pattern)
+@@ -343,7 +343,7 @@ function display(pattern)
  					'data-action': 'install',
  					'click': handleInstall
  				}, _('Install…'));
--			else if (inst.installed && inst.version != pkg.version)
-+			else if (inst.installed && compareVersion(pkg.version, inst.version) > 0)
+-			else if (isPkgInstalled(inst) && inst.version !== pkg.version)
++			else if (isPkgInstalled(inst) && compareVersion(pkg.version, inst.version) > 0)
  				btn = E('div', {
  					'class': 'btn cbi-button-positive',
  					'data-package': name,
-@@ -790,7 +790,8 @@ function handleInstall(ev)
+@@ -828,7 +828,8 @@ function handleInstall(ev)
  						'id': 'overwrite-cb',
  						'type': 'checkbox',
  						'name': 'overwrite',
@@ -37,7 +39,7 @@
  					}), ' ',
  					E('label', { 'for': 'overwrite-cb' }), ' ',
  					_('Allow overwriting conflicting package files')
-@@ -1024,6 +1025,8 @@ function handlePkg(ev)
+@@ -1068,6 +1069,8 @@ function handlePkg(ev)
  			if (res.pkmcmd)
  				dlg.appendChild(E('pre', [ res.pkmcmd ]));
  
@@ -46,7 +48,7 @@
  			if (res.stdout)
  				dlg.appendChild(E('pre', [ res.stdout ]));
  
-@@ -1051,6 +1054,10 @@ function handlePkg(ev)
+@@ -1095,6 +1098,10 @@ function handlePkg(ev)
  							resolveFn(res);
  					}, this, res)
  				}, _('Dismiss'))));
@@ -57,10 +59,10 @@
  		}).catch(function(err) {
  			ui.addNotification(null, E('p', _('Unable to execute <em>%s %s</em> command: %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg', cmd, err)));
  			ui.hideModal();
-@@ -1145,6 +1152,42 @@ return view.extend({
+@@ -1189,6 +1196,42 @@ return view.extend({
  	},
  
- 	render: function(listData) {
+ 	render(listData) {
 +		var checkUpdateNeeded = function() {
 +            return Promise.all([
 +                L.resolveDefault(fs.stat('/tmp/opkg-lists'), null),
@@ -97,18 +99,18 @@
 +            });
 +        };
 +
- 		var query = decodeURIComponent(L.toArray(location.search.match(/\bquery=([^=]+)\b/))[1] || '');
+ 		const query = decodeURIComponent(L.toArray(location.search.match(/\bquery=([^=]+)\b/))[1] || '');
  
- 		var view = E([], [
-@@ -1186,6 +1229,7 @@ return view.extend({
- 					E('label', {}, _('Actions') + ':'), ' ',
+ 		const view = E([], [
+@@ -1230,6 +1273,7 @@ return view.extend({
+ 					E('label', {'id': 'action-label'}, _('Actions') + ':'), ' ',
  					E('span', { 'class': 'control-group' }, [
  						E('button', { 'class': 'btn cbi-button-positive', 'data-command': 'update', 'click': handlePkg, 'disabled': isReadonlyView }, [ _('Update lists…') ]), ' ',
 +						E('button', { 'class': 'btn cbi-button-negative', 'data-command': 'upgradeall', 'click': handlePkg, 'disabled': isReadonlyView }, [ _('Upgrade all…') ]), ' ',
  						E('button', { 'class': 'btn cbi-button-action', 'click': handleUpload, 'disabled': isReadonlyView }, [ _('Upload Package…') ]), ' ',
  						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleConfig }, [ _('Configure %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg') ])
  					])
-@@ -1271,7 +1315,17 @@ return view.extend({
+@@ -1317,7 +1361,17 @@ return view.extend({
  		]);
  
  		requestAnimationFrame(function() {
@@ -127,7 +129,8 @@
  		});
  
  		return view;
-
+diff --git a/luci-app-package-manager/root/usr/libexec/package-manager-call b/luci-app-package-manager/root/usr/libexec/package-manager-call
+index b641483..d633364 100644
 --- a/luci-app-package-manager/root/usr/libexec/package-manager-call
 +++ b/luci-app-package-manager/root/usr/libexec/package-manager-call
 @@ -27,7 +27,7 @@ case "$action" in
@@ -139,7 +142,7 @@
  		(
  			cmd="$ipkg_bin"
  
-@@ -89,10 +89,45 @@ case "$action" in
+@@ -88,10 +88,45 @@ case "$action" in
  
  			if flock -x 200; then
  				pkmcmd="$cmd $action $@"
@@ -188,7 +191,7 @@
  			else
  				code=255
  				stderr="Failed to acquire lock"
-@@ -110,7 +145,7 @@ case "$action" in
+@@ -109,7 +144,7 @@ case "$action" in
  	;;
  	*)
  		echo "Usage: $0 {list-installed|list-available|update}" >&2
@@ -197,7 +200,8 @@
  		exit 1
  	;;
  esac
-
+diff --git a/luci-app-package-manager/root/usr/share/rpcd/acl.d/luci-app-package-manager.json b/luci-app-package-manager/root/usr/share/rpcd/acl.d/luci-app-package-manager.json
+index 8d55186..26c96bc 100644
 --- a/luci-app-package-manager/root/usr/share/rpcd/acl.d/luci-app-package-manager.json
 +++ b/luci-app-package-manager/root/usr/share/rpcd/acl.d/luci-app-package-manager.json
 @@ -8,6 +8,7 @@

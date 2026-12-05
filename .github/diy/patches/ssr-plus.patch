@@ -156,7 +156,7 @@ index 0000000..3b7ebdc
 +
 +<script>
 +const _ASSETS = '/luci-static/passwall/';
-+const CHECK_IP_URL = '<%=url([[admin]], [[services]], [[passwall]], [[ip]])%>';
++const CHECK_IP_URL = '<%=url([[admin]], [[services]], [[shadowsocksr]], [[ip]])%>';
 +
 +let wW = window.innerWidth;
 +
