@@ -1,6 +1,15 @@
+# make 解析本文件时 cwd 可能是 buildroot 顶层（构建时）或本包目录
+# （feeds 扫描时），相对路径 root/... 指不到本包文件；且第 1 行就
+# include rules.mk（其后还会嵌套 include 更多文件），所以必须在
+# include 之前、MAKEFILE_LIST 的末尾还是本文件时就取好本包所在目录
+# （写在 include 之后取到的会是 include/ 之类的错误目录，实测已证实）。
+PUSHBOT_PKG_DIR:=$(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
+
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-pushbot
+PKG_VERSION:=6.01
+PKG_RELEASE:=25
 
 PKG_MAINTAINER:=tty228 <tty228@yeah.net>  zzsj0928
 
@@ -33,10 +42,11 @@ LUCI_LANG.zh_Hans?=简体中文 (Simplified Chinese)
 # 备份目录不在 conffiles 列表 → 安装即落地、每次升级覆盖为最新默认值。
 # 不用 postinst 备份的原因：/etc/config/pushbot 等是 conffile，opkg/apk 安装时
 # 保留的是用户已改配置，postinst 复制到的"备份"实为用户配置而非出厂默认。
-PUSHBOT_DEFAULTS_SYNC := $(shell mkdir -p root/usr/share/pushbot/defaults && \
-	cp -f root/etc/config/pushbot root/usr/share/pushbot/defaults/pushbot && \
-	cp -f root/usr/bin/pushbot/api/ipv4.list root/usr/bin/pushbot/api/ipv6.list \
-	     root/usr/bin/pushbot/api/diy.json root/usr/share/pushbot/defaults/ && echo synced)
+# （PUSHBOT_PKG_DIR 在文件顶部定义，见上。）
+PUSHBOT_DEFAULTS_SYNC := $(shell mkdir -p $(PUSHBOT_PKG_DIR)/root/usr/share/pushbot/defaults && \
+	cp -f $(PUSHBOT_PKG_DIR)/root/etc/config/pushbot $(PUSHBOT_PKG_DIR)/root/usr/share/pushbot/defaults/pushbot && \
+	cp -f $(PUSHBOT_PKG_DIR)/root/usr/bin/pushbot/api/ipv4.list $(PUSHBOT_PKG_DIR)/root/usr/bin/pushbot/api/ipv6.list \
+	     $(PUSHBOT_PKG_DIR)/root/usr/bin/pushbot/api/diy.json $(PUSHBOT_PKG_DIR)/root/usr/share/pushbot/defaults/ && echo synced)
 
 define Package/$(PKG_NAME)/conffiles
 /etc/config/pushbot

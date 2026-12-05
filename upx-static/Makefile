@@ -59,7 +59,7 @@ else ifeq ($(UPX_ARCH),powerpc64le)
 else ifeq ($(UPX_ARCH),riscv64)
   PKG_HASH:=b24e2d981150d205267405f563938afd9ee6ae130c5c9cb8cb7be883414552fc
 else
-  $(error Unsupported UPX_ARCH '$(UPX_ARCH)' for upx-static)
+  $(if $(UPX_ARCH),$(error Unsupported UPX_ARCH '$(UPX_ARCH)' for upx-static))
 endif
 # AUTO-GENERATED HASHES END
 

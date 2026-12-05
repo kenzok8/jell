@@ -993,9 +993,12 @@ jobs:
         
         (
         for pkg in $(find -maxdepth 1 -type d -name "luci-*" ! -name "luci-app-dockerman" ! -name "luci-app-passwall*" ! -name "luci-app-store" ! -name "luci-app-tower"); do
-          if [ "$(grep "luci.mk" $pkg/Makefile)" ]; then
-            sed -i '/\(PKG_VERSION\|PKG_RELEASE\):=/d' $pkg/Makefile
-          fi
+          # NOTE (2026-12-05 P0-3): do NOT strip PKG_VERSION/PKG_RELEASE here.
+          # The bump loop only rewrites PKG_VERSION when bumped and the fill
+          # below only adds PKG_RELEASE when PKG_VERSION exists, so stripping
+          # left every non-bumped luci package versionless in main.
+          # Upstream versions stay; the fill keeps HEAD's release when the
+          # version is unchanged and resets to 1 on a bump or a new package.
           grep -q '"nas",' $pkg/luasrc/controller/*.lua && ! grep -q '_("NAS")' $pkg/luasrc/controller/*.lua &&
             sed -i 's/ index()/ index()\n\tentry({"admin", "nas"}, firstchild(), _("NAS") , 45).dependent = false/' $pkg/luasrc/controller/*.lua
         done
@@ -1044,6 +1047,10 @@ jobs:
         (
         #sed -i 's?"http://" + window.location.hostname?window.location.protocol + "//" + window.location.hostname?g' `find luci-app*/luasrc/view/ -maxdepth 2 -name "*.htm"`
         sed -i 's/+rclone\( \|$\)/+rclone +fuse-utils\1/g' luci-app-rclone/Makefile
+        # P0-3 (2026-12-05): re-apply after every fresh clone; upstream ships
+        # the defect, so a main-only Makefile edit would be wiped by the next sync.
+        sed -i 's/^#define Build\/Prepare/define Build\/Prepare/' sunpanel/Makefile
+        sed -i -e 's|$(error Unsupported UPX_ARCH|$(if $(UPX_ARCH),$(error Unsupported UPX_ARCH|' -e 's|for upx-static)|for upx-static))|' upx-static/Makefile
         sed -i 's/\(+luci-compat\)/\1 +luci-theme-argon/' luci-app-argon-config/Makefile
         sed -i 's/\(+luci-compat\)/\1 +luci-theme-argone/' luci-app-argone-config/Makefile
         sed -i 's/+wget-any/+wget-ssl +ca-bundle/' luci-theme-argon/Makefile
@@ -1072,6 +1079,7 @@ jobs:
         
         sed -i \
           -e 's?include \.\./\.\./\(lang\|devel\)?include $(TOPDIR)/feeds/packages/\1?' \
+          -e 's?include \.\./golang/golang-package\.mk?include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk?' \
           -e 's/php7/php8/g' \
           -e 's/+docker\( \|$\)/+docker +dockerd /g' \
           -e 's/URL:=@IMMORTALWRT/URL:=https:\/\/mirror2.immortalwrt.org\/sources/g' \
