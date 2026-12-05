@@ -10,7 +10,7 @@ include $(TOPDIR)/rules.mk
 PKG_SOURCE_PROTO:=git
 #PKG_SOURCE_URL:=https://github.com/jedisct1/dsvpn.git
 PKG_SOURCE_URL:=https://github.com/Ysurac/dsvpn.git
-#PKG_SOURCE_VERSION:=aae011339bba733d3fa4ffe8b5dd95dab2efb4ab
+#PKG_SOURCE_VERSION:=3b99d2ef6c02b2ef68b5784bec8adfdd55b29b1a
 PKG_SOURCE_VERSION:=aae011339bba733d3fa4ffe8b5dd95dab2efb4ab
 PKG_NAME:=dsvpn
 PKG_VERSION:=0.1.5

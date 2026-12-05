@@ -8,6 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=clouddrive2
 PKG_VERSION:=1.0.4
+PKG_RELEASE:=1
 PKG_RELEASE=1
 
 ifeq ($(ARCH),aarch64)
