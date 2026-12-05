@@ -239,7 +239,7 @@ jobs:
         git_clone https://github.com/wiwizcom/WiFiPortal && mvdir WiFiPortal
         git_clone https://github.com/vinewx/NanoHatOLED && mv NanoHatOLED/nanohatoled ./ && rm -rf NanoHatOLED
         git_clone https://github.com/zerolabnet/luci-app-torbp
-        git_clone https://github.com/sbwml/luci-app-airconnect airconnect1 && mv airconnect1/* ./ && rm -rf airconnect1
+        git_clone https://github.com/sbwml/luci-app-airconnect airconnect1 && mv airconnect1/airconnect airconnect1/luci-app-airconnect ./ && rm -rf airconnect1
         git_clone https://github.com/openwrtdiy/luci-app-pppoe-user
         git_clone https://github.com/derisamedia/luci-theme-alpha
         git_clone https://github.com/animegasan/luci-app-alpha-config
@@ -534,14 +534,23 @@ jobs:
         #  * git packages: PKG_MIRROR_HASH from OpenWrt's own
         #    dl_github_archive.py repack (the same code the build verifies
         #    against; proven to match, e.g. irtt 0.9.1).
-        # If the new hash cannot be computed, the package is left completely
-        # untouched (previous verified version+hash kept) instead of shipping
-        # a stale or skipped hash.
+        # If the new hash cannot be computed, the package is restored from
+        # HEAD (previous verified version+hash kept) instead of shipping
+        # a stale or skipped hash: the wipe leaves only the fresh upstream
+        # clone in the tree, so "leave untouched" must mean "restore".
         DLGA_URL="https://raw.githubusercontent.com/openwrt/openwrt/openwrt-24.10/scripts/dl_github_archive.py"
-        DLGA_PY="$PWD/.dl_github_archive.py"
+        DLGA_PY="$(mktemp -d)/dl_github_archive.py"
         curl -fsSL --max-time 60 "$DLGA_URL" -o "$DLGA_PY" 2>/dev/null || DLGA_PY=""
+        # The stock script calls api.github.com without auth (60/hr/IP on
+        # shared runners, same quota that killed this run's git hashes).
+        # Give it the token the GraphQL calls use; it is read from the
+        # environment at runtime, never written to a file.
+        if [ -n "$DLGA_PY" ] && [ -f "$DLGA_PY" ]; then
+          sed -i "s|        req = urllib.request.Request(url, headers=headers)|        if os.environ.get('REPO_TOKEN'):\n            headers['Authorization'] = 'Bearer ' + os.environ['REPO_TOKEN']\n        req = urllib.request.Request(url, headers=headers)|" "$DLGA_PY" || true
+          grep -q "headers\['Authorization'\]" "$DLGA_PY" || echo "WARNING: DLGA auth patch did not apply; git hash downloads stay unauthenticated"
+        fi
         command -v zstd >/dev/null 2>&1 || sudo apt-get install -y zstd >/dev/null 2>&1 || true
-        export TMP_DIR="$PWD/.tmp-dl"
+        export TMP_DIR="$(mktemp -d)"
         mkdir -p "$TMP_DIR/dl"
         : > "$TMP_DIR/dl/github.commit.ts.cache" 2>/dev/null || true
         function latest() {
@@ -768,7 +777,7 @@ jobs:
           case "$source_file" in *.tar.gz|*.tar.bz2|*.tar.xz|*.tar.zst) ;; *) return 1;; esac
           src_url="$(grep '^PKG_SOURCE_URL:=' "$mk" | head -n 1 | sed 's/^PKG_SOURCE_URL:=//')"
           if [ -n "$commit_ts" ]; then
-            printf '%s %s %s\n' "https://api.github.com/repos/$owner/$repo/git/commits/$new_commit" "$commit_ts" "$(date +%s)" >> "$TMP_DIR/dl/github.commit.ts.cache"
+            printf '%s %s %s\n' "/repos/$owner/$repo/git/commits/$new_commit" "$commit_ts" "$(date +%s)" >> "$TMP_DIR/dl/github.commit.ts.cache"
           fi
           got_hash="$(TMP_DIR="$TMP_DIR" python3 "$DLGA_PY" --dl-dir="$TMP_DIR/dl" --url="$src_url" --version="$new_commit" --subdir="$subdir" --source="$source_file" --hash="0000000000000000000000000000000000000000000000000000000000000000" --submodules skip 2>&1 | grep -o 'got [0-9a-f]\{64\}' | awk '{print $2}' | head -n 1)"
           [ -n "$got_hash" ] || return 1
@@ -791,7 +800,7 @@ jobs:
             case "$old_srcver" in *'$('*) srcver_is_literal="";; *'${'*) srcver_is_literal="";; esac
             branch_commit="$(echo "$latest" | jq -r '.data.repository.defaultBranchRef.target.oid // empty')"
             branch_ts="$(echo "$latest" | jq -r '.data.repository.defaultBranchRef.target.committedDate // empty')"
-            over="$(grep -E PKG_VERSION:=.*$ $pkg | cut -f 2 -d '=' | sed -e 's|^.*/||' -e 's/^\(v\|release-\|Release\)//' | grep -E "[0-9]")" || true
+            over="$(grep -E '^PKG_VERSION:=.*$' $pkg | cut -f 2 -d '=' | sed -e 's|^.*/||' -e 's/^\(v\|release-\|Release\)//' | grep -E "[0-9]")" || true
             # Some packages carry their version in PKG_SOURCE_DATE instead of
             # PKG_VERSION (e.g. istoreenhance, fail2banop); fall back to it.
             if [ -z "$over" ]; then
@@ -916,7 +925,7 @@ jobs:
             # the pin keeps the residual row gone; the next run retries.
             if [ "$repo" = "hslr-s/sun-panel" ]; then
               bumped=""; final_ver="$over"; changed=""
-              arch_hashes="$(per_arch_tarball_hash "$pkg" "$over" "$final_commit" "$pkgname")" || { echo "sun-panel hash repair skipped (download failed), keeping $over"; continue; }
+              arch_hashes="$(per_arch_tarball_hash "$pkg" "$over" "$final_commit" "$pkgname")" || { echo "sun-panel hash repair skipped (download failed), keeping $over"; git checkout HEAD -- "$(dirname "$pkg")" 2>/dev/null || true; continue; }
               write_per_arch_hashes "$pkg" "$arch_hashes"
               continue
             fi
@@ -927,21 +936,21 @@ jobs:
             if grep -q '^PKG_SOURCE_PROTO:=git' "$pkg"; then
               if ! grep -q '^PKG_MIRROR_HASH:=' "$pkg"; then
                 # No mirror hash to fix; apply the commit/version bump as-is.
-                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
-                [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
               else
                 if [ "$bumped" = "1" ]; then final_ts="$tag_ts"; else final_ts="$branch_ts"; fi
                 final_epoch=""
                 [ -n "$final_ts" ] && final_epoch="$(date -d "$final_ts" +%s 2>/dev/null || echo "")"
-                new_mhash="$(git_mirror_hash "$pkg" "$owner" "$name" "$final_commit" "$final_epoch" "$pkgname" "$final_ver")" || { echo "jell-hash: $repo git mirror hash failed, keeping $over/$old_srcver"; continue; }
-                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
-                [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                new_mhash="$(git_mirror_hash "$pkg" "$owner" "$name" "$final_commit" "$final_epoch" "$pkgname" "$final_ver")" || { echo "jell-hash: $repo git mirror hash failed, keeping $over/$old_srcver"; git checkout HEAD -- "$(dirname "$pkg")" 2>/dev/null || true; continue; }
+                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
                 sed -i "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=$new_mhash/" "$pkg" || true
               fi
             else
               if ! grep -qE '^(PKG_HASH|PKG_MIRROR_HASH|PKG_MD5SUM):=' "$pkg"; then
-                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
-                [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
               else
                 hashes="$(tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || hashes=""
                 if [ -z "$hashes" ]; then
@@ -951,17 +960,17 @@ jobs:
                   # per-arch values are written below, never as a
                   # single PKG_HASH (these packages keep PKG_HASH as a
                   # variable reference, e.g. $(MISE_HASH_$(ARCH))).
-                  arch_hashes="$(per_arch_tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || { echo "jell-hash: $repo tarball hash failed, keeping $over/$old_srcver"; continue; }
-                  [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
-                  [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                  arch_hashes="$(per_arch_tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || { echo "jell-hash: $repo tarball hash failed, keeping $over/$old_srcver"; git checkout HEAD -- "$(dirname "$pkg")" 2>/dev/null || true; continue; }
+                  [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                  [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
                   write_per_arch_hashes "$pkg" "$arch_hashes"
                   continue
                 fi
                 new_hash="$(echo "$hashes" | awk '{print $1}')"
                 new_md5="$(echo "$hashes" | awk '{print $2}')"
                 new_url="$(echo "$hashes" | awk '{print $3}')"
-                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
-                [ "$bumped" = "1" ] && sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
+                [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
+                [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
                 # PKG_SOURCE_DATE doubles as the version when there is no PKG_VERSION.
                 if [ "$bumped" = "1" ] && ! grep -q '^PKG_VERSION:=' "$pkg"; then
                   grep -q '^PKG_SOURCE_DATE:=' "$pkg" && sed -i "s/^PKG_SOURCE_DATE:=.*/PKG_SOURCE_DATE:=$final_ver/" "$pkg" || true
@@ -993,14 +1002,34 @@ jobs:
         ) &
 
         (
-        # Preserve upstream PKG_RELEASE so jell-built apks match small/wall outputs.
-        # Only fill in PKG_RELEASE with jell's commit count when upstream left it empty/missing.
+        # Wait for the version/hash update loop (/tmp/ok): the fill must see
+        # final versions, otherwise a later bump would keep a stale release.
+        while [[ ! -f /tmp/ok ]]; do sleep 1; done
+        # Fill PKG_RELEASE deterministically. When upstream left it empty and
+        # the version is unchanged, keep the release jell shipped last time
+        # (read from HEAD); reset to 1 only on a version bump or a new
+        # package. A Makefile that already carries a non-empty release
+        # (upstream's own, or a frozen value) is left alone.
+        # The old rev-list --count value grew by 1 on every run -- each
+        # run's own commit raised the count -- even with no version change.
         for pkg in $(ls -d */); do
-          if [[ "$(grep "PKG_VERSION" $pkg/Makefile)" && ! "$(grep "PKG_RELEASE" $pkg/Makefile)" ]]; then
-            sed -i "s/\(PKG_VERSION:=.*\)/\1\nPKG_RELEASE:=/" $pkg/Makefile || true
+          pkg="${pkg%/}"
+          [ -f "$pkg/Makefile" ] || continue
+          new_ver="$(grep -E '^PKG_VERSION:=' "$pkg/Makefile" | head -n 1 | cut -d= -f2-)"
+          [ -n "$new_ver" ] || continue
+          grep -qE '^PKG_RELEASE:=[^[:space:]]' "$pkg/Makefile" && continue
+          old_mk="$(git show "HEAD:$pkg/Makefile" 2>/dev/null)" || old_mk=""
+          old_ver="$(echo "$old_mk" | grep -E '^PKG_VERSION:=' | head -n 1 | cut -d= -f2-)"
+          old_rel="$(echo "$old_mk" | grep -E '^PKG_RELEASE:=' | head -n 1 | cut -d= -f2-)"
+          if [ -n "$old_rel" ] && [ "$new_ver" = "$old_ver" ]; then
+            want_rel="$old_rel"
+          else
+            want_rel="1"
           fi
-          if grep -qE '^PKG_RELEASE:=[[:space:]]*$' $pkg/Makefile; then
-            sed -i "s/PKG_RELEASE:=.*/PKG_RELEASE:=$(git rev-list --count main $pkg)/" $pkg/Makefile || true
+          if grep -q '^PKG_RELEASE:=' "$pkg/Makefile"; then
+            sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$want_rel/" "$pkg/Makefile" || true
+          else
+            sed -i "s/\(PKG_VERSION:=.*\)/\1\nPKG_RELEASE:=$want_rel/" "$pkg/Makefile" || true
           fi
         done
         touch /tmp/ok2
@@ -1060,12 +1089,30 @@ jobs:
     - name: update jell
       run: |
        if git status --porcelain | grep .; then
+        # Root files must never be overwritten by a sync step (e.g. a clone's
+        # README/LICENSE moved to ./): restore them from HEAD before staging.
+        # Also drop patch leftovers (*.rej) so they are never committed.
+        git checkout HEAD -- README.md LICENSE .gitignore || true
+        find . -name '*.rej' -not -path './.git/*' -delete
         git add .
         git commit -am "update $(date '+%Y-%m-%d %H:%M:%S')"
-        for pkg in $(git diff-tree --no-commit-id --name-only HEAD); do
-          # Only fill PKG_RELEASE when upstream left it empty; preserve any value.
-          if grep -qE '^PKG_RELEASE:=[[:space:]]*$' $pkg/Makefile 2>/dev/null; then
-            sed -i "s/PKG_RELEASE:=.*/PKG_RELEASE:=$(git rev-list --count main $pkg)/" $pkg/Makefile || true
+        for f in $(git diff-tree --no-commit-id --name-only HEAD); do
+          # Safety net for a Makefile whose release is still empty after the
+          # fill above (same rule: keep HEAD's release when the version is
+          # unchanged, 1 on a bump or a new package; never the rev-list count).
+          dir="$(dirname "$f")"
+          [ -f "$dir/Makefile" ] || continue
+          grep -qE '^PKG_RELEASE:=[^[:space:]]' "$dir/Makefile" 2>/dev/null && continue
+          grep -q '^PKG_VERSION:=' "$dir/Makefile" 2>/dev/null || continue
+          new_ver="$(grep -E '^PKG_VERSION:=' "$dir/Makefile" | head -n 1 | cut -d= -f2-)"
+          old_mk="$(git show "HEAD:$dir/Makefile" 2>/dev/null)" || old_mk=""
+          old_ver="$(echo "$old_mk" | grep -E '^PKG_VERSION:=' | head -n 1 | cut -d= -f2-)"
+          old_rel="$(echo "$old_mk" | grep -E '^PKG_RELEASE:=' | head -n 1 | cut -d= -f2-)"
+          if [ -n "$old_rel" ] && [ "$new_ver" = "$old_ver" ]; then want_rel="$old_rel"; else want_rel="1"; fi
+          if grep -q '^PKG_RELEASE:=' "$dir/Makefile"; then
+            sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$want_rel/" "$dir/Makefile" || true
+          else
+            sed -i "s/\(PKG_VERSION:=.*\)/\1\nPKG_RELEASE:=$want_rel/" "$dir/Makefile" || true
           fi
         done
         git reset --soft HEAD^
