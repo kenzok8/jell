@@ -1,3 +1,5 @@
+diff --git a/luci-app-quickstart/Makefile b/luci-app-quickstart/Makefile
+index 0f37eae..98d097c 100644
 --- a/luci-app-quickstart/Makefile
 +++ b/luci-app-quickstart/Makefile
 @@ -6,7 +6,7 @@
@@ -8,20 +10,23 @@
 +LUCI_DEPENDS:=+quickstart +luci-app-ttyd
  LUCI_PKGARCH:=all
  
- # PKG_RELEASE MUST be empty for luci.mk
-
+ PKG_VERSION:=0.18.0-r1
+diff --git a/luci-app-quickstart/luasrc/controller/quickstart.lua b/luci-app-quickstart/luasrc/controller/quickstart.lua
+index 9bbff13..84ddac5 100644
 --- a/luci-app-quickstart/luasrc/controller/quickstart.lua
 +++ b/luci-app-quickstart/luasrc/controller/quickstart.lua
-@@ -5,7 +5,7 @@ module("luci.controller.quickstart", package.seeall)
+@@ -6,7 +6,7 @@ module("luci.controller.quickstart", package.seeall)
  function index()
- 	entry({"admin", "nas"}, firstchild(), _("NAS") , 45).dependent = false
      if luci.sys.call("pgrep quickstart >/dev/null") == 0 then
+         local uci = require "luci.model.uci".cursor()
 -        entry({"admin", "quickstart"}, template("quickstart/home"), _("QuickStart"), 1).leaf = true
 +        entry({"admin", "quickstart"}, template("quickstart/home")).leaf = true
          entry({"admin", "network_guide"}, call("networkguide_index"), _("NetworkGuide"), 2)
          entry({"admin", "network_guide", "pages"}, call("quickstart_index", {index={"admin", "network_guide", "pages"}})).leaf = true
-         if nixio.fs.access("/usr/lib/lua/luci/view/quickstart/main_dev.htm") then
-
+         if uci:get("quickstart", "main", "wifi_menu") == "1" then
+diff --git a/luci-app-quickstart/root/usr/share/luci/menu.d/luci-app-quickstart.json b/luci-app-quickstart/root/usr/share/luci/menu.d/luci-app-quickstart.json
+deleted file mode 100644
+index d1667bb..0000000
 --- a/luci-app-quickstart/root/usr/share/luci/menu.d/luci-app-quickstart.json
 +++ /dev/null
 @@ -1,10 +0,0 @@

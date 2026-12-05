@@ -1,21 +1,11 @@
---- a/luci-app-ssr-plus/Makefile
-+++ b/luci-app-ssr-plus/Makefile
-@@ -118,7 +118,7 @@ endchoice
- 
- choice
- 	prompt "V2ray-core Selection"
--	default PACKAGE_$(PKG_NAME)_INCLUDE_Xray if aarch64||arm||i386||x86_64
-+	default PACKAGE_$(PKG_NAME)_INCLUDE_Xray
- 	default PACKAGE_$(PKG_NAME)_INCLUDE_NONE_V2RAY
- 
- 	config PACKAGE_$(PKG_NAME)_INCLUDE_NONE_V2RAY
-
+diff --git a/luci-app-ssr-plus/luasrc/controller/shadowsocksr.lua b/luci-app-ssr-plus/luasrc/controller/shadowsocksr.lua
+index 10c191f..e4a8026 100644
 --- a/luci-app-ssr-plus/luasrc/controller/shadowsocksr.lua
 +++ b/luci-app-ssr-plus/luasrc/controller/shadowsocksr.lua
-@@ -26,6 +26,62 @@ function index()
- 	entry({"admin", "services", "shadowsocksr", "reset"}, call("act_reset"))
- 	entry({"admin", "services", "shadowsocksr", "restart"}, call("act_restart"))
- 	entry({"admin", "services", "shadowsocksr", "delete"}, call("act_delete"))
+@@ -688,6 +688,62 @@ function index()
+ 	entry({"admin", "services", "shadowsocksr", "fetch_certbyname"}, call("fetch_certbyname")).leaf = true
+ 	--[[Backup]]
+ 	entry({"admin", "services", "shadowsocksr", "backup"}, call("create_backup")).leaf = true
 +	entry({'admin', 'services', "shadowsocksr", 'ip'}, call('check_ip')) -- 获取ip情况
 +end
 +
@@ -75,19 +65,19 @@
  end
  
  function subscribe()
-
+diff --git a/luci-app-ssr-plus/luasrc/model/cbi/shadowsocksr/client.lua b/luci-app-ssr-plus/luasrc/model/cbi/shadowsocksr/client.lua
+index 6d1db8e..cb976cc 100644
 --- a/luci-app-ssr-plus/luasrc/model/cbi/shadowsocksr/client.lua
 +++ b/luci-app-ssr-plus/luasrc/model/cbi/shadowsocksr/client.lua
-@@ -168,5 +168,6 @@ if is_finded("chinadns-ng") then
- 	end
- end
+@@ -265,4 +265,5 @@ end
+ local dns_defaults_section = m:section(SimpleSection)
+ dns_defaults_section.template = "shadowsocksr/client_dns_defaults"
  
 +m:section(SimpleSection).template = "shadowsocksr/status_bottom"
  return m
-
-diff --git a/luci-app-ssr-plus/luasrc/view/shadowsocksr/status_bottom.htm b/luci-app-passwall/luasrc/view/shadowsocksr/status_bottom.htm
+diff --git a/luci-app-ssr-plus/luasrc/view/shadowsocksr/status_bottom.htm b/luci-app-ssr-plus/luasrc/view/shadowsocksr/status_bottom.htm
 new file mode 100644
-index 000000000000..a00fff9c79b3
+index 0000000..3b7ebdc
 --- /dev/null
 +++ b/luci-app-ssr-plus/luasrc/view/shadowsocksr/status_bottom.htm
 @@ -0,0 +1,128 @@
@@ -219,15 +209,17 @@ index 000000000000..a00fff9c79b3
 +
 +window.addEventListener('resize', resize);
 +</script>
-
+diff --git a/luci-app-ssr-plus/root/etc/uci-defaults/luci-ssr-plus b/luci-app-ssr-plus/root/etc/uci-defaults/luci-ssr-plus
+index 3e69e08..43cb7bb 100644
 --- a/luci-app-ssr-plus/root/etc/uci-defaults/luci-ssr-plus
 +++ b/luci-app-ssr-plus/root/etc/uci-defaults/luci-ssr-plus
-@@ -43,5 +43,8 @@ if [ -s "/etc/uwsgi/vassals/luci-webui.ini" ];then
+@@ -139,6 +139,9 @@ if [ -s "/etc/uwsgi/vassals/luci-webui.ini" ];then
  	/etc/init.d/uwsgi restart
  fi
  
 +grep -q ip-api.com /etc/ssrplus/black.list ||
 +	sed -i '$a ip-api.com' /etc/ssrplus/black.list
 +
- rm -rf /tmp/luci-modulecache /tmp/luci-indexcache
+ rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
+ rm -rf /tmp/luci-modulecache/
  exit 0

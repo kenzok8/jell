@@ -1,6 +1,6 @@
 --- a/dockerd/Makefile
 +++ b/dockerd/Makefile
-@@ -47,6 +47,8 @@ define Package/dockerd
+@@ -47,6 +47,8 @@
      +kmod-veth \
      +tini \
      +uci-firewall \
@@ -9,7 +9,7 @@
      @!(mips||mips64||mipsel)
    USERID:=docker:docker
    MENU:=1
-@@ -94,13 +96,13 @@ define Build/Prepare
+@@ -94,13 +96,13 @@
  	$(Build/Prepare/Default)
  
  	# Verify dependencies are the vendored version
@@ -27,7 +27,7 @@
  		CLI_VERSION=$$$$( grep --only-matching --perl-regexp '(?<=PKG_VERSION:=)(.*)' "$$$${CLI_MAKEFILE}" ); \
  		if [ "$$$${CLI_VERSION}" != "$(PKG_VERSION)" ]; then \
  			echo "ERROR: Expected 'PKG_VERSION:=$(PKG_VERSION)' in '$$$${CLI_MAKEFILE}', found 'PKG_VERSION:=$$$${CLI_VERSION}'"; \
-@@ -142,6 +144,9 @@ define Package/dockerd/install
+@@ -142,6 +144,9 @@
  	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bundles/binary-daemon/dockerd $(1)/usr/bin/
  	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bundles/binary-daemon/docker-proxy $(1)/usr/bin/
  
@@ -37,27 +37,24 @@
  	$(INSTALL_DIR) $(1)/opt/docker/
  
    ifeq ($(CONFIG_DOCKER_CHECK_CONFIG),y)
-
 --- a/dockerd/files/dockerd.init
 +++ b/dockerd/files/dockerd.init
-@@ -36,6 +36,9 @@ uciadd() {
+@@ -90,6 +90,9 @@
  		uci_quiet set firewall.@zone[-1].input="ACCEPT"
  		uci_quiet set firewall.@zone[-1].output="ACCEPT"
  		uci_quiet set firewall.@zone[-1].forward="ACCEPT"
 +		uci_quiet set firewall.dockerd=forwarding
 +		uci_quiet set firewall.@forwarding[-1].src="${zone}"
 +		uci_quiet set firewall.@forwarding[-1].dest='wan'
+ 		uci_quiet set firewall.@zone[-1].name="${zone}"
  		uci_quiet commit firewall
  	fi
-
-
 --- a/dockerd/files/etc/config/dockerd
 +++ b/dockerd/files/etc/config/dockerd
-@@ -34,5 +34,5 @@ config globals 'globals'
+@@ -34,5 +34,5 @@
  # then docker restarted to load in new changes.
  config firewall 'firewall'
  	option device 'docker0'
 -	list blocked_interfaces 'wan'
 +#	list blocked_interfaces 'wan'
  #	option extra_iptables_args '--match conntrack ! --ctstate RELATED,ESTABLISHED' # allow outbound connections
- 
