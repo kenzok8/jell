@@ -635,29 +635,37 @@ jobs:
           echo tag
         }
         # When tip-tracking moved PKG_SOURCE_VERSION without a VERSION bump,
-        # increment numeric PKG_RELEASE so opkg/apk sees a newer package.
-        # Non-numeric RELEASE values are left alone (logged). follow_tip and
-        # bumped are read from the caller scope.
+        # set PKG_RELEASE to jell HEAD's RELEASE+1 (not the recloned upstream
+        # Makefile's). Compare against HEAD: the wipe leaves an upstream pin
+        # in the worktree that is often older than what jell already shipped,
+        # so worktree-vs-tip looked like a move when HEAD was already on tip
+        # (spurious +1 in run 47536393636 / dc39b81a). Caller scope must set
+        # head_exists, head_srcver, head_rel, follow_tip, bumped, final_commit.
         tip_release_bump() {
           local mk="$1"
-          local cur_rel head_rel want
+          local want
           [ "$follow_tip" = "1" ] || return 0
           [ "$bumped" = "1" ] && return 0
-          cur_rel="$(grep -E '^PKG_RELEASE:=' "$mk" | head -n 1 | cut -d= -f2-)"
-          if [ -z "$cur_rel" ]; then
-            head_rel="$(git show "HEAD:$(dirname "$mk")/Makefile" 2>/dev/null | grep -E '^PKG_RELEASE:=' | head -n 1 | cut -d= -f2-)"
-            cur_rel="$head_rel"
-          fi
-          if [[ "$cur_rel" =~ ^[0-9]+$ ]]; then
-            want=$((cur_rel + 1))
+          # New package (no Makefile on jell HEAD): keep upstream RELEASE, no +1.
+          [ -n "$head_exists" ] || {
+            echo "jell-release: tip-follow new package, keeping upstream PKG_RELEASE ($(dirname "$mk"))"
+            return 0
+          }
+          # Only when HEAD's SOURCE_VERSION actually moves to final_commit.
+          # Hash/skip-only repairs must not +1 (HEAD SOURCE unchanged).
+          [ "$final_commit" != "$head_srcver" ] || return 0
+          if [[ "$head_rel" =~ ^[0-9]+$ ]]; then
+            want=$((head_rel + 1))
             if grep -q '^PKG_RELEASE:=' "$mk"; then
               sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$want/" "$mk" || true
             else
               sed -i "s/\(PKG_VERSION:=.*\)/\1\nPKG_RELEASE:=$want/" "$mk" || true
             fi
-            echo "jell-release: tip-follow SOURCE_VERSION moved, PKG_RELEASE $cur_rel -> $want ($(dirname "$mk"))"
+            echo "jell-release: tip-follow HEAD SOURCE_VERSION moved, PKG_RELEASE $head_rel -> $want ($(dirname "$mk"))"
+          elif [ -z "$head_rel" ]; then
+            echo "jell-release: tip-follow HEAD SOURCE moved but HEAD PKG_RELEASE empty, leaving fill to handle ($(dirname "$mk"))"
           else
-            echo "jell-release: tip-follow SOURCE_VERSION moved but PKG_RELEASE='$cur_rel' non-numeric, leaving alone ($(dirname "$mk"))"
+            echo "jell-release: tip-follow HEAD SOURCE moved but HEAD PKG_RELEASE='$head_rel' non-numeric, leaving alone ($(dirname "$mk"))"
           fi
         }
         # Expand GNU make $(subst from,to,text) calls in a URL/filename.
@@ -885,24 +893,49 @@ jobs:
             # commit: never overwrite a variable reference with a commit hash.
             srcver_is_literal="1"
             case "$old_srcver" in *'$('*) srcver_is_literal="";; *'${'*) srcver_is_literal="";; esac
+            # jell HEAD is the baseline for "did SOURCE/VERSION move?" — the
+            # wipe reclones upstream into the worktree, which is often an
+            # older pin than what jell already shipped. Comparing worktree
+            # vs tip caused spurious PKG_RELEASE+1 (dc39b81a / alac) and
+            # missed +1 when upstream already had tip (libopenssl-gost).
+            head_mk="$(git show "HEAD:$pkg" 2>/dev/null)" || head_mk=""
+            head_exists=""
+            [ -n "$head_mk" ] && head_exists="1"
+            head_srcver="$(echo "$head_mk" | grep '^PKG_SOURCE_VERSION:=' | head -n 1 | sed 's/^PKG_SOURCE_VERSION:=//')"
+            head_rel="$(echo "$head_mk" | grep -E '^PKG_RELEASE:=' | head -n 1 | cut -d= -f2-)"
+            head_ver_raw="$(echo "$head_mk" | grep -E '^PKG_VERSION:=' | head -n 1 | cut -d= -f2-)"
+            head_ver_norm="$(echo "$head_ver_raw" | sed -e 's|^.*/||' -e 's/^\(v\|release-\|Release\)//' | grep -E "[0-9]")" || true
+            if [ -z "$head_ver_norm" ]; then
+              head_ver_norm="$(echo "$head_mk" | grep '^PKG_SOURCE_DATE:=' | head -n 1 | cut -f 2 -d '=' | grep -E "[0-9]")" || true
+            fi
+            # Baseline SOURCE for changed/: prefer HEAD when the package
+            # already exists on jell; new packages fall back to worktree.
+            baseline_srcver="$old_srcver"
+            if [ -n "$head_exists" ]; then
+              baseline_srcver="$head_srcver"
+              case "$head_srcver" in *'$('*) srcver_is_literal="";; *'${'*) srcver_is_literal="";; esac
+            fi
             branch_commit="$(echo "$latest" | jq -r '.data.repository.defaultBranchRef.target.oid // empty')"
             branch_ts="$(echo "$latest" | jq -r '.data.repository.defaultBranchRef.target.committedDate // empty')"
-            over="$(grep -E '^PKG_VERSION:=.*$' $pkg | cut -f 2 -d '=' | sed -e 's|^.*/||' -e 's/^\(v\|release-\|Release\)//' | grep -E "[0-9]")" || true
-            # Some packages carry their version in PKG_SOURCE_DATE instead of
-            # PKG_VERSION (e.g. istoreenhance, fail2banop); fall back to it.
-            if [ -z "$over" ]; then
-              over="$(grep '^PKG_SOURCE_DATE:=' "$pkg" | head -n 1 | cut -f 2 -d '=' | grep -E "[0-9]")" || true
+            # version_lt / bumped also against jell HEAD when present.
+            if [ -n "$head_exists" ]; then
+              over="$head_ver_norm"
+            else
+              over="$(grep -E '^PKG_VERSION:=.*$' $pkg | cut -f 2 -d '=' | sed -e 's|^.*/||' -e 's/^\(v\|release-\|Release\)//' | grep -E "[0-9]")" || true
+              if [ -z "$over" ]; then
+                over="$(grep '^PKG_SOURCE_DATE:=' "$pkg" | head -n 1 | cut -f 2 -d '=' | grep -E "[0-9]")" || true
+              fi
             fi
             # Final commit/version after this run's updates (computed first,
             # written only once the new hash is known to be computable).
             # SOURCE_VERSION tracking (compromise 2026-12-05):
-            #  * track_mode=tag (fresh release/tag): keep old_srcver unless
-            #    a version bump sets final_commit to the tag commit below.
+            #  * track_mode=tag (fresh release/tag): keep baseline (jell HEAD)
+            #    unless a version bump sets final_commit to the tag commit.
             #    Do NOT chase default-branch tip on every upstream commit.
             #  * track_mode=tip (no tag, or tag stale >90d with newer tip):
-            #    follow branch_commit; tip_release_bump +1 when SOURCE moves
-            #    without a VERSION bump.
-            final_commit="$old_srcver"
+            #    follow branch_commit; tip_release_bump +1 when HEAD's
+            #    SOURCE moves without a VERSION bump.
+            final_commit="$baseline_srcver"
             final_ver="$over"
             bumped=""
             tag_commit=""
@@ -1008,9 +1041,10 @@ jobs:
                 fi || true
               fi
             fi
-            # Did the source actually change?
+            # Did the source actually change vs jell HEAD (not vs recloned
+            # upstream worktree)? final_* is what this run will write.
             changed=""
-            if [ -n "$old_srcver_line" ] && [ "$final_commit" != "$old_srcver" ]; then changed="1"; fi
+            if [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && [ "$final_commit" != "$baseline_srcver" ]; then changed="1"; fi
             [ "$bumped" = "1" ] && changed="1"
             # sun-panel is pinned at 1.8.1: v2.0.2 ships no linux_musl_*
             # assets, so the musl URL 404s and the bump must not be
@@ -1023,13 +1057,27 @@ jobs:
             # transient download problem, not a version problem: leave
             # the file alone and say so WITHOUT a jell-hash line, so
             # the pin keeps the residual row gone; the next run retries.
+            # Runs before the !changed continue so hash repair still happens
+            # when HEAD already matches the pin.
             if [ "$repo" = "hslr-s/sun-panel" ]; then
               bumped=""; final_ver="$over"; changed=""
               arch_hashes="$(per_arch_tarball_hash "$pkg" "$over" "$final_commit" "$pkgname")" || { echo "sun-panel hash repair skipped (download failed), keeping $over"; git checkout HEAD -- "$(dirname "$pkg")" 2>/dev/null || true; continue; }
               write_per_arch_hashes "$pkg" "$arch_hashes"
               continue
             fi
+            # If HEAD already has the desired SOURCE/VERSION, do not
+            # tip_release_bump — but still put HEAD's identity fields back
+            # onto the recloned Makefile so git add does not regress an
+            # older upstream pin (alac case). Other upstream recipe edits stay.
             if [ -z "$changed" ]; then
+              if [ -n "$head_exists" ]; then
+                for _fld in PKG_SOURCE_VERSION PKG_VERSION PKG_RELEASE PKG_HASH PKG_MIRROR_HASH PKG_MD5SUM; do
+                  _hval="$(echo "$head_mk" | grep -E "^${_fld}:=" | head -n 1 | cut -d= -f2-)"
+                  if [ -n "$_hval" ] && grep -qE "^${_fld}:=" "$pkg"; then
+                    sed -i "s|^${_fld}:=.*|${_fld}:=$_hval|" "$pkg" || true
+                  fi
+                done
+              fi
               continue
             fi
             # Source changes: compute the new hash FIRST, then apply everything.
@@ -1043,7 +1091,7 @@ jobs:
                 if [ "$bumped" = "1" ]; then final_ts="$tag_ts"; else final_ts="$branch_ts"; fi
                 final_epoch=""
                 [ -n "$final_ts" ] && final_epoch="$(date -d "$final_ts" +%s 2>/dev/null || echo "")"
-                new_mhash="$(git_mirror_hash "$pkg" "$owner" "$name" "$final_commit" "$final_epoch" "$pkgname" "$final_ver")" || { echo "jell-hash: $repo git mirror hash failed, keeping $over/$old_srcver"; git checkout HEAD -- "$(dirname "$pkg")" 2>/dev/null || true; continue; }
+                new_mhash="$(git_mirror_hash "$pkg" "$owner" "$name" "$final_commit" "$final_epoch" "$pkgname" "$final_ver")" || { echo "jell-hash: $repo git mirror hash failed, keeping HEAD $over/$baseline_srcver"; git checkout HEAD -- "$(dirname "$pkg")" 2>/dev/null || true; continue; }
                 [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                 [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
                 sed -i "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=$new_mhash/" "$pkg" || true
@@ -1063,7 +1111,7 @@ jobs:
                   # per-arch values are written below, never as a
                   # single PKG_HASH (these packages keep PKG_HASH as a
                   # variable reference, e.g. $(MISE_HASH_$(ARCH))).
-                  arch_hashes="$(per_arch_tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || { echo "jell-hash: $repo tarball hash failed, keeping $over/$old_srcver"; git checkout HEAD -- "$(dirname "$pkg")" 2>/dev/null || true; continue; }
+                  arch_hashes="$(per_arch_tarball_hash "$pkg" "$final_ver" "$final_commit" "$pkgname")" || { echo "jell-hash: $repo tarball hash failed, keeping HEAD $over/$baseline_srcver"; git checkout HEAD -- "$(dirname "$pkg")" 2>/dev/null || true; continue; }
                   [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                   [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
                   write_per_arch_hashes "$pkg" "$arch_hashes"
