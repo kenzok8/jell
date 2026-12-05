@@ -10,6 +10,8 @@ LUCI_TITLE:=LuCI JS Support for easyconfig transfer statistics
 PKG_MAINTAINER:=Rafał Wabik <4Rafal@gmail.com>
 LUCI_DESCRIPTION:=LuCI JS interface for the easyconfig transfer statistics.
 LUCI_DEPENDS:=+luci-base +jq
+PKG_VERSION:=1.0.21
+PKG_RELEASE:=20260531
 LUCI_PKGARCH:=all
 
 

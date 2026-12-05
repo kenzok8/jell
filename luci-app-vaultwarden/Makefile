@@ -2,6 +2,8 @@
 
 include $(TOPDIR)/rules.mk
 
+PKG_VERSION:=1.0.1-r20260804
+PKG_RELEASE:=1
 
 LUCI_TITLE:=LuCI support for Vaultwarden
 LUCI_PKGARCH:=all

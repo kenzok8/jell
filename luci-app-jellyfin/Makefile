@@ -2,6 +2,8 @@
 
 include $(TOPDIR)/rules.mk
 
+PKG_VERSION:=1.2.3-r20261019
+PKG_RELEASE:=1
 
 LUCI_TITLE:=LuCI support for jellyfin
 LUCI_PKGARCH:=all

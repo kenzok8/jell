@@ -7,6 +7,8 @@
 include $(TOPDIR)/rules.mk
 
 LUCI_TITLE:=AgentFlow
+PKG_VERSION:=1.0.2-r1
+PKG_RELEASE:=1
 LUCI_DEPENDS:=+agentflow +luci-compat +luci-lib-linkeaseauth +linkease-app-entry
 LUCI_EXTRA_DEPENDS:=luci-lib-linkeaseauth (>=1.2.1-r5)
 LUCI_MINIFY_CSS:=0

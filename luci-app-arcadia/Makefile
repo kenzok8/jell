@@ -2,6 +2,8 @@
 
 include $(TOPDIR)/rules.mk
 
+PKG_VERSION:=1.0.0-r20260824
+PKG_RELEASE:=1
 
 LUCI_TITLE:=LuCI support for arcadia
 LUCI_PKGARCH:=all

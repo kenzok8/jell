@@ -12,7 +12,9 @@ LUCI_DEPENDS:=+dockermanager +luci-lib-linkeaseauth +linkease-app-entry
 LUCI_EXTRA_DEPENDS:=luci-lib-linkeaseauth (>=1.2.1-r4)
 LUCI_PKGARCH:=all
 
+PKG_VERSION:=0.1.2-r3
 # Keep the revision in PKG_VERSION for LuCI builders that clear PKG_RELEASE.
+PKG_RELEASE:=1
 
 include $(TOPDIR)/feeds/luci/luci.mk
 

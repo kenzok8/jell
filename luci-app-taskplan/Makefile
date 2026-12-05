@@ -8,6 +8,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-taskplan
+PKG_VERSION:=3.0.0
+PKG_RELEASE:=20260303
 
 
 PKG_LICENSE:=GPL-2.0

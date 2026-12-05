@@ -7,6 +7,8 @@ LUCI_DEPENDS:=+luci-base +mergerfs
 
 LUCI_PKGARCH:=all
 
+PKG_VERSION:=1.0.3-r1
+PKG_RELEASE:=1
 PKG_MAINTAINER:=jjm2473 <jjm2473@gmail.com>
 
 include $(TOPDIR)/feeds/luci/luci.mk

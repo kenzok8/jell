@@ -6,6 +6,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-kodexplorer
+PKG_VERSION:=20220109
+PKG_RELEASE:=3
 
 LUCI_TITLE:=LuCI support for KodExplorer
 LUCI_PKGARCH:=all

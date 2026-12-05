@@ -2,6 +2,8 @@
 
 include $(TOPDIR)/rules.mk
 
+PKG_VERSION:=1.1.4-r20260804
+PKG_RELEASE:=1
 
 LUCI_TITLE:=LuCI support for homeassistant
 LUCI_PKGARCH:=all

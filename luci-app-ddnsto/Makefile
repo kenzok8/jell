@@ -8,6 +8,8 @@ include $(TOPDIR)/rules.mk
 LUCI_TITLE:=LuCI support for ddnsto
 LUCI_DEPENDS:=+ddnsto +block-mount
 LUCI_PKGARCH:=all
+PKG_VERSION:=4.2.2-r3
+PKG_RELEASE:=1
 
 define Package/luci-app-ddnsto/postinst
 #!/bin/sh

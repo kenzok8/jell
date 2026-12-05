@@ -2,6 +2,8 @@
 
 include $(TOPDIR)/rules.mk
 
+PKG_VERSION:=8.3.2-r20261019
+PKG_RELEASE:=1
 
 LUCI_TITLE:=LuCI support for pve
 LUCI_PKGARCH:=all

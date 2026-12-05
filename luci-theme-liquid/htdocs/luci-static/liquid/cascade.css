@@ -5524,3 +5524,99 @@ body.liquid-login.liquid-login-fit #liquid-login .liquid-login-stack {
 		justify-content: center;
 	}
 }
+
+
+/* ===== 接口页·设备表（移动端 liquid-grid）：第三行两枚按钮各占一列 =====
+   表头三列为 设备 / 类型 / 链路速度；设备行第三段是“描述 + 操作”，操作格
+   原本只占第三列、两枚按钮竖排且间距为 0（粘死）。改为（行用显式 Grid 定位）：
+     · 描述 → 第3行第1列；操作格跨第3行第2、3列；
+     · 操作格内部两列网格、每枚按钮居中占一半 ——
+       配置落在“类型”列、取消配置落在“链路速度”列，与首行同列对齐、互不粘连。
+   选择器补齐与通用 liquid-grid 规则相同的 :not(:has)/:has 链路并带
+   body[data-page]，特异性 (0,6,4)/(0,3,4) 压过通用规则的 (0,6,2)/(0,3,3)。
+   仅 .liquid-grid 生效 → 桌面经典表格布局不受影响。 */
+/* 行改 CSS Grid，按“六单位”比例分列（全部 fr 动态宽度，不写死像素，
+   随窗口宽度伸缩 —— 否则行宽被锁在 max-content、右侧留白）：
+     第1行 两两合并 → 设备 | 类型 | 链路速度（各 2 单位）
+     第2行 三三合并 → MAC地址 | MTU（各 3 单位 = 各半行）
+     第3行 两两合并 → 描述 | 配置 | 取消配置（各 2 单位；
+           操作格内部再二等分，两枚按钮中线正对“类型/链路速度”列中线）
+   flex 的换行打包做不到这种稳定分行（描述 basis 降下来会并进第二行、
+   操作格独占整行而漂移），故用显式 grid-area。 */
+body[data-page="admin-network-network"]
+	table.liquid-grid:not(:has(td[data-name="_ifacebox"])):not(:has(td[width="33%"]))
+	tr.cbi-section-table-row:has(td.cbi-section-actions) {
+	display: grid !important;
+	grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+/* tbody 必须块级：table-row-group 落在 display:block 的表里会被 UA 用
+   匿名表收缩包裹，行宽锁死在 max-content（实测 860~1090 恒为 390px，
+   表宽却有 722px → 右侧一大段空白、内容缩在左侧）。块级后行宽=表内容宽，
+   fr 轨道按比例吃满 → 跟随窗口动态伸缩。 */
+body[data-page="admin-network-network"]
+	table.liquid-grid:not(:has(td[data-name="_ifacebox"])):not(:has(td[width="33%"])):has(td.cbi-section-actions)>tbody {
+	display: block;
+}
+
+body[data-page="admin-network-network"]
+	table.liquid-grid tr.cbi-section-table-row > td.td:nth-child(1) {
+	grid-area: 1 / 1 / 2 / 3;
+}
+
+body[data-page="admin-network-network"]
+	table.liquid-grid tr.cbi-section-table-row > td.td:nth-child(2) {
+	grid-area: 1 / 3 / 2 / 5;
+}
+
+body[data-page="admin-network-network"]
+	table.liquid-grid tr.cbi-section-table-row > td.td:nth-child(3) {
+	grid-area: 1 / 5 / 2 / 7;
+}
+
+body[data-page="admin-network-network"]
+	table.liquid-grid tr.cbi-section-table-row > td.td:nth-child(4) {
+	grid-area: 2 / 1 / 3 / 4;
+}
+
+/* 第2行：MAC 与 MTU 各 3 单位（各半行） */
+body[data-page="admin-network-network"]
+	table.liquid-grid tr.cbi-section-table-row > td.td:nth-child(5) {
+	grid-area: 2 / 4 / 3 / 7;
+}
+
+/* 描述 → 第3行 1-2 单位 */
+body[data-page="admin-network-network"]
+	table.liquid-grid tr.cbi-section-table-row > td.td:nth-last-child(2) {
+	grid-area: 3 / 1 / 4 / 3;
+}
+
+/* 操作 → 第3行 3-6 单位（内部二等分后，“配置”=3-4 单位正对“类型”，
+   “取消配置”=5-6 单位正对“链路速度”）。
+   width:auto 必须显式给：上游样式给该格写了 width:1%（表格布局里让操作列
+   贴内容宽的经典写法），grid 里它会把格子压回纯 padding（实测 20px）；
+   align-self:stretch 让格子撑满行高，行分隔线与其它格对齐。 */
+body[data-page="admin-network-network"]
+	table.liquid-grid tr.cbi-section-table-row > td.cbi-section-actions {
+	grid-area: 3 / 3 / 4 / 7;
+	width: auto !important;
+	align-self: stretch;
+	/* 水平 padding 归零：内容盒=整个跨列区域，两枚按钮的半区中线才与
+	   “类型/链路速度”列中线严格对齐（保留 padding 时实测偏 4px） */
+	padding-left: 0;
+	padding-right: 0;
+}
+
+body[data-page="admin-network-network"]
+	table.liquid-grid tr > td.cbi-section-actions > div {
+	display: grid !important;
+	grid-template-columns: 1fr 1fr;
+	width: 100% !important;
+	align-items: center;
+	justify-items: center;
+}
+
+body[data-page="admin-network-network"]
+	table.liquid-grid tr > td.cbi-section-actions > div > * {
+	margin-left: 0 !important;
+}

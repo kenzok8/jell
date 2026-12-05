@@ -2,6 +2,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-guest-wifi
 PKG_MAINTAINER:=kenzok8 <https://github.com/kenzok78>
+PKG_VERSION:=2.0.1
+PKG_RELEASE:=2
 
 LUCI_TITLE:=LuCI support for guest-wifi
 LUCI_DEPENDS:=+luci-base +luci-compat

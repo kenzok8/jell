@@ -9,6 +9,8 @@ LUCI_DEPENDS:=+luci-base +51ddns-agent +curl +ca-bundle +flock
 LUCI_EXTRA_DEPENDS:=51ddns-agent (>=0.6.7-1)
 LUCI_PKGARCH:=all
 
+PKG_VERSION:=0.1.7
+PKG_RELEASE:=23
 PKG_PO_VERSION:=26.310.00009
 PKG_LICENSE:=Apache-2.0
 PKG_MAINTAINER:=Jinshuan Wang <21hkcloud@gmail.com>

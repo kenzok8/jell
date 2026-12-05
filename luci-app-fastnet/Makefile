@@ -10,6 +10,8 @@ LUCI_DEPENDS:=+fastnet +luci-lib-linkeaseauth +linkease-app-entry
 # APK uses -rN; OPKG uses -N for runtime package releases.
 LUCI_EXTRA_DEPENDS:=fastnet (>=0.8.10-$(if $(CONFIG_USE_APK),r)4)
 LUCI_PKGARCH:=all
+PKG_VERSION:=0.8.10-r2
+PKG_RELEASE:=1
 LUCI_MINIFY_CSS:=0
 LUCI_MINIFY_JS:=0
 
