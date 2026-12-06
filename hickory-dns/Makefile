@@ -1,22 +1,22 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=hickory-dns
-PKG_VERSION:=2026.12.04~08f9933
+PKG_VERSION:=2026.12.06~8291ada
 PKG_RELEASE:=1
 
-HICKORY_COMMIT:=08f99330b70700eb65a25e462792de247a2bbcea
+HICKORY_COMMIT:=8291ada9fc3b22ab0bc92d3f2baea9d447e37092
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
-PKG_SOURCE_URL:=https://codeload.github.com/hickory-dns/hickory-dns/tar.gz/08f99330b70700eb65a25e462792de247a2bbcea?
-PKG_HASH:=365a86769e958caa0320b1be8e4b08c8d602f95d2eb2ee5c9fa4624289983448
+PKG_SOURCE_URL:=https://codeload.github.com/hickory-dns/hickory-dns/tar.gz/8291ada9fc3b22ab0bc92d3f2baea9d447e37092?
+PKG_HASH:=b4ec410d78da15749649a402bf037773333b5798fc01bd06170b3e9dfe1ad533
 
-PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-08f99330b70700eb65a25e462792de247a2bbcea
+PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-8291ada9fc3b22ab0bc92d3f2baea9d447e37092
 
-PKG_BUILD_DEPENDS:=rust/host
+PKG_BUILD_DEPENDS:=rust/host cmake/host
 PKG_BUILD_PARALLEL:=1
 
 RUST_PKG_LOCKED:=0
-RUST_PKG_FEATURES:=resolver,tls-ring,https-ring,quic-ring,h3-ring,rustls-platform-verifier,sqlite,prometheus-metrics,dnssec-ring
+RUST_PKG_FEATURES:=resolver,tls-aws-lc-rs,https-aws-lc-rs,quic-aws-lc-rs,h3-aws-lc-rs,rustls-platform-verifier,sqlite,prometheus-metrics,dnssec-aws-lc-rs
 
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
