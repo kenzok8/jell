@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::net::Ipv6Addr;
 use std::path::Path;
@@ -36,6 +36,19 @@ fn hex_to_mac(hex: &str) -> String {
         .filter_map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok())
         .collect();
     crate::types::format_mac(&bytes)
+}
+
+/// Normalize a lease MAC to the colon-separated form used internally.
+///
+/// odhcpd reports MACs as bare lowercase hex ("aabbccddeeff"); accept
+/// colon- or hyphen-separated spellings too so the parser does not depend on
+/// that detail, and reject anything that is not a 48-bit MAC.
+fn normalize_mac(raw: &str) -> Option<String> {
+    let hex: String = raw.chars().filter(|c| !matches!(c, ':' | '-')).collect();
+    if hex.len() != 12 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(hex_to_mac(&hex))
 }
 
 /// Sanitize a DHCP hostname into a valid DNS label.
@@ -86,25 +99,40 @@ fn mac_from_duid(duid: &str) -> Option<String> {
     Some(hex_to_mac(mac_hex))
 }
 
+/// Return the per-interface lease map from a `dhcp ipv4leases`/`ipv6leases`
+/// response.
+///
+/// odhcpd 2026.12.05 moved the leases under an `interface` object keyed by the
+/// UCI interface name (`lan`), with the Linux device (`br-lan`) demoted to a
+/// per-interface `device` field.  Older releases keyed the same map directly
+/// under `device` using the device name.  Accept both layouts so a downgrade
+/// (or an older OpenWrt release) keeps working.
+fn lease_groups(response: &Value) -> Option<&Map<String, Value>> {
+    response
+        .get("interface")
+        .and_then(Value::as_object)
+        .or_else(|| response.get("device").and_then(Value::as_object))
+}
+
 fn parse_ipv4_leases(leases: &Value) -> Result<HashMap<String, String>, String> {
-    let devices = leases["device"]
-        .as_object()
-        .ok_or("missing 'device' in ipv4leases response")?;
+    let groups =
+        lease_groups(leases).ok_or("missing 'interface'/'device' in ipv4leases response")?;
 
     let mut result = HashMap::new();
 
-    for (_device, leases) in devices {
-        let leases = leases["leases"]
-            .as_array()
-            .ok_or("missing 'leases' array in device")?;
-        for lease in leases {
-            let Some(raw_mac) = lease["mac"].as_str() else {
+    for (_group, device_data) in groups {
+        // A group without a leases array is not fatal; odhcpd may publish an
+        // interface that currently has no active leases.
+        let Some(items) = device_data["leases"].as_array() else {
+            continue;
+        };
+        for lease in items {
+            let Some(mac) = lease["mac"].as_str().and_then(normalize_mac) else {
                 continue;
             };
             let Some(hostname) = lease["hostname"].as_str() else {
                 continue;
             };
-            let mac = hex_to_mac(raw_mac);
             let hostname = sanitize_hostname(hostname);
             if hostname.is_empty() {
                 continue;
@@ -120,11 +148,11 @@ fn parse_ipv4_leases(leases: &Value) -> Result<HashMap<String, String>, String> 
 /// Merge DHCPv6 lease data: fill missing hostnames and record the assigned ULA
 /// (preferred address) per MAC.  IPv4 mappings take precedence.
 fn merge_ipv6_leases(leases: &mut Leases, v6leases: &Value) {
-    let Some(devices) = v6leases["device"].as_object() else {
+    let Some(groups) = lease_groups(v6leases) else {
         return;
     };
 
-    for (_device, device_data) in devices {
+    for (_group, device_data) in groups {
         let Some(items) = device_data["leases"].as_array() else {
             continue;
         };
@@ -291,5 +319,99 @@ mod tests {
             Some(&"fd12:3456:789a::ff3".parse::<Ipv6Addr>().unwrap())
         );
         assert!(!leases.preferred_v6.contains_key("02:00:00:00:00:01"));
+    }
+
+    #[test]
+    fn normalize_mac_accepts_common_spellings() {
+        assert_eq!(
+            normalize_mac("aabbccddeeff").as_deref(),
+            Some("aa:bb:cc:dd:ee:ff")
+        );
+        assert_eq!(
+            normalize_mac("AA:BB:CC:DD:EE:FF").as_deref(),
+            Some("aa:bb:cc:dd:ee:ff")
+        );
+        assert_eq!(
+            normalize_mac("aa-bb-cc-dd-ee-ff").as_deref(),
+            Some("aa:bb:cc:dd:ee:ff")
+        );
+        assert_eq!(normalize_mac("aabbccddeef"), None);
+        assert_eq!(normalize_mac("zzzzzzzzzzzz"), None);
+        assert_eq!(normalize_mac(""), None);
+    }
+
+    #[test]
+    fn parse_ipv4_leases_interface_layout() {
+        // odhcpd 2026.12.05: top-level "interface" keyed by UCI name, the
+        // Linux device moved into each entry, and the address under "address".
+        let v = json!({
+            "interface": {
+                "lan": {
+                    "device": "br-lan",
+                    "leases": [
+                        {
+                            "mac": "020000000010",
+                            "hostname": "Example-Phone",
+                            "accept-reconf": false,
+                            "flags": ["bound"],
+                            "address": "192.0.2.10",
+                            "valid": 1809609
+                        },
+                        {
+                            "mac": "020000000011",
+                            "hostname": "Example-Plug_MIBT0001",
+                            "address": "192.0.2.11",
+                            "valid": -1
+                        }
+                    ]
+                },
+                "iot": {
+                    "device": "phy1-ap0",
+                    "leases": [
+                        {"mac": "aabbccddeeff", "hostname": "", "address": "192.0.2.12"}
+                    ]
+                },
+                "wan": {"device": "eth0"}
+            }
+        });
+        let leases = parse_ipv4_leases(&v).unwrap();
+        assert_eq!(leases.len(), 2);
+        assert_eq!(leases.get("02:00:00:00:00:10").unwrap(), "example-phone");
+        assert_eq!(
+            leases.get("02:00:00:00:00:11").unwrap(),
+            "example-plug-mibt0001"
+        );
+    }
+
+    #[test]
+    fn merge_ipv6_leases_interface_layout() {
+        let v = json!({
+            "interface": {
+                "lan": {
+                    "device": "br-lan",
+                    "leases": [
+                        {
+                            "duid": "00030001020000000010",
+                            "hostname": "example-ipv6-host",
+                            "ipv6-addr": [
+                                {"address": "2001:db8:1:2::10", "preferred": 4424},
+                                {"address": "fd12:3456:789a::10", "preferred": 4424}
+                            ],
+                            "valid": 4424
+                        }
+                    ]
+                }
+            }
+        });
+        let mut leases = Leases::default();
+        merge_ipv6_leases(&mut leases, &v);
+
+        let mac = "02:00:00:00:00:10";
+        let name = leases.hostnames.get(mac).map(String::as_str);
+        assert_eq!(name, Some("example-ipv6-host"));
+        assert_eq!(
+            leases.preferred_v6.get(mac),
+            Some(&"fd12:3456:789a::10".parse::<Ipv6Addr>().unwrap())
+        );
     }
 }

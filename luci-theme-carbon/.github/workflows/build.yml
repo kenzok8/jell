@@ -60,6 +60,9 @@ jobs:
           python3 -m json.tool root/usr/share/luci/menu.d/luci-theme-carbon.json > /dev/null
           for f in scripts/*.sh tests/*.sh root/etc/uci-defaults/* root/usr/libexec/rpcd/*; do sh -n "$f"; done
           cmp keys/carbon-apk.pem root/usr/share/carbon/keys/carbon-apk.pem
+          if [ -f keys/carbon-empty.adb ] || [ -f root/usr/share/carbon/keys/carbon-empty.adb ]; then
+            cmp keys/carbon-empty.adb root/usr/share/carbon/keys/carbon-empty.adb
+          fi
 
       - name: Minify release assets
         run: |
@@ -260,7 +263,7 @@ jobs:
             --mount "type=bind,source=$key_dir,target=/signing,readonly" \
             --workdir /work \
             alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 \
-            sh -c 'sh scripts/sign-apk.sh /signing/private.pem keys/carbon-apk.pem assets/*.apk'
+            sh -c 'sh scripts/sign-apk.sh /signing/private.pem keys/carbon-apk.pem assets/*.apk && sh scripts/make-empty-index.sh /signing/private.pem keys/carbon-apk.pem /work/carbon-empty.adb'
 
       # The installer embeds the signed APK and the SDK IPK so it installs through
       # apk/opkg (online updates work) and verifies the APK with the bundled key.
@@ -272,7 +275,8 @@ jobs:
           apk=$1
           set -- assets/luci-theme-carbon_*_all.ipk
           [ "$#" = 1 ] && [ -s "$1" ] || { echo "::error::expected exactly one release IPK"; exit 1; }
-          sh scripts/build-installer.sh installer --apk "$apk" --ipk "$1"
+          sh scripts/build-installer.sh installer --apk "$apk" --ipk "$1" --index carbon-empty.adb
+          rm -f carbon-empty.adb
           cp installer/carbon-install.sh assets/carbon-install.sh
           (cd assets && sha256sum ./* > SHA256SUMS)
 
