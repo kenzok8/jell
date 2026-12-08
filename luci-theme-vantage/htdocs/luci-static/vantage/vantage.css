@@ -563,6 +563,15 @@ html[data-rail="pinned"] .vt-frame { margin-left: var(--rail-w-pinned); }
 	-webkit-backdrop-filter: saturate(1.2) blur(10px);
 	border-bottom: 1px solid var(--line);
 }
+/* solid on iPhones and iPads (#199): Safari 26 colours its own top bar
+   from a fixed or sticky element at the page's edge and takes nothing
+   from a translucent one (it ignores theme-color in a normal tab), so
+   the bar stayed the other theme's colour after a switch in the page.
+   Only WebKit there knows -webkit-touch-callout: every other browser
+   keeps the frosted bar */
+@supports (-webkit-touch-callout: none) {
+	.vt-topbar { background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
 
 .vt-crumbs {
 	display: flex; align-items: center; gap: 6px;
@@ -3388,6 +3397,10 @@ body[data-page="admin-system-filemanager"] .sort-button { border-color: var(--li
 		background: color-mix(in srgb, var(--bg-rail) 94%, transparent);
 		backdrop-filter: blur(12px);
 		-webkit-backdrop-filter: blur(12px);
+	}
+	/* solid on iPhones, for Safari's bottom bar (see .vt-topbar) */
+	@supports (-webkit-touch-callout: none) {
+		.vt-rail, html[data-rail="pinned"] .vt-rail { background: var(--bg-rail); backdrop-filter: none; -webkit-backdrop-filter: none; }
 	}
 	.vt-rail > .vt-brand, .vt-rail-foot { display: none; }
 	body.vt-auth .vt-shell::before { display: none; }
