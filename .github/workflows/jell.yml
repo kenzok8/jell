@@ -435,6 +435,7 @@ jobs:
         net/uugamebooster net/pgyvpn net/ooniprobe net/polipo net/rosy-file-server net/qiyougamebooster \
         net/sqm-scripts-extra net/tor-fw-helper net/vncrepeater net/verysync \
         net/vpnbypass net/vpn-policy-routing utils/qfirehose
+        rm -f baidupcs-go/patches/010-fix-go-runtime-linkname.patch
         git_sparse_clone master "https://github.com/lunatickochiya/Matrix-Action-Openwrt" package/kochiya/brlaser package/kochiya/luci-app-banmac-ipt package/kochiya/luci-app-banmac-nft package/kochiya/luci-app-nvr package/kochiya/luci-app-openvpn-server package/kochiya/luci-app-openvpn-server-client
         git_sparse_clone main https://github.com/sbwml/openwrt_pkgs luci-app-socat
         ) &
@@ -879,7 +880,7 @@ jobs:
           echo "$got_hash"
           return 0
         }
-        for pkg in $(ls !(luci-*|cloudflared|dnsproxy|ppp|joker|openwrt-ympd|gost|aic8800|headscale|aria2|webd|mihomo|clashoo|dae|daed|netmaker-openwrt|hickory-dns|frp|libcryptopp|toml11|chinadns-ng|ddns-go|libtorrent-rasterbar|ua2f|homebox|xtables-wgobfs|nexttrace|tuic-server|subconverter|softethervpn5|shadowsocksr-libev|mt76|sub-web|mmdvm-host|alist|curl|qBittorrent-Enhanced-Edition|libwxwidgets|ysf-clients|natter|fullconenat|v2raya|r8152|amule|brook|3proxy|containerd|oscam|netmaker|n2n_v2|naiveproxy|miniupnpd-nft|upx|netdata|tailscale|mosdns|coremark|mbedtls|quickjspp|accel-ppp)/Makefile); do
+        for pkg in $(ls !(luci-*|cloudflared|dnsproxy|ppp|joker|openwrt-ympd|gost|aic8800|headscale|aria2|webd|mihomo|clashoo|dae|daed|netmaker-openwrt|hickory-dns|frp|libcryptopp|toml11|chinadns-ng|ddns-go|libtorrent-rasterbar|ua2f|homebox|xtables-wgobfs|nexttrace|tuic-server|subconverter|softethervpn5|shadowsocksr-libev|mt76|sub-web|mmdvm-host|alist|curl|qBittorrent-Enhanced-Edition|libwxwidgets|wxbase|cups|cpulimit|ysf-clients|natter|fullconenat|v2raya|r8152|amule|brook|3proxy|containerd|oscam|netmaker|n2n_v2|naiveproxy|miniupnpd-nft|upx|netdata|tailscale|mosdns|coremark|mbedtls|quickjspp|accel-ppp)/Makefile); do
           repo="$(grep ^PKG_SOURCE_URL $pkg | grep github | cut -f 4-5 -d '/' | sed -e 's/.git//' | grep -E '[0-9a-zA-Z_-]+$')" || true
           if [ "$repo" ]; then
             owner="$(echo $repo | cut -f 1 -d '/')"
@@ -1071,7 +1072,7 @@ jobs:
             # older upstream pin (alac case). Other upstream recipe edits stay.
             if [ -z "$changed" ]; then
               if [ -n "$head_exists" ]; then
-                for _fld in PKG_SOURCE_VERSION PKG_VERSION PKG_RELEASE PKG_HASH PKG_MIRROR_HASH PKG_MD5SUM; do
+                for _fld in PKG_SOURCE_VERSION PKG_VERSION PKG_RELEASE PKG_HASH PKG_MIRROR_HASH PKG_MD5SUM FRONTEND_HASH; do
                   _hval="$(echo "$head_mk" | grep -E "^${_fld}:=" | head -n 1 | cut -d= -f2-)"
                   if [ -n "$_hval" ] && grep -qE "^${_fld}:=" "$pkg"; then
                     sed -i "s|^${_fld}:=.*|${_fld}:=$_hval|" "$pkg" || true
@@ -1121,6 +1122,19 @@ jobs:
                 new_hash="$(echo "$hashes" | awk '{print $1}')"
                 new_md5="$(echo "$hashes" | awk '{print $2}')"
                 new_url="$(echo "$hashes" | awk '{print $3}')"
+                new_fhash=""
+                if grep -q '^FRONTEND_HASH:=' "$pkg"; then
+                  _furl="$(grep '^FRONTEND_URL:=' "$pkg" | head -n 1 | cut -d= -f2- | sed "s/\$(PKG_VERSION)/$final_ver/g")"
+                  _ffile="$(grep -E '^[[:space:]]*URL_FILE:=' "$pkg" | head -n 1 | cut -d= -f2- | sed "s/\$(PKG_VERSION)/$final_ver/g")"
+                  if [ -n "$_furl" ] && [ -n "$_ffile" ]; then
+                    new_fhash="$(curl -fsSL --max-time 60 "${_furl}${_ffile}" | sha256sum | awk '{print $1}')" || new_fhash=""
+                  fi
+                  if [ -z "$new_fhash" ]; then
+                    echo "jell-hash: $repo frontend hash failed, keeping HEAD $over/$baseline_srcver"
+                    git checkout HEAD -- "$(dirname "$pkg")" 2>/dev/null || true
+                    continue
+                  fi
+                fi
                 [ -n "$old_srcver_line" ] && [ -n "$srcver_is_literal" ] && sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$final_commit/" "$pkg" || true
                 [ "$bumped" = "1" ] && sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$final_ver/" "$pkg" || true
                 # PKG_SOURCE_DATE doubles as the version when there is no PKG_VERSION.
@@ -1136,6 +1150,7 @@ jobs:
                 grep -q '^PKG_HASH:=' "$pkg" && sed -i "s/^PKG_HASH:=.*/PKG_HASH:=$new_hash/" "$pkg" || true
                 grep -q '^PKG_MIRROR_HASH:=' "$pkg" && sed -i "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=$new_hash/" "$pkg" || true
                 grep -q '^PKG_MD5SUM:=' "$pkg" && sed -i "s/^PKG_MD5SUM:=.*/PKG_MD5SUM:=$new_md5/" "$pkg" || true
+                [ -n "$new_fhash" ] && sed -i "s/^FRONTEND_HASH:=.*/FRONTEND_HASH:=$new_fhash/" "$pkg" || true
                 tip_release_bump "$pkg"
               fi
             fi
