@@ -4,12 +4,13 @@ use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
-use log::{trace, warn};
-use netlink_packet_route::neighbour::NeighbourState;
+use log::trace;
+use netlink_packet_route::neighbour::{NeighbourAttribute, NeighbourState};
 use rtnetlink::Handle;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
-use crate::types::{GuaKeepaliveEntry, parse_mac};
+use crate::observer::Observer;
+use crate::types::{RegisteredEntry, parse_mac};
 
 /// Maximum probes to send on one 1-second scheduler tick.
 ///
@@ -157,215 +158,241 @@ impl Prober {
     }
 }
 
-/// Install or refresh a neighbour entry as STALE with the given link-layer
-/// address, so the kernel resolves this GUA with a unicast NS instead of a
-/// multicast NS (some clients ignore multicast NS for addresses in a new
-/// prefix).
-async fn ensure_neighbour(
+/// Only inactive/unresolved dynamic states need an explicit probe.
+fn needs_ipv6_probe(state: Option<NeighbourState>) -> bool {
+    matches!(
+        state,
+        None | Some(
+            NeighbourState::None
+                | NeighbourState::Incomplete
+                | NeighbourState::Stale
+                | NeighbourState::Failed
+        )
+    )
+}
+
+fn known_unicast_mac(mac: &str) -> Result<[u8; 6], String> {
+    let bytes = parse_mac(mac).ok_or_else(|| format!("invalid mac {mac}"))?;
+    if bytes == [0; 6] || bytes[0] & 1 != 0 {
+        return Err(format!("not a unicast neighbour mac: {mac}"));
+    }
+    Ok(bytes)
+}
+
+/// Bounded, per-worker diagnostic sampling. Track one failing target so a
+/// successful request for a different device cannot falsely report recovery.
+#[derive(Default)]
+pub(crate) struct ProbeFailures {
+    target: Option<Ipv6Addr>,
+    last_warning: Option<Instant>,
+}
+impl ProbeFailures {
+    fn notice(
+        &mut self,
+        addr: Ipv6Addr,
+        result: &Result<bool, String>,
+        now: Instant,
+    ) -> Option<bool> {
+        match result {
+            Err(_) => {
+                if self
+                    .last_warning
+                    .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(60))
+                {
+                    self.target = Some(addr);
+                    self.last_warning = Some(now);
+                    return Some(false);
+                }
+            }
+            Ok(true) if self.target == Some(addr) => {
+                self.target = None;
+                return Some(true);
+            }
+            _ => {}
+        }
+        None
+    }
+    pub(crate) fn report(&mut self, addr: Ipv6Addr, result: &Result<bool, String>) {
+        match self.notice(addr, result, Instant::now()) {
+            Some(false) => {
+                if let Err(error) = result {
+                    log::warn!(
+                        "IPv6 neighbour probe request failed for {addr}: {error}; further warnings limited to once per minute"
+                    );
+                }
+            }
+            Some(true) => log::info!(
+                "IPv6 neighbour probe requests accepted again for {addr} (awaiting kernel reachability confirmation)"
+            ),
+            None => {}
+        }
+    }
+}
+
+/// Request NUD probing using a learned MAC and recent kernel state.
+/// An ACK is not reachability confirmation. Active probes and static entries
+/// are left alone; only kernel REACHABLE observations may confirm a candidate.
+pub(crate) async fn probe_known_ipv6(
     handle: &Handle,
     ifindex: u32,
     addr: Ipv6Addr,
     mac: &str,
-) -> Result<(), String> {
+    state: Option<NeighbourState>,
+) -> Result<bool, String> {
     if ifindex == 0 {
-        return Err("ifindex 0".to_string());
+        return Err("ifindex 0".to_owned());
     }
-    let lla = parse_mac(mac).ok_or_else(|| format!("invalid mac {mac}"))?;
+    let lla = known_unicast_mac(mac)?;
+    if !needs_ipv6_probe(state) {
+        return Ok(false);
+    }
     let request = handle
         .neighbours()
         .add(ifindex, std::net::IpAddr::V6(addr))
-        .state(NeighbourState::Stale)
+        .state(NeighbourState::Probe)
         .link_layer_address(&lla)
         .replace()
         .execute();
-    // Never let a stuck netlink request block the single-threaded select loop:
-    // a 2s timeout maps onto the regular failure path (5s backoff + warn once).
     match tokio::time::timeout(Duration::from_secs(2), request).await {
-        Ok(result) => result.map_err(|e| e.to_string()),
-        Err(_) => Err("timeout".to_string()),
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("neighbour probe request timed out".to_owned()),
     }
 }
 
-/// Run one tick of the per-IP stable-jitter probe scheduler.
-///
-/// Iterates both registered (ULA/DNS-published) and GUA-keepalive entries,
-/// sending at most the per-tick budget (derived from the number of entries and
-/// the configured interval) to entries whose next_probe_due has elapsed.
-/// GUA entries first get their neighbour entry refreshed via rtnetlink, then
-/// receive the usual ICMPv6 echo. After a successful probe, `next_probe_due`
-/// is advanced by the entry's interval (preserving the stable phase where
-/// possible).
-///
-/// Returns the total number of successful probes (registered + GUA).
-#[allow(clippy::too_many_arguments)]
+fn owner_matches(known: &[u8; 6], observed: Option<&[u8]>) -> bool {
+    observed.is_none_or(|mac| mac.is_empty() || mac == known.as_slice())
+}
+
+fn advance_due(due: &mut Instant, now: Instant, interval: Duration) {
+    if now.duration_since(*due) > interval.saturating_mul(4) {
+        *due = now + interval;
+    } else {
+        while *due <= now {
+            *due += interval;
+        }
+    }
+}
+
+/// DNS-registered probes. GUA keepalive has its own task.
+/// Returned count is requests accepted/sent, not successful responses.
 pub(crate) async fn run_probe_scheduler(
     prober: &Prober,
     handle: &Handle,
-    registered: &mut HashMap<(String, String), crate::types::RegisteredEntry>,
-    gua_keepalive: &mut HashMap<String, Vec<GuaKeepaliveEntry>>,
+    registered: &mut HashMap<(String, String), RegisteredEntry>,
     probe_interval: u64,
-    keepalive_interval: u64,
-    keepalive_enabled: bool,
-    keepalive_gua_per_host: usize,
+    skip_gua: bool,
+    observer: &Observer,
+    failures: &mut ProbeFailures,
 ) -> usize {
-    let now = Instant::now();
-    let mut sent_total = 0;
-
-    // --- registered (ULA / DNS-published) entries ---
-    // Sort due entries by next_probe_due so the most urgent are served
-    // first, avoiding HashMap iteration-order starvation.
-    if probe_interval > 0 {
-        let budget = per_tick_budget(registered.len(), probe_interval);
-        let mut due: Vec<_> = registered
-            .iter_mut()
-            .filter(|(_, e)| e.next_probe_due <= now)
-            .collect();
-        due.sort_by_key(|(_, e)| e.next_probe_due);
-        for ((_hostname, ip_str), entry) in due.into_iter().take(budget) {
-            let ok = match ip_str.parse::<Ipv6Addr>() {
-                Ok(addr) => {
-                    // Refresh the neighbour entry with the known MAC before the
-                    // echo: a missing entry would fall back to a multicast NS,
-                    // which some clients ignore, leaving the entry FAILED and the
-                    // published record flapping.  Failure here is not fatal; the
-                    // echo below still runs with the previous behaviour.
-                    if let Err(e) =
-                        ensure_neighbour(handle, entry.ifindex, addr, &entry.mac).await
-                    {
-                        trace!(
-                            "registered probe: neighbour refresh failed for {} ({}): {}",
-                            addr,
-                            entry.mac,
-                            e
-                        );
-                    }
-                    prober.send_icmpv6_echo(addr, entry.ifindex).is_ok()
-                }
-                Err(_) => match ip_str.parse::<Ipv4Addr>() {
-                    Ok(addr) => prober.send_icmpv4_echo(addr, entry.ifindex).is_ok(),
-                    Err(_) => false,
-                },
-            };
-            if ok {
-                // Preserve stable phase: advance from original due time.
-                // If the entry is severely overdue (e.g. daemon blocked),
-                // reset to now to avoid a long catch-up while loop.
-                let interval = Duration::from_secs(probe_interval);
-                if now.duration_since(entry.next_probe_due) > interval.saturating_mul(4) {
-                    entry.next_probe_due = now + interval;
-                } else {
-                    while entry.next_probe_due <= now {
-                        entry.next_probe_due += interval;
-                    }
-                }
-                sent_total += 1;
-            } else {
-                // Send failed — back off briefly so one unreachable entry
-                // doesn't burn a probe slot every tick.
-                entry.next_probe_due = now + Duration::from_secs(5);
-            }
-        }
+    if probe_interval == 0 {
+        return 0;
     }
-
-    // --- GUA keepalive entries ---
-    // Collect due entries across hosts, sort by urgency to avoid starvation.
-    if keepalive_enabled && keepalive_interval > 0 {
-        let mut due_gua: Vec<(String, usize, Instant)> = Vec::new();
-        let mut tracked = 0usize;
-        for (mac, entries) in gua_keepalive.iter() {
-            tracked += entries.len().min(keepalive_gua_per_host);
-            for (i, entry) in entries.iter().enumerate().take(keepalive_gua_per_host) {
-                if entry.next_probe_due <= now {
-                    due_gua.push((mac.clone(), i, entry.next_probe_due));
-                }
-            }
-        }
-        due_gua.sort_by_key(|(_, _, t)| *t);
-        due_gua.truncate(per_tick_budget(tracked, keepalive_interval));
-
-        for (mac, idx, _) in &due_gua {
-            if let Some(entries) = gua_keepalive.get_mut(mac.as_str())
-                && let Some(entry) = entries.get_mut(*idx)
-            {
-                // Refresh the neighbour entry before probing: the echo then
-                // travels after a unicast NS resolution using the known MAC.
-                let result = match ensure_neighbour(handle, entry.ifindex, entry.addr, mac).await {
-                    Ok(()) => prober
-                        .send_icmpv6_echo(entry.addr, entry.ifindex)
-                        .map(|_| ())
-                        .map_err(|e| e.to_string()),
-                    Err(e) => Err(e),
-                };
-                match result {
-                    Ok(()) => {
-                        let interval = Duration::from_secs(keepalive_interval);
-                        if now.duration_since(entry.next_probe_due) > interval.saturating_mul(4) {
-                            entry.next_probe_due = now + interval;
-                        } else {
-                            while entry.next_probe_due <= now {
-                                entry.next_probe_due += interval;
+    let now = Instant::now();
+    let eligible = |ip: &str| {
+        !skip_gua
+            || !ip
+                .parse::<Ipv6Addr>()
+                .is_ok_and(|addr| crate::filter::is_gua_ipv6(&addr))
+    };
+    let budget = per_tick_budget(
+        registered.keys().filter(|(_, ip)| eligible(ip)).count(),
+        probe_interval,
+    );
+    let mut due: Vec<_> = registered
+        .iter_mut()
+        .filter(|((_, ip), entry)| eligible(ip) && entry.next_probe_due <= now)
+        .collect();
+    due.sort_by_key(|(_, entry)| entry.next_probe_due);
+    due.truncate(budget);
+    if due.is_empty() {
+        return 0;
+    }
+    let mut sent = 0;
+    for ((_hostname, ip_str), entry) in due {
+        let result = match ip_str.parse::<Ipv6Addr>() {
+            Ok(addr) => match observer.lookup(entry.ifindex, std::net::IpAddr::V6(addr)) {
+                Ok(observed) => {
+                    let kernel_mac = observed.as_ref().and_then(|entry| {
+                        entry.message.attributes.iter().find_map(|a| match a {
+                            NeighbourAttribute::LinkLayerAddress(mac) => Some(mac.as_slice()),
+                            _ => None,
+                        })
+                    });
+                    match known_unicast_mac(&entry.mac) {
+                        Ok(mac) if !owner_matches(&mac, kernel_mac) => Ok(false),
+                        Err(error) => Err(error),
+                        Ok(_) => {
+                            let state = observed.as_ref().map(|entry| entry.message.header.state);
+                            if let Some(observed) = &observed
+                                && observed.message.header.state == NeighbourState::Reachable
+                            {
+                                entry.last_confirmed = observed.observed_at;
                             }
+                            let result =
+                                probe_known_ipv6(handle, entry.ifindex, addr, &entry.mac, state)
+                                    .await;
+                            failures.report(addr, &result);
+                            result
                         }
-                        entry.warned = false;
-                        trace!(
-                            "gua keepalive: neighbour refreshed, echo sent addr={} mac={} ifindex={}",
-                            entry.addr, mac, entry.ifindex
-                        );
-                        sent_total += 1;
-                    }
-                    Err(err) => {
-                        // Both steps are retried every tick; warn only once per
-                        // failure streak to keep the log readable.
-                        if !entry.warned {
-                            warn!(
-                                "gua keepalive failed addr={} mac={} ifindex={}: {err}",
-                                entry.addr, mac, entry.ifindex
-                            );
-                            entry.warned = true;
-                        }
-                        entry.next_probe_due = now + Duration::from_secs(5);
                     }
                 }
+                Err(()) => Err("neighbour observer not synchronized".to_owned()),
+            },
+            Err(_) => match ip_str.parse::<Ipv4Addr>() {
+                Ok(addr) => prober
+                    .send_icmpv4_echo(addr, entry.ifindex)
+                    .map(|_| true)
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            },
+        };
+        let completed_at = Instant::now();
+        match result {
+            Ok(requested) => {
+                sent += usize::from(requested);
+                advance_due(
+                    &mut entry.next_probe_due,
+                    completed_at,
+                    Duration::from_secs(probe_interval),
+                );
+            }
+            Err(error) => {
+                trace!("registered probe failed for {}: {}", ip_str, error);
+                entry.next_probe_due = completed_at + Duration::from_secs(5);
             }
         }
     }
-
-    sent_total
-}
-
-/// Remove GUA keepalive entries that haven't been confirmed within
-/// `max(3x keepalive interval, 600s)`, and drop excess entries beyond
-/// `per_host` (oldest first).
-///
-/// The 600s floor matters: the interval is 30s by default (below the kernel's
-/// gc_stale_time), so 3x the interval alone would be only 90s and would prune
-/// devices that are alive but have not produced a REACHABLE confirmation
-/// recently.  Keeping an entry a little too long only costs one redundant
-/// probe; pruning a live one costs a multicast-NS round trip.
-///
-/// This runs on a timer tick, not the per-IP probe scheduler — it does batch cleanup
-/// across all hosts at once.
-pub(crate) fn prune_gua_keepalive(
-    gua_keepalive: &mut HashMap<String, Vec<GuaKeepaliveEntry>>,
-    keepalive_interval: u64,
-    per_host: usize,
-) {
-    let timeout = Duration::from_secs(keepalive_interval.saturating_mul(3).max(600));
-    let now = Instant::now();
-    gua_keepalive.retain(|_, entries| {
-        // Remove timed-out entries first.
-        entries.retain(|e| now.duration_since(e.last_confirmed) < timeout);
-        // Keep only the newest per_host entries (insertion order: newest at index 0).
-        if entries.len() > per_host {
-            entries.truncate(per_host);
-        }
-        !entries.is_empty()
-    });
+    sent
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_failure_logs_are_bounded_and_recovery_requires_same_target_ack() {
+        let mut log = ProbeFailures::default();
+        let a: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let b: Ipv6Addr = "2001:db8::2".parse().unwrap();
+        let now = Instant::now();
+        assert_eq!(log.notice(a, &Err("denied".into()), now), Some(false));
+        for n in 1..60 {
+            assert_eq!(
+                log.notice(b, &Err(format!("error {n}")), now + Duration::from_secs(n)),
+                None
+            );
+        }
+        assert_eq!(log.notice(b, &Ok(true), now), None);
+        assert_eq!(log.notice(a, &Ok(false), now), None); // skipped, not an ACK
+        assert_eq!(log.notice(a, &Ok(true), now), Some(true));
+        assert_eq!(log.notice(a, &Err("denied".into()), now), None);
+        assert_eq!(log.notice(a, &Ok(true), now), None); // no unreported recovery spam
+        assert_eq!(
+            log.notice(b, &Err("denied".into()), now + Duration::from_secs(60)),
+            Some(false)
+        );
+    }
 
     #[test]
     fn per_tick_budget_meets_interval() {
@@ -378,11 +405,66 @@ mod tests {
         assert_eq!(per_tick_budget(100, 15), 7);
         assert_eq!(per_tick_budget(1, 3600), 1);
     }
-
     #[test]
     fn icmpv4_checksum_known_vector() {
         let mut packet = [8u8, 0, 0, 0, 0x12, 0x34, 0x00, 0x01];
         compute_icmpv4_checksum(&mut packet);
         assert_eq!(&packet[2..4], &[0xe5, 0xca]);
+    }
+    #[test]
+    fn ipv6_probes_recover_missing_or_failed_entries() {
+        assert!(needs_ipv6_probe(None));
+        for state in [
+            NeighbourState::None,
+            NeighbourState::Incomplete,
+            NeighbourState::Stale,
+            NeighbourState::Failed,
+        ] {
+            assert!(needs_ipv6_probe(Some(state)));
+        }
+    }
+    #[test]
+    fn ipv6_probes_preserve_health_active_probes_and_admin_state() {
+        for state in [
+            NeighbourState::Reachable,
+            NeighbourState::Delay,
+            NeighbourState::Probe,
+            NeighbourState::Permanent,
+            NeighbourState::Noarp,
+        ] {
+            assert!(!needs_ipv6_probe(Some(state)));
+        }
+    }
+    #[test]
+    fn known_mac_must_be_nonzero_unicast() {
+        assert!(known_unicast_mac("02:00:00:00:00:01").is_ok());
+        for mac in [
+            "00:00:00:00:00:00",
+            "ff:ff:ff:ff:ff:ff",
+            "33:33:00:00:00:01",
+            "02:00:00:00:00",
+            "not-a-mac",
+        ] {
+            assert!(known_unicast_mac(mac).is_err(), "{mac}");
+        }
+    }
+    #[test]
+    fn learned_owner_change_blocks_stale_mac_reinstallation() {
+        let old = [2, 0, 0, 0, 0, 1];
+        let new = [2, 0, 0, 0, 0, 2];
+        assert!(owner_matches(&old, Some(&old)));
+        assert!(!owner_matches(&old, Some(&new)));
+        assert!(owner_matches(&old, None));
+        assert!(owner_matches(&old, Some(&[])));
+    }
+    #[test]
+    fn servicing_a_healthy_entry_advances_its_deadline() {
+        let now = Instant::now();
+        let mut due = now - Duration::from_secs(2);
+        advance_due(&mut due, now, Duration::from_secs(15));
+        assert_eq!(due, now + Duration::from_secs(13));
+        due = now - Duration::from_secs(100);
+        advance_due(&mut due, now, Duration::from_secs(15));
+        assert_eq!(due, now + Duration::from_secs(15));
     }
 }

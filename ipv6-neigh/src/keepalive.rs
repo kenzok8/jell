@@ -1,0 +1,747 @@
+//! GUA maintenance independent of DNS publication and DHCP names.
+use crate::filter::{ipv6_in_prefix, is_gua_ipv6};
+use crate::iface::is_addr_deprecated;
+use crate::observer::{CALIBRATION_INTERVAL, Observed, Observer};
+use crate::probe::{ProbeFailures, probe_known_ipv6};
+use crate::types::{LanPrefix, format_mac, parse_mac, should_track_gua, stable_jitter_offset};
+use futures::TryStreamExt;
+use log::{debug, warn};
+use netlink_packet_route::RouteNetlinkMessage;
+use netlink_packet_route::address::AddressAttribute;
+use netlink_packet_route::neighbour::{
+    NeighbourAddress, NeighbourAttribute, NeighbourMessage, NeighbourState,
+};
+use rtnetlink::{Handle, new_connection};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
+use std::time::{Duration, Instant};
+use tokio::time::{self, MissedTickBehavior};
+
+const MAX_CANDIDATES: usize = 4096;
+const MAX_TOMBSTONES: usize = 4096;
+const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+const NETLINK_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Clone)]
+pub(crate) struct Config {
+    pub iface: String,
+    pub interval_secs: u64,
+    pub per_host: usize,
+    pub retention_secs: u64,
+}
+struct Candidate {
+    mac: String,
+    state: Option<NeighbourState>,
+    first_seen: Instant,
+    last_confirmed: Option<Instant>,
+    next_due: Instant,
+    attempts: u32,
+}
+struct Retired {
+    until: Instant,
+    next_retry: Instant,
+    pending: bool,
+}
+#[derive(Default)]
+struct Candidates {
+    entries: HashMap<Ipv6Addr, Candidate>,
+    tombstones: HashMap<(Ipv6Addr, String), Retired>,
+    ifindex: Option<u32>,
+}
+impl Candidates {
+    fn observe(
+        &mut self,
+        addr: Ipv6Addr,
+        mac: &str,
+        state: NeighbourState,
+        now: Instant,
+        config: &Config,
+    ) {
+        // Respect administrative entries and learned ownership even when the
+        // new owner's NUD state is not yet eligible for admission.
+        if matches!(state, NeighbourState::Permanent | NeighbourState::Noarp) {
+            self.entries.remove(&addr);
+            self.tombstones.retain(|(ip, _), _| *ip != addr);
+            return;
+        }
+        if valid_mac(mac)
+            && self
+                .entries
+                .get(&addr)
+                .is_some_and(|entry| entry.mac != mac)
+        {
+            self.entries.remove(&addr);
+        }
+        if valid_mac(mac) {
+            self.tombstones
+                .retain(|(ip, owner), _| *ip != addr || owner == mac);
+            if matches!(
+                state,
+                NeighbourState::Reachable | NeighbourState::Delay | NeighbourState::Probe
+            ) && let Some(retired) = self.tombstones.get_mut(&(addr, mac.to_owned()))
+            {
+                retired.pending = false;
+            }
+        }
+        if !valid_mac(mac) || !should_track_gua(state, mac) {
+            if let Some(entry) = self.entries.get_mut(&addr)
+                && (mac.is_empty() || entry.mac == mac)
+            {
+                entry.state = if matches!(
+                    state,
+                    NeighbourState::Failed | NeighbourState::Incomplete | NeighbourState::None
+                ) {
+                    Some(state)
+                } else {
+                    None
+                };
+            }
+            return;
+        }
+        if let Some(entry) = self.entries.get_mut(&addr) {
+            entry.state = Some(state);
+            if state == NeighbourState::Reachable {
+                entry.last_confirmed = Some(now);
+                entry.attempts = 0;
+            }
+            return;
+        }
+        let key = (addr, mac.to_owned());
+        if state != NeighbourState::Reachable
+            && self
+                .tombstones
+                .get(&key)
+                .is_some_and(|retired| retired.until > now)
+        {
+            return;
+        }
+        if config.per_host == 0 || self.entries.len() >= MAX_CANDIDATES {
+            return;
+        }
+        if self
+            .entries
+            .values()
+            .filter(|entry| entry.mac == mac)
+            .count()
+            >= config.per_host
+        {
+            // Confirmed rotation can replace a candidate never confirmed at all.
+            // Repeated dump order cannot displace other confirmed addresses.
+            let victim = (state == NeighbourState::Reachable)
+                .then(|| {
+                    self.entries
+                        .iter()
+                        .filter(|(_, e)| e.mac == mac && e.last_confirmed.is_none())
+                        .min_by_key(|(addr, e)| (e.first_seen, **addr))
+                        .map(|(addr, _)| *addr)
+                })
+                .flatten();
+            let Some(victim) = victim else {
+                return;
+            };
+            self.entries.remove(&victim);
+        }
+        self.tombstones.remove(&key);
+        self.entries.insert(
+            addr,
+            Candidate {
+                mac: mac.to_owned(),
+                state: Some(state),
+                first_seen: now,
+                last_confirmed: (state == NeighbourState::Reachable).then_some(now),
+                next_due: now + stable_jitter_offset(mac, &addr.to_string(), config.interval_secs),
+                attempts: 0,
+            },
+        );
+    }
+
+    // A genuinely new STALE notification after retirement warrants one bounded
+    // recovery probe. Repeated snapshots and our own PROBE events do not.
+    fn recovery_hint(&mut self, addr: Ipv6Addr, mac: &str, state: NeighbourState) {
+        if state == NeighbourState::Stale
+            && valid_mac(mac)
+            && let Some(retired) = self.tombstones.get_mut(&(addr, mac.to_owned()))
+        {
+            retired.pending = true;
+        }
+    }
+    fn recovery_due(&mut self, now: Instant) -> Option<(Ipv6Addr, String)> {
+        let key = self
+            .tombstones
+            .iter()
+            .filter(|(_, entry)| entry.pending && entry.next_retry <= now && entry.until > now)
+            .min_by_key(|(key, entry)| (entry.next_retry, (*key).clone()))
+            .map(|(key, _)| key.clone())?;
+        let retired = self.tombstones.get_mut(&key)?;
+        retired.pending = false;
+        retired.next_retry = now + Duration::from_secs(60);
+        Some(key)
+    }
+
+    fn missing(&mut self, addr: Ipv6Addr, mac: &str) {
+        if let Some(entry) = self.entries.get_mut(&addr)
+            && (mac.is_empty() || entry.mac == mac)
+        {
+            entry.state = None;
+        }
+    }
+    fn expire(&mut self, now: Instant, config: &Config) {
+        self.tombstones.retain(|_, retired| retired.until > now);
+        let retention = Duration::from_secs(config.retention_secs);
+        let expired: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| {
+                now.saturating_duration_since(entry.last_confirmed.unwrap_or(entry.first_seen))
+                    >= retention
+            })
+            .map(|(addr, entry)| (*addr, entry.mac.clone()))
+            .collect();
+        for (addr, mac) in expired {
+            self.entries.remove(&addr);
+            if self.tombstones.len() >= MAX_TOMBSTONES
+                && let Some(key) = self
+                    .tombstones
+                    .iter()
+                    .min_by_key(|(_, retired)| retired.until)
+                    .map(|(key, _)| key.clone())
+            {
+                self.tombstones.remove(&key);
+            }
+            self.tombstones.insert(
+                (addr, mac),
+                Retired {
+                    until: now + retention,
+                    next_retry: now,
+                    pending: false,
+                },
+            );
+            debug!("GUA keepalive: retired unconfirmed address {addr}");
+        }
+    }
+    fn due(&self, now: Instant, config: &Config) -> Vec<Ipv6Addr> {
+        let budget = (self.entries.len() as u64)
+            .div_ceil(config.interval_secs)
+            .clamp(1, 16) as usize;
+        let mut due: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.next_due <= now)
+            .map(|(addr, entry)| (*addr, entry.next_due))
+            .collect();
+        due.sort_by_key(|(addr, when)| (*when, *addr));
+        due.into_iter().take(budget).map(|(addr, _)| addr).collect()
+    }
+    fn attempted(&mut self, addr: Ipv6Addr, now: Instant, config: &Config, sent_or_error: bool) {
+        if let Some(entry) = self.entries.get_mut(&addr) {
+            let delay = if sent_or_error {
+                entry.attempts = entry.attempts.saturating_add(1);
+                retry_delay(config.interval_secs, entry.attempts)
+            } else if matches!(
+                entry.state,
+                Some(NeighbourState::Delay | NeighbourState::Probe)
+            ) {
+                RETRY_INTERVAL
+            } else {
+                Duration::from_secs(config.interval_secs)
+            };
+            entry.next_due = now + delay;
+        }
+    }
+}
+fn retry_delay(interval: u64, attempts: u32) -> Duration {
+    Duration::from_secs(
+        interval
+            .saturating_mul(1u64 << attempts.saturating_sub(1).min(5))
+            .min(interval.max(60)),
+    )
+}
+fn valid_mac(mac: &str) -> bool {
+    parse_mac(mac).is_some_and(|bytes| bytes != [0; 6] && bytes[0] & 1 == 0)
+}
+struct Scope {
+    ifindex: u32,
+    prefixes: Vec<LanPrefix>,
+}
+impl Scope {
+    fn permits(&self, ifindex: u32, addr: Ipv6Addr) -> bool {
+        ifindex == self.ifindex
+            && is_gua_ipv6(&addr)
+            && self
+                .prefixes
+                .iter()
+                .any(|prefix| ipv6_in_prefix(addr, prefix))
+    }
+}
+async fn scope(handle: &Handle, iface: &str) -> Result<Scope, String> {
+    time::timeout(NETLINK_TIMEOUT, async {
+        let mut links = handle.link().get().match_name(iface.to_owned()).execute();
+        let link = links
+            .try_next()
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("interface {iface} not available"))?;
+        let ifindex = link.header.index;
+        let messages: Vec<_> = handle
+            .address()
+            .get()
+            .set_link_index_filter(ifindex)
+            .execute()
+            .try_collect()
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut prefixes = Vec::new();
+        for message in messages {
+            if is_addr_deprecated(&message) {
+                continue;
+            }
+            for attr in message.attributes {
+                if let AddressAttribute::Address(IpAddr::V6(addr)) = attr
+                    && is_gua_ipv6(&addr)
+                {
+                    prefixes.push(LanPrefix {
+                        addr,
+                        prefix_len: message.header.prefix_len,
+                    });
+                }
+            }
+        }
+        Ok(Scope { ifindex, prefixes })
+    })
+    .await
+    .map_err(|_| "interface snapshot timed out".to_owned())?
+}
+fn observation(message: &NeighbourMessage, scope: &Scope) -> Option<(Ipv6Addr, String)> {
+    if crate::should_skip_route_type(message.header.kind) {
+        return None;
+    }
+    let addr = message.attributes.iter().find_map(|attr| match attr {
+        NeighbourAttribute::Destination(NeighbourAddress::Inet6(addr)) => Some(*addr),
+        _ => None,
+    })?;
+    if !scope.permits(message.header.ifindex, addr) {
+        return None;
+    }
+    let mac = message
+        .attributes
+        .iter()
+        .find_map(|attr| match attr {
+            NeighbourAttribute::LinkLayerAddress(mac) => Some(format_mac(mac)),
+            _ => None,
+        })
+        .unwrap_or_default();
+    Some((addr, mac))
+}
+fn apply_snapshot(
+    table: &mut Candidates,
+    messages: Vec<Observed>,
+    scope: &Scope,
+    _now: Instant,
+    config: &Config,
+) {
+    // Keep interface identity across connection retries, not just one session.
+    if table.ifindex.is_some_and(|old| old != scope.ifindex) {
+        table.entries.clear();
+        table.tombstones.clear();
+    }
+    table.ifindex = Some(scope.ifindex);
+    if scope.prefixes.is_empty() {
+        return;
+    }
+    table
+        .entries
+        .retain(|addr, _| scope.permits(scope.ifindex, *addr));
+    for entry in table.entries.values_mut() {
+        entry.state = None;
+    }
+    let mut observations: Vec<_> = messages
+        .iter()
+        .filter_map(|entry| {
+            observation(&entry.message, scope)
+                .map(|(addr, mac)| (addr, mac, entry.message.header.state, entry.observed_at))
+        })
+        .collect();
+    observations.sort_by_key(|(addr, mac, state, _)| {
+        (*state != NeighbourState::Reachable, *addr, mac.clone())
+    });
+    for (addr, mac, state, observed_at) in observations {
+        table.observe(addr, &mac, state, observed_at, config);
+    }
+}
+pub(crate) async fn run(config: Config, observer: Observer) {
+    if config.interval_secs == 0 || config.retention_secs == 0 || config.per_host == 0 {
+        return;
+    }
+    let mut candidates = Candidates::default();
+    let mut failures = ProbeFailures::default();
+    loop {
+        if let Err(error) = connected(&config, &mut candidates, &observer, &mut failures).await {
+            warn!("GUA keepalive: {error}; reconnecting in 5s");
+        }
+        time::sleep(RETRY_INTERVAL).await;
+    }
+}
+struct ConnectionGuard(tokio::task::JoinHandle<()>);
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+async fn connected(
+    config: &Config,
+    candidates: &mut Candidates,
+    observer: &Observer,
+    failures: &mut ProbeFailures,
+) -> Result<(), String> {
+    // Request-only connection: the shared observer owns multicast and dumps.
+    let (connection, handle, _) = new_connection().map_err(|e| e.to_string())?;
+    let mut connection = ConnectionGuard(tokio::spawn(connection));
+    let mut events = observer.subscribe();
+    let mut current_scope: Option<Scope> = None;
+    let mut refresh = time::interval(CALIBRATION_INTERVAL);
+    let mut tick = time::interval(Duration::from_secs(1));
+    refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = &mut connection.0 => return Err("netlink request connection ended".into()),
+            _ = refresh.tick() => {
+                let updated = scope(&handle, &config.iface).await?;
+                let now = Instant::now();
+                candidates.expire(now, config);
+                if let Some(view) = observer.snapshot() {
+                    apply_snapshot(candidates, view, &updated, now, config);
+                }
+                current_scope = Some(updated);
+            }
+            event = events.next() => {
+                let (message, observed_at, live_event, _) = event?;
+                let Some(scope) = current_scope.as_ref() else { continue; };
+                match message {
+                    RouteNetlinkMessage::NewNeighbour(message) => {
+                        if let Some((addr, mac)) = observation(&message, scope) {
+                            candidates.observe(addr, &mac, message.header.state, observed_at, config);
+                            if live_event { candidates.recovery_hint(addr, &mac, message.header.state); }
+                        }
+                    }
+                    RouteNetlinkMessage::DelNeighbour(message) => {
+                        if let Some((addr, mac)) = observation(&message, scope) { candidates.missing(addr, &mac); }
+                    }
+                    _ => {}
+                }
+            }
+            _ = tick.tick() => {
+                let now = Instant::now();
+                candidates.expire(now, config);
+                let Some(scope) = current_scope.as_ref() else { continue; };
+                if scope.prefixes.is_empty() || !observer.ready() { continue; }
+                for addr in candidates.due(now, config) {
+                    // Only a key lookup, no dump or whole-cache clone on scheduler ticks.
+                    match observer.lookup(scope.ifindex, IpAddr::V6(addr)) {
+                        Err(()) => break,
+                        Ok(None) => candidates.missing(addr, ""),
+                        Ok(Some(entry)) => {
+                            if let Some((addr, mac)) = observation(&entry.message, scope) {
+                                candidates.observe(addr, &mac, entry.message.header.state, entry.observed_at, config);
+                            } else {
+                                candidates.entries.remove(&addr);
+                            }
+                        }
+                    }
+                    let Some(entry) = candidates.entries.get(&addr) else { continue; };
+                    let result = probe_known_ipv6(&handle, scope.ifindex, addr, &entry.mac, entry.state).await;
+                    failures.report(addr, &result);
+                    candidates.attempted(addr, Instant::now(), config, !matches!(result, Ok(false)));
+                }
+                if observer.ready()
+                    && let Some((addr, mac)) = candidates.recovery_due(Instant::now())
+                    && scope.permits(scope.ifindex, addr) {
+                    // Recheck ownership/active NUD rather than replaying a stale recovery hint.
+                    let state = match observer.lookup(scope.ifindex, IpAddr::V6(addr)) {
+                        Err(()) => continue,
+                        Ok(None) => None,
+                        Ok(Some(entry)) => {
+                            let Some((_, owner)) = observation(&entry.message, scope) else { continue; };
+                            if !owner.is_empty() && owner != mac { continue; }
+                            Some(entry.message.header.state)
+                        }
+                    };
+                    let result = probe_known_ipv6(&handle, scope.ifindex, addr, &mac, state).await;
+                    failures.report(addr, &result);
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn config() -> Config {
+        Config {
+            iface: "br-lan".into(),
+            interval_secs: 30,
+            per_host: 2,
+            retention_secs: 1800,
+        }
+    }
+    fn addr(n: u16) -> Ipv6Addr {
+        Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, n)
+    }
+    const MAC: &str = "02:00:00:00:00:01";
+
+    #[test]
+    fn active_nud_cancels_retired_recovery_and_full_confirmed_set_stays_stable() {
+        let mut table = Candidates::default();
+        let mut config = config();
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Stale, now, &config);
+        let later = now + Duration::from_secs(1800);
+        table.expire(later, &config);
+        table.recovery_hint(addr(1), MAC, NeighbourState::Stale);
+        table.observe(addr(1), MAC, NeighbourState::Probe, later, &config);
+        assert!(table.recovery_due(later).is_none());
+        table.observe(addr(1), MAC, NeighbourState::Reachable, later, &config);
+        config.per_host = 1;
+        table.observe(addr(2), MAC, NeighbourState::Reachable, later, &config);
+        assert!(table.entries.contains_key(&addr(1)));
+        assert!(!table.entries.contains_key(&addr(2)));
+    }
+
+    #[test]
+    fn returned_stale_phone_gets_bounded_recovery_without_false_confirmation() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Stale, now, &config);
+        let expired = now + Duration::from_secs(1800);
+        table.expire(expired, &config);
+        table.observe(addr(1), MAC, NeighbourState::Stale, expired, &config);
+        assert!(table.recovery_due(expired).is_none()); // dump alone cannot revive
+        table.recovery_hint(addr(1), MAC, NeighbourState::Probe);
+        assert!(table.recovery_due(expired).is_none()); // own request isn't evidence
+        table.recovery_hint(addr(1), MAC, NeighbourState::Stale);
+        assert_eq!(table.recovery_due(expired), Some((addr(1), MAC.into())));
+        table.recovery_hint(addr(1), MAC, NeighbourState::Stale);
+        assert!(
+            table
+                .recovery_due(expired + Duration::from_secs(1))
+                .is_none()
+        );
+        assert!(table.entries.is_empty()); // no confirmation, no renewed retention
+        table.observe(addr(1), MAC, NeighbourState::Reachable, expired, &config);
+        assert_eq!(table.entries[&addr(1)].last_confirmed, Some(expired));
+        assert!(
+            table
+                .recovery_due(expired + Duration::from_secs(60))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn administrative_and_changed_failed_owner_are_not_overwritten() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Reachable, now, &config);
+        table.observe(
+            addr(1),
+            "02:00:00:00:00:02",
+            NeighbourState::Permanent,
+            now,
+            &config,
+        );
+        assert!(table.entries.is_empty());
+        table.observe(addr(1), MAC, NeighbourState::Reachable, now, &config);
+        table.observe(
+            addr(1),
+            "02:00:00:00:00:02",
+            NeighbourState::Failed,
+            now,
+            &config,
+        );
+        assert!(table.entries.is_empty());
+    }
+    #[test]
+    fn missing_mac_cannot_suppress_recovery_as_healthy() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Stale, now, &config);
+        table.observe(addr(1), "", NeighbourState::Reachable, now, &config);
+        assert_eq!(table.entries[&addr(1)].state, None);
+        assert_eq!(table.entries[&addr(1)].last_confirmed, None);
+    }
+    #[test]
+    fn empty_prefix_pauses_and_interface_replacement_discards_old_scope() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        table.ifindex = Some(7);
+        table.observe(addr(1), MAC, NeighbourState::Reachable, now, &config);
+        apply_snapshot(
+            &mut table,
+            vec![],
+            &Scope {
+                ifindex: 7,
+                prefixes: vec![],
+            },
+            now,
+            &config,
+        );
+        assert_eq!(table.entries.len(), 1);
+        apply_snapshot(
+            &mut table,
+            vec![],
+            &Scope {
+                ifindex: 8,
+                prefixes: vec![],
+            },
+            now,
+            &config,
+        );
+        assert!(table.entries.is_empty());
+    }
+    #[test]
+    fn confirmed_new_address_can_replace_unconfirmed_candidate_without_churn() {
+        let mut table = Candidates::default();
+        let mut config = config();
+        let now = Instant::now();
+        config.per_host = 1;
+        table.observe(addr(1), MAC, NeighbourState::Stale, now, &config);
+        table.observe(addr(2), MAC, NeighbourState::Reachable, now, &config);
+        assert!(table.entries.contains_key(&addr(2)));
+        table.observe(addr(1), MAC, NeighbourState::Stale, now, &config);
+        assert_eq!(table.entries.len(), 1);
+        assert!(table.entries.contains_key(&addr(2)));
+    }
+    #[test]
+    fn cli_parameters_preserve_safe_keepalive_defaults() {
+        use clap::Parser;
+        let args = crate::Cli::try_parse_from(["ipv6-neigh", "--keepalive-gua"]).unwrap();
+        assert_eq!(args.keepalive_gua_per_host, 8);
+        assert_eq!(args.keepalive_gua_retention, 1800);
+        assert!(
+            crate::Cli::try_parse_from(["ipv6-neigh", "--keepalive-gua-retention", "0"]).is_err()
+        );
+        assert!(
+            crate::Cli::try_parse_from([
+                "ipv6-neigh",
+                "--keepalive-gua-interval",
+                "18446744073709551615"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn repeated_snapshots_do_not_rotate_candidates_or_reset_confirmation() {
+        let mut table = Candidates::default();
+        let mut config = config();
+        config.per_host = 1;
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Reachable, now, &config);
+        for n in 1..5 {
+            let later = now + Duration::from_secs(n * 10);
+            table.observe(addr(2), MAC, NeighbourState::Stale, later, &config);
+            table.observe(addr(1), MAC, NeighbourState::Stale, later, &config);
+        }
+        assert_eq!(table.entries.len(), 1);
+        assert_eq!(table.entries[&addr(1)].last_confirmed, Some(now));
+    }
+    #[test]
+    fn multiple_addresses_are_retained_without_a_hostname() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Stale, now, &config);
+        table.observe(addr(2), MAC, NeighbourState::Reachable, now, &config);
+        assert_eq!(table.entries.len(), 2);
+        assert_eq!(table.due(now + Duration::from_secs(31), &config).len(), 1);
+    }
+    #[test]
+    fn failed_and_deleted_addresses_keep_mapping_until_retention() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Reachable, now, &config);
+        table.observe(
+            addr(1),
+            "",
+            NeighbourState::Failed,
+            now + Duration::from_secs(20),
+            &config,
+        );
+        table.missing(addr(1), "");
+        assert_eq!(table.entries[&addr(1)].mac, MAC);
+        assert_eq!(table.entries[&addr(1)].state, None);
+        table.expire(now + Duration::from_secs(1799), &config);
+        assert_eq!(table.entries.len(), 1);
+        table.expire(now + Duration::from_secs(1800), &config);
+        assert!(table.entries.is_empty());
+    }
+    #[test]
+    fn own_probe_notifications_do_not_extend_lifetime_or_clear_backoff() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Stale, now, &config);
+        table.attempted(addr(1), now, &config, true);
+        let due = table.entries[&addr(1)].next_due;
+        table.observe(
+            addr(1),
+            MAC,
+            NeighbourState::Probe,
+            now + Duration::from_secs(2),
+            &config,
+        );
+        assert_eq!(table.entries[&addr(1)].last_confirmed, None);
+        assert_eq!(table.entries[&addr(1)].next_due, due);
+        assert_eq!(table.entries[&addr(1)].attempts, 1);
+        let expired = now + Duration::from_secs(1800);
+        table.expire(expired, &config);
+        table.observe(addr(1), MAC, NeighbourState::Stale, expired, &config);
+        assert!(table.entries.is_empty());
+        table.observe(addr(1), MAC, NeighbourState::Reachable, expired, &config);
+        assert_eq!(table.entries.len(), 1);
+    }
+    #[test]
+    fn learned_new_owner_replaces_old_mac_and_invalid_macs_are_rejected() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Stale, now, &config);
+        let new_mac = "02:00:00:00:00:02";
+        table.observe(addr(1), new_mac, NeighbourState::Reachable, now, &config);
+        assert_eq!(table.entries[&addr(1)].mac, new_mac);
+        for mac in ["", "00:00:00:00:00:00", "01:00:00:00:00:01", "bad"] {
+            table.observe(addr(2), mac, NeighbourState::Reachable, now, &config);
+        }
+        assert_eq!(table.entries.len(), 1);
+    }
+    #[test]
+    fn probes_back_off_but_default_recovery_wait_is_bounded() {
+        assert_eq!(retry_delay(30, 1), Duration::from_secs(30));
+        assert_eq!(retry_delay(30, 2), Duration::from_secs(60));
+        assert_eq!(retry_delay(30, 99), Duration::from_secs(60));
+    }
+    #[test]
+    fn scope_excludes_other_interfaces_and_non_gua() {
+        let scope = Scope {
+            ifindex: 7,
+            prefixes: vec![LanPrefix {
+                addr: addr(1),
+                prefix_len: 64,
+            }],
+        };
+        assert!(scope.permits(7, addr(2)));
+        assert!(!scope.permits(8, addr(2)));
+        assert!(!scope.permits(7, "fd00::1".parse().unwrap()));
+        assert!(
+            !Scope {
+                ifindex: 7,
+                prefixes: vec![]
+            }
+            .permits(7, addr(2))
+        );
+    }
+}

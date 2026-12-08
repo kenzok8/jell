@@ -71,6 +71,7 @@ pub(crate) struct Neigh {
     pub(crate) kind: RouteType,
     pub(crate) inet: NeighbourAddress,
     pub(crate) mac: String,
+    pub(crate) observed_at: Instant,
 }
 
 /// An IPv6 prefix (address + length) representing an active LAN prefix on the router interface.
@@ -92,20 +93,6 @@ pub(crate) struct RegisteredEntry {
     pub(crate) last_confirmed: Instant,
     pub(crate) next_probe_due: Instant,
     pub(crate) ifindex: u32,
-}
-
-/// A GUA address tracked for keepalive probing only (not published to DNS).
-pub(crate) struct GuaKeepaliveEntry {
-    pub(crate) addr: Ipv6Addr,
-    pub(crate) ifindex: u32,
-    /// Last time this address was confirmed REACHABLE by the kernel or the
-    /// periodic neighbour dump.
-    pub(crate) last_confirmed: Instant,
-    /// Next time this entry is due for probing (computed by scheduler).
-    pub(crate) next_probe_due: Instant,
-    /// Set once a failure has been logged for the current failure streak so
-    /// the scheduler does not spam the log on every tick.
-    pub(crate) warned: bool,
 }
 
 /// Compute a stable jitter offset for a (mac, ip) pair within the given interval window.

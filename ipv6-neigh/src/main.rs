@@ -2,26 +2,25 @@ use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr as StdSocketAddr};
 use std::time::{Duration, Instant};
 
-use futures::stream::StreamExt;
-use futures::stream::TryStreamExt;
 use log::{debug, info, trace, warn};
-use netlink_packet_core::NetlinkPayload;
 use netlink_packet_route::RouteNetlinkMessage;
 use netlink_packet_route::neighbour::NeighbourMessage;
 use netlink_packet_route::neighbour::{NeighbourAddress, NeighbourAttribute, NeighbourState};
 use netlink_packet_route::route::RouteType;
-use rtnetlink::{Error, Handle, new_connection};
+use rtnetlink::new_connection;
 use tokio::time::{self};
 
 use clap::Parser;
 use hickory_proto::rr::Name;
 use hickory_proto::rr::TSigner;
 use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
-use netlink_sys::{AsyncSocket, SocketAddr};
+use observer::Observer;
 
 mod db;
 mod filter;
 mod iface;
+mod keepalive;
+mod observer;
 mod op;
 mod probe;
 mod reconcile;
@@ -34,15 +33,12 @@ use filter::{
 use iface::{
     get_active_lan_prefixes, get_iface_index, register_router_addresses, wait_for_dns_server,
 };
-use probe::{Prober, prune_gua_keepalive, run_probe_scheduler};
+use probe::{ProbeFailures, Prober, run_probe_scheduler};
 use reconcile::{
     do_delete_dns, prefers_new_ula, process_new_neigh, prune_renamed, prune_ula_for_host,
     reconcile_dns, ula_at_limit,
 };
-use types::{
-    GuaKeepaliveEntry, Neigh, RTNLGRP_NEIGH, RegisteredEntry, format_mac, nl_mgrp,
-    should_track_gua, stable_jitter_offset,
-};
+use types::{Neigh, RegisteredEntry, format_mac, stable_jitter_offset};
 
 #[derive(Debug, Parser)]
 #[clap()]
@@ -92,26 +88,21 @@ struct Cli {
     #[clap(long)]
     zone_apex: bool,
 
-    /// Periodically keep the newest GUA per host reachable: install/refresh its
-    /// neighbour entry from the known MAC (so resolution uses a unicast NS) and
-    /// send an ICMPv6 echo, without publishing to DNS
+    /// Maintain learned LAN GUA neighbours using an independent NDP worker
     #[clap(long)]
     keepalive_gua: bool,
 
-    /// Keepalive interval in seconds for GUA addresses; each due tick refreshes
-    /// the neighbour entry with the known MAC and then sends an ICMPv6 echo
-    /// (only used with --keepalive-gua)
-    ///
-    /// Each tick re-installs the neighbour entry with the known MAC, so the interval
-    /// bounds how long an address can stay unresolvable after the kernel drops the
-    /// entry (manual delete, GC, or a FAILED probe) before unicast resolution is
-    /// restored.  30s keeps that window short without measurable traffic.
-    #[clap(long, default_value = "30")]
+    /// Base NDP probe interval in seconds (0 disables GUA keepalive)
+    #[clap(long, default_value = "30", value_parser = clap::value_parser!(u64).range(0..=86400))]
     keepalive_gua_interval: u64,
 
-    /// Maximum number of GUA addresses to keepalive-probe per host
-    #[clap(long, default_value = "1")]
+    /// Maximum GUA candidates retained per MAC (0 disables GUA keepalive)
+    #[clap(long, default_value = "8")]
     keepalive_gua_per_host: usize,
+
+    /// Seconds without REACHABLE confirmation before retiring a GUA candidate
+    #[clap(long, default_value = "1800", value_parser = clap::value_parser!(u64).range(1..=604800))]
+    keepalive_gua_retention: u64,
 
     /// Maximum number of ULA AAAA records to publish per host (oldest pruned first)
     #[clap(long, default_value = "1")]
@@ -142,10 +133,15 @@ fn is_failed_state(state: NeighbourState) -> bool {
     matches!(state, NeighbourState::Failed)
 }
 
-/// Whether a neighbour state is eligible for DNS publication.
-///
-/// Only REACHABLE entries are published, keeping DNS limited to devices that
-/// are currently awake (the deployment requirement for restart/recovery).
+/// Inactive neighbours need one initial discovery probe.
+fn needs_discovery_probe(state: NeighbourState) -> bool {
+    matches!(
+        state,
+        NeighbourState::Stale | NeighbourState::Delay | NeighbourState::Probe
+    )
+}
+
+/// Only REACHABLE entries are published (awake-device DNS policy).
 fn should_publish_state(state: NeighbourState) -> bool {
     state == NeighbourState::Reachable
 }
@@ -200,67 +196,6 @@ fn initial_next_probe_due(now: Instant, mac: &str, ip: &str, interval: u64) -> I
         return now + Duration::from_secs(365 * 24 * 3600);
     }
     now + stable_jitter_offset(mac, ip, interval)
-}
-
-/// Drop `addr` from every bucket except the one owned by `mac`.
-///
-/// A MAC change (or a rename) would otherwise leave the same address in the old
-/// bucket, and both buckets would keep re-installing it with stale lladdrs; the
-/// kernel then sees the address flap between two owners.  Keep exactly one
-/// bucket per address.
-fn dedupe_addr_from_other_buckets(
-    gua_keepalive: &mut HashMap<String, Vec<GuaKeepaliveEntry>>,
-    mac: &str,
-    addr: Ipv6Addr,
-) -> bool {
-    let mut removed = false;
-    gua_keepalive.retain(|bucket_mac, entries| {
-        if bucket_mac.as_str() == mac {
-            return true;
-        }
-        let before = entries.len();
-        entries.retain(|e| e.addr != addr);
-        removed |= entries.len() != before;
-        !entries.is_empty()
-    });
-    removed
-}
-
-/// Insert or refresh a GUA keepalive entry (newest first).
-///
-/// `confirmed` is true only for a kernel REACHABLE notification.  An existing
-/// entry always learns the current ifindex, but its `last_confirmed` timestamp
-/// (used by pruning) only moves on a real reachability signal.  A newly seen
-/// entry starts with `last_confirmed = now`, giving it a full prune window to be
-/// confirmed even when the notification that introduced it was STALE.
-fn upsert_gua_entry(
-    gua_keepalive: &mut HashMap<String, Vec<GuaKeepaliveEntry>>,
-    mac: &str,
-    addr: Ipv6Addr,
-    ifindex: u32,
-    now: Instant,
-    interval: u64,
-    confirmed: bool,
-) {
-    let _ = dedupe_addr_from_other_buckets(gua_keepalive, mac, addr);
-    let entries = gua_keepalive.entry(mac.to_owned()).or_default();
-    if let Some(entry) = entries.iter_mut().find(|e| e.addr == addr) {
-        entry.ifindex = ifindex;
-        if confirmed {
-            entry.last_confirmed = now;
-        }
-    } else {
-        entries.insert(
-            0,
-            GuaKeepaliveEntry {
-                addr,
-                ifindex,
-                last_confirmed: now,
-                next_probe_due: initial_next_probe_due(now, mac, &addr.to_string(), interval),
-                warned: false,
-            },
-        );
-    }
 }
 
 /// Tick an optional interval timer; when `None`, await forever (branch disabled).
@@ -345,15 +280,19 @@ async fn try_register_neigh(
         && let NeighbourAddress::Inet6(addr) = &neigh.inet
         && if_ipv6_in_private_subnet(addr)
     {
-        trace!("ULA publish disabled (max_ula_per_host=0) for host {}", hostname);
+        trace!(
+            "ULA publish disabled (max_ula_per_host=0) for host {}",
+            hostname
+        );
         return;
     }
 
     // Enforce per-host ULA limit before adding.
     if let NeighbourAddress::Inet6(addr) = &neigh.inet
-        && if_ipv6_in_private_subnet(addr) {
-            prune_ula_for_host(hostname, max_ula_per_host, registered, updater).await;
-        }
+        && if_ipv6_in_private_subnet(addr)
+    {
+        prune_ula_for_host(hostname, max_ula_per_host, registered, updater).await;
+    }
     if process_new_neigh(neigh, updater, leases, private_subnet_v6).await {
         let now = Instant::now();
         registered.insert(
@@ -361,7 +300,7 @@ async fn try_register_neigh(
             RegisteredEntry {
                 hostname: hostname.to_owned(),
                 mac: neigh.mac.clone(),
-                last_confirmed: now,
+                last_confirmed: neigh.observed_at,
                 next_probe_due: initial_next_probe_due(now, &neigh.mac, ip_str, probe_interval),
                 ifindex: neigh.ifindex,
             },
@@ -401,9 +340,11 @@ fn parse_neighbour_message(neigh: NeighbourMessage, private_subnet_v4: bool) -> 
 
     // IPv4 private-subnet filter stays here (no keepalive concept for IPv4 GUA)
     if let NeighbourAddress::Inet(ipv4) = &addr
-        && private_subnet_v4 && !if_ipv4_in_private_subnet(ipv4) {
-            return None;
-        }
+        && private_subnet_v4
+        && !if_ipv4_in_private_subnet(ipv4)
+    {
+        return None;
+    }
 
     let kind = neigh.header.kind;
     let ifindex = neigh.header.ifindex;
@@ -436,19 +377,22 @@ fn parse_neighbour_message(neigh: NeighbourMessage, private_subnet_v4: bool) -> 
         kind,
         inet: addr,
         mac: mac_str,
+        observed_at: Instant::now(),
     })
 }
 
-async fn dump_neighbours(handle: Handle, private_subnet_v4: bool) -> Result<Vec<Neigh>, Error> {
-    let mut neighbours = handle.neighbours().get().execute();
-    let mut vec: Vec<Neigh> = Vec::new();
-    while let Some(route) = neighbours.try_next().await? {
-        if let Some(neigh) = parse_neighbour_message(route, private_subnet_v4)
-            && !should_skip_neigh(&neigh) {
-                vec.push(neigh);
-            }
-    }
-    Ok(vec)
+fn cached_neighbours(observer: &Observer, private_subnet_v4: bool) -> Option<Vec<Neigh>> {
+    Some(
+        observer
+            .snapshot()?
+            .into_iter()
+            .filter_map(|entry| {
+                let mut neigh = parse_neighbour_message(entry.message, private_subnet_v4)?;
+                neigh.observed_at = entry.observed_at;
+                (!should_skip_neigh(&neigh)).then_some(neigh)
+            })
+            .collect(),
+    )
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -465,11 +409,24 @@ async fn main() -> anyhow::Result<()> {
         .format_timestamp_secs()
         .init();
 
+    let observer = Observer::new();
+    let mut observer_task = tokio::spawn(observer.clone().run());
+    let mut neighbour_events = observer.subscribe();
     let private_subnet_v4 = args.private_subnet_v4;
     let private_subnet_v6 = !args.publish_gua;
-    let keepalive_gua = args.keepalive_gua;
-    let keepalive_gua_interval = args.keepalive_gua_interval;
-    let keepalive_gua_per_host = args.keepalive_gua_per_host;
+    let keepalive_enabled =
+        args.keepalive_gua && args.keepalive_gua_interval > 0 && args.keepalive_gua_per_host > 0;
+    let mut keepalive_task = keepalive_enabled.then(|| {
+        tokio::spawn(keepalive::run(
+            keepalive::Config {
+                iface: args.router_iface.clone(),
+                interval_secs: args.keepalive_gua_interval,
+                per_host: args.keepalive_gua_per_host,
+                retention_secs: args.keepalive_gua_retention,
+            },
+            observer.clone(),
+        ))
+    });
     let max_ula_per_host = args.max_ula_per_host;
     let probe_interval = args.probe_interval;
 
@@ -491,17 +448,12 @@ async fn main() -> anyhow::Result<()> {
 
     // Create reusable ICMP probe sockets once at startup.
     let prober = Prober::new()?;
+    let mut probe_failures = ProbeFailures::default();
 
     // Wait for the DNS server to become available before sending any updates.
     wait_for_dns_server(args.dns_server).await;
 
-    let (mut connection, handle, mut messages) = new_connection()?;
-
-    connection
-        .socket_mut()
-        .socket_mut()
-        .bind(&SocketAddr::new(0, nl_mgrp(RTNLGRP_NEIGH)))
-        .expect("Failed to bind netlink multicast group");
+    let (connection, handle, _) = new_connection()?;
 
     tokio::spawn(connection);
 
@@ -548,17 +500,11 @@ async fn main() -> anyhow::Result<()> {
     let mut preferred_v6: HashMap<String, Ipv6Addr> = initial_leases.preferred_v6;
 
     let mut registered: HashMap<(String, String), RegisteredEntry> = HashMap::new();
-    let mut gua_keepalive: HashMap<String, Vec<GuaKeepaliveEntry>> = HashMap::new();
     let mut dns_orphan_since: HashMap<(String, String), Instant> = HashMap::new();
     let mut last_axfr_hostnames: HashSet<String> = HashSet::new();
 
-    let prefix_filter_v6 = if keepalive_gua {
-        false
-    } else {
-        private_subnet_v6
-    };
     let active_prefixes =
-        get_active_lan_prefixes(handle.clone(), &args.router_iface, prefix_filter_v6).await;
+        get_active_lan_prefixes(handle.clone(), &args.router_iface, private_subnet_v6).await;
     if active_prefixes.is_empty() {
         warn!(
             "no active IPv6 prefixes found on {}, neighbour prefix-filtering disabled",
@@ -575,128 +521,7 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    // Dump existing neighbours
-    trace!("dumping neighbours");
-    if let Ok(neighbours) = dump_neighbours(handle.clone(), private_subnet_v4).await {
-        for neigh in &neighbours {
-            trace!("{:?}", neigh);
-            if should_skip_neigh(neigh) {
-                continue;
-            }
-
-            if let NeighbourAddress::Inet6(addr) = &neigh.inet
-                && !active_prefixes.is_empty()
-                && !active_prefixes.iter().any(|p| ipv6_in_prefix(*addr, p))
-            {
-                trace!(
-                    "init dump: skipping {} -- not in any active LAN prefix",
-                    addr
-                );
-                continue;
-            }
-
-            // Route GUA addresses to keepalive map instead of DNS.
-            if let NeighbourAddress::Inet6(addr) = &neigh.inet
-                && is_gua_ipv6(addr)
-            {
-                if keepalive_gua
-                    && should_track_gua(neigh.state, &neigh.mac)
-                    && let Some(hostname) = leases.get(&neigh.mac)
-                {
-                    // Track STALE/DELAY/PROBE as well: after a service restart
-                    // (or a prefix change) the kernel has usually demoted the old
-                    // GUA to STALE, and waiting for a REACHABLE event would mean
-                    // the entry is never adopted before it is GC'd.  The
-                    // scheduler sends the first probe within one interval.
-                    upsert_gua_entry(
-                        &mut gua_keepalive,
-                        &neigh.mac,
-                        *addr,
-                        neigh.ifindex,
-                        Instant::now(),
-                        keepalive_gua_interval,
-                        neigh.state == NeighbourState::Reachable,
-                    );
-                    trace!(
-                        "init dump: GUA keepalive tracked {} -> {} (state {:?})",
-                        hostname, addr, neigh.state
-                    );
-                } else if keepalive_gua
-                    && matches!(
-                        neigh.state,
-                        NeighbourState::Stale | NeighbourState::Delay | NeighbourState::Probe
-                    )
-                {
-                    match prober.send_icmpv6_echo(*addr, neigh.ifindex) {
-                        Ok(_) => trace!("init dump: probing stale GUA {}", addr),
-                        Err(e) => warn!("init GUA probe failed for {}: {}", addr, e),
-                    }
-                }
-                if private_subnet_v6 {
-                    continue;
-                }
-            }
-
-            let ip_str = inet_to_string(&neigh.inet);
-            match neigh.state {
-                state if should_publish_state(state) => {
-                    if let Some(hostname) = leases.get(&neigh.mac) {
-                        let key = (hostname.clone(), ip_str.clone());
-                        if !registered.contains_key(&key) {
-                            // Prefer the DHCPv6-assigned ULA when the host is at
-                            // max_ula_per_host; otherwise keep the registered one.
-                            let new_ula = match &neigh.inet {
-                                NeighbourAddress::Inet6(addr)
-                                    if if_ipv6_in_private_subnet(addr) =>
-                                {
-                                    Some(*addr)
-                                }
-                                _ => None,
-                            };
-                            let at_limit = new_ula.is_some()
-                                && ula_at_limit(&registered, hostname, max_ula_per_host);
-                            let prefer = new_ula.is_some_and(|addr| {
-                                prefers_new_ula(&neigh.mac, addr, &registered, &preferred_v6)
-                            });
-                            if !at_limit || prefer {
-                                try_register_neigh(
-                                    neigh,
-                                    hostname,
-                                    &ip_str,
-                                    &mut registered,
-                                    &leases,
-                                    &updater,
-                                    max_ula_per_host,
-                                    private_subnet_v6,
-                                    probe_interval,
-                                )
-                                .await;
-                            }
-                        }
-                    } else {
-                        trace!("no lease for mac {}, skipping DNS update", neigh.mac);
-                    }
-                }
-                NeighbourState::Stale | NeighbourState::Delay | NeighbourState::Probe => {
-                    match &neigh.inet {
-                        NeighbourAddress::Inet6(addr) => {
-                            match prober.send_icmpv6_echo(*addr, neigh.ifindex) {
-                                Ok(_) => trace!("init dump: probing stale neighbour {}", addr),
-                                Err(e) => warn!("init probe failed for {}: {}", addr, e),
-                            }
-                        }
-                        NeighbourAddress::Inet(addr) => {
-                            if let Err(e) = prober.send_icmpv4_echo(*addr, neigh.ifindex) {
-                                warn!("init probe failed for {}: {}", addr, e);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+    // Initial registration uses the same subscription replay as live events.
 
     // ---- timers ----
 
@@ -704,20 +529,12 @@ async fn main() -> anyhow::Result<()> {
     let mut scheduler_tick = time::interval(Duration::from_secs(1));
     scheduler_tick.tick().await; // skip the immediate first tick (consistent with other timers)
 
-    // Probe timer: now only runs reconcile_dns + dump_neighbours (no batch probes).
+    // Probe timer: now only runs reconcile_dns + cached neighbour reconciliation (no batch probes).
     // Uses Option<Interval> instead of a u64::MAX/2 sentinel to avoid relying on
     // tokio Instant overflow behaviour for far-future durations.
-    let mut probe_timer: Option<time::Interval> = (probe_interval > 0)
-        .then(|| time::interval(Duration::from_secs(probe_interval)));
+    let mut probe_timer: Option<time::Interval> =
+        (probe_interval > 0).then(|| time::interval(Duration::from_secs(probe_interval)));
     if let Some(ref mut t) = probe_timer {
-        t.tick().await;
-    }
-
-    // GUA keepalive timer: only runs pruning; the per-IP scheduler refreshes
-    // neighbour entries and sends the keepalive probes.
-    let mut gua_keepalive_timer: Option<time::Interval> = (keepalive_gua && keepalive_gua_interval > 0)
-        .then(|| time::interval(Duration::from_secs(keepalive_gua_interval)));
-    if let Some(ref mut t) = gua_keepalive_timer {
         t.tick().await;
     }
 
@@ -726,17 +543,26 @@ async fn main() -> anyhow::Result<()> {
 
     loop {
         tokio::select! {
-            msg_opt = messages.next() => {
-                let Some((message, _)) = msg_opt else {
-                    break;
-                };
-                let payload = message.payload;
-                if let NetlinkPayload::InnerMessage(msg) = payload {
+            result = &mut observer_task => {
+                return Err(anyhow::anyhow!("neighbour observer stopped: {result:?}"));
+            }
+            result = async {
+                match &mut keepalive_task {
+                    Some(task) => task.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                return Err(anyhow::anyhow!("GUA keepalive task stopped: {result:?}"));
+            }
+            event = neighbour_events.next() => {
+                let (msg, observed_at, _, first_seen) = event.map_err(anyhow::Error::msg)?;
+                {
                     match msg {
                         RouteNetlinkMessage::NewNeighbour(new_neigh) => {
-                            let Some(neigh) = parse_neighbour_message(new_neigh, private_subnet_v4) else {
+                            let Some(mut neigh) = parse_neighbour_message(new_neigh, private_subnet_v4) else {
                                 continue;
                             };
+                            neigh.observed_at = observed_at;
                             if should_skip_neigh(&neigh) {
                                 continue;
                             }
@@ -753,84 +579,27 @@ async fn main() -> anyhow::Result<()> {
                                     {
                                         registered.insert(key, entry);
                                     }
-                                    if let Some(entries) = gua_keepalive.get_mut(&neigh.mac) {
-                                        entries.retain(|e| e.addr != *addr);
-                                    }
+
                                     continue;
                                 }
 
-                            // Route GUA addresses to keepalive map instead of DNS.
                             if let NeighbourAddress::Inet6(addr) = &neigh.inet
                                 && is_gua_ipv6(addr) && private_subnet_v6 {
-                                    if keepalive_gua {
-                                        if is_failed_state(neigh.state) {
-                                            // Keep the entry: FAILED here usually means
-                                            // multicast NS went unanswered, which is exactly
-                                            // what the unicast re-install fixes.  Lifetime is
-                                            // bounded by prune_gua_keepalive (last_confirmed
-                                            // only moves on REACHABLE).
-                                            trace!(
-                                                "GUA keepalive: {} FAILED, keeping for unicast re-install",
-                                                addr
-                                            );
-                                        } else if should_track_gua(neigh.state, &neigh.mac) {
-                                            let confirmed =
-                                                neigh.state == NeighbourState::Reachable;
-                                            let tracked = gua_keepalive
-                                                .get(&neigh.mac)
-                                                .is_some_and(|entries| {
-                                                    entries.iter().any(|e| e.addr == *addr)
-                                                });
-                                            if tracked {
-                                                // Already tracked: refresh ifindex and, on
-                                                // REACHABLE only, the confirmation time.
-                                                upsert_gua_entry(
-                                                    &mut gua_keepalive,
-                                                    &neigh.mac,
-                                                    *addr,
-                                                    neigh.ifindex,
-                                                    Instant::now(),
-                                                    keepalive_gua_interval,
-                                                    confirmed,
-                                                );
-                                            } else if let Some(hostname) = leases.get(&neigh.mac)
-                                            {
-                                                // First-time observation may be STALE (e.g. the
-                                                // new-prefix GUA right after a service restart):
-                                                // adopt it so the scheduler installs the lladdr
-                                                // entry before the kernel GC drops it.
-                                                upsert_gua_entry(
-                                                    &mut gua_keepalive,
-                                                    &neigh.mac,
-                                                    *addr,
-                                                    neigh.ifindex,
-                                                    Instant::now(),
-                                                    keepalive_gua_interval,
-                                                    confirmed,
-                                                );
-                                                trace!("GUA keepalive: tracking {} -> {}", hostname, addr);
-                                            } else {
-                                                // New MAC, no lease yet: the address changed
-                                                // owners, but the old MAC's bucket would keep
-                                                // re-installing the stale lladdr over the one the
-                                                // kernel just learned, until prune removes it (up
-                                                // to 600s).  Drop the previous owner's copy.
-                                                if dedupe_addr_from_other_buckets(
-                                                    &mut gua_keepalive,
-                                                    &neigh.mac,
-                                                    *addr,
-                                                ) {
-                                                    trace!(
-                                                        "GUA keepalive: new MAC {} has no lease, dropping stale copies of {} from other buckets",
-                                                        neigh.mac,
-                                                        addr
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                    continue;
+                                continue;
+                            }
+
+                            // Probe once on first delivery, including startup replay.
+                            // Repeated calibration does not send additional Echoes.
+                            if first_seen && needs_discovery_probe(neigh.state) {
+                                let result = match &neigh.inet {
+                                    NeighbourAddress::Inet6(addr) => prober.send_icmpv6_echo(*addr, neigh.ifindex),
+                                    NeighbourAddress::Inet(addr) => prober.send_icmpv4_echo(*addr, neigh.ifindex),
+                                    _ => continue,
+                                };
+                                if let Err(error) = result {
+                                    warn!("discovery probe failed for {}: {}", ip_str, error);
                                 }
+                            }
 
                             if is_failed_state(neigh.state) {
                                 // Look up hostname via MAC (preferred) or fall back to IP-based
@@ -851,8 +620,9 @@ async fn main() -> anyhow::Result<()> {
                                     let key = (hostname.clone(), ip_str.clone());
                                     if let Some(entry) = registered.get_mut(&key) {
                                         // Already registered — only update reachability timestamp.
-                                        entry.last_confirmed = Instant::now();
+                                        entry.last_confirmed = neigh.observed_at;
                                         entry.ifindex = neigh.ifindex;
+                                        entry.mac = neigh.mac.clone();
                                     } else {
                                         trace!("New neighbour: {:?}", neigh);
                                         // If the host is already at the ULA limit, don't prune+add.
@@ -886,6 +656,7 @@ async fn main() -> anyhow::Result<()> {
                                     let key = (hostname.clone(), ip_str.clone());
                                     if let Some(entry) = registered.get_mut(&key) {
                                         entry.ifindex = neigh.ifindex;
+                                        entry.mac = neigh.mac.clone();
                                     }
                                 }
                         }
@@ -896,22 +667,6 @@ async fn main() -> anyhow::Result<()> {
                             if should_skip_neigh(&neigh) {
                                 continue;
                             }
-
-                            if let NeighbourAddress::Inet6(addr) = &neigh.inet
-                                && is_gua_ipv6(addr) && keepalive_gua {
-                                    // The kernel may delete a neighbour entry right after a
-                                    // probe; the scheduler re-installs it on the next
-                                    // keepalive tick.  FAILED and prune are the removal
-                                    // paths, so do not drop the entry here.
-                                    trace!(
-                                        "GUA keepalive: {} deleted by kernel, will re-install on next keepalive tick (mac {:?})",
-                                        addr,
-                                        neigh.mac
-                                    );
-                                    if private_subnet_v6 {
-                                        continue;
-                                    }
-                                }
 
                             let ip_str = inet_to_string(&neigh.inet);
                             let key_opt = registered_key_for(&registered, &leases, &neigh.mac, &ip_str);
@@ -934,11 +689,10 @@ async fn main() -> anyhow::Result<()> {
                     &prober,
                     &handle,
                     &mut registered,
-                    &mut gua_keepalive,
                     probe_interval,
-                    keepalive_gua_interval,
-                    keepalive_gua,
-                    keepalive_gua_per_host,
+                    keepalive_enabled,
+                    &observer,
+                    &mut probe_failures,
                 )
                 .await;
                 if sent > 0 {
@@ -947,10 +701,10 @@ async fn main() -> anyhow::Result<()> {
             }
             _ = option_tick(&mut probe_timer) => {
                 let grace_period = Duration::from_secs(probe_interval.saturating_mul(2));
-                let neighbours = dump_neighbours(handle.clone(), private_subnet_v4).await;
+                let neighbours = cached_neighbours(&observer, private_subnet_v4);
+                if neighbours.is_none() { continue; }
                 let reachable_ips: Option<HashSet<String>> = neighbours
                     .as_ref()
-                    .ok()
                     .map(|neighbours| {
                         neighbours
                             .iter()
@@ -974,8 +728,8 @@ async fn main() -> anyhow::Result<()> {
                 )
                 .await;
 
-                if let Ok(neighbours) = neighbours {
-                    let all_dump_ips: std::collections::HashSet<String> = neighbours
+                if let Some(neighbours) = neighbours {
+                    let all_cached_ips: std::collections::HashSet<String> = neighbours
                         .iter()
                         .map(|n| inet_to_string(&n.inet))
                         .collect();
@@ -1002,27 +756,8 @@ async fn main() -> anyhow::Result<()> {
                             {
                                 continue;
                             }
-                            if is_gua_ipv6(addr) {
-                                // Track every live NUD state, not just REACHABLE:
-                                // a new-prefix GUA may never become REACHABLE again
-                                // once its neighbour entry has been GC'd.
-                                if keepalive_gua
-                                    && should_track_gua(neigh.state, &neigh.mac)
-                                    && leases.contains_key(&neigh.mac)
-                                {
-                                    upsert_gua_entry(
-                                        &mut gua_keepalive,
-                                        &neigh.mac,
-                                        *addr,
-                                        neigh.ifindex,
-                                        Instant::now(),
-                                        keepalive_gua_interval,
-                                        neigh.state == NeighbourState::Reachable,
-                                    );
-                                }
-                                if private_subnet_v6 {
-                                    continue;
-                                }
+                            if is_gua_ipv6(addr) && private_subnet_v6 {
+                                continue;
                             }
                         }
                         if !should_publish_state(neigh.state) {
@@ -1035,8 +770,9 @@ async fn main() -> anyhow::Result<()> {
                         let key = (hostname.clone(), ip_str.clone());
                         if let Some(entry) = registered.get_mut(&key) {
                             // Already registered — only update reachability timestamp.
-                            entry.last_confirmed = Instant::now();
+                            entry.last_confirmed = neigh.observed_at;
                             entry.ifindex = neigh.ifindex;
+                            entry.mac = neigh.mac.clone();
                         } else {
                             // Prefer the DHCPv6-assigned ULA when the host is at
                             // max_ula_per_host; otherwise skip to avoid flip-flop.
@@ -1067,7 +803,7 @@ async fn main() -> anyhow::Result<()> {
                     let to_remove: Vec<(String, String)> = registered
                         .iter()
                         .filter(|((_hostname, ip_str), entry)| {
-                            !all_dump_ips.contains(ip_str.as_str())
+                            !all_cached_ips.contains(ip_str.as_str())
                                 && now.duration_since(entry.last_confirmed) > stale_cutoff
                         })
                         .map(|(k, _)| k.clone())
@@ -1090,9 +826,6 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
-            }
-            _ = option_tick(&mut gua_keepalive_timer) => {
-                prune_gua_keepalive(&mut gua_keepalive, keepalive_gua_interval, keepalive_gua_per_host);
             }
             _ = lease_refresh_timer.tick() => {
                 match tokio::task::spawn_blocking(op::get_lease).await {
@@ -1134,7 +867,6 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1153,7 +885,6 @@ mod tests {
             assert!(!should_publish_state(state));
         }
     }
-
 
     #[test]
     fn registered_key_for_handles_renames_and_empty_mac() {
@@ -1202,61 +933,5 @@ mod tests {
             Some(("old".to_string(), "10.0.0.5".to_string()))
         );
         assert_eq!(registered_key_for(&only_old, &leases, "", "10.0.0.6"), None);
-    }
-
-    #[test]
-    fn gua_upsert_refreshes_and_inserts_newest_first() {
-        let mut map = HashMap::new();
-        let now = Instant::now();
-        let first: Ipv6Addr = "2001:db8:1:2::1".parse().unwrap();
-        let second: Ipv6Addr = "2001:db8:1:2::2".parse().unwrap();
-
-        upsert_gua_entry(&mut map, "aa:bb", first, 2, now, 120, true);
-        assert_eq!(map["aa:bb"].len(), 1);
-        assert_eq!(map["aa:bb"][0].addr, first);
-        assert_eq!(map["aa:bb"][0].ifindex, 2);
-        assert_eq!(map["aa:bb"][0].last_confirmed, now);
-
-        let later = now + Duration::from_secs(30);
-        upsert_gua_entry(&mut map, "aa:bb", first, 3, later, 120, true);
-        assert_eq!(map["aa:bb"].len(), 1);
-        assert_eq!(map["aa:bb"][0].ifindex, 3);
-        assert_eq!(map["aa:bb"][0].last_confirmed, later);
-
-        // Unconfirmed refresh (STALE/DELAY/PROBE) updates ifindex only.  Use a
-        // later timestamp so a wrongly-advanced last_confirmed would be visible.
-        let unconfirmed = later + Duration::from_secs(60);
-        upsert_gua_entry(&mut map, "aa:bb", first, 4, unconfirmed, 120, false);
-        assert_eq!(map["aa:bb"][0].ifindex, 4);
-        assert_eq!(map["aa:bb"][0].last_confirmed, later);
-
-        upsert_gua_entry(&mut map, "aa:bb", second, 5, later, 120, true);
-        assert_eq!(map["aa:bb"].len(), 2);
-        assert_eq!(map["aa:bb"][0].addr, second);
-    }
-
-    #[test]
-    fn gua_upsert_dedupes_address_across_mac_buckets() {
-        let mut map = HashMap::new();
-        let now = Instant::now();
-        let addr: Ipv6Addr = "2001:db8:1:2::1".parse().unwrap();
-
-        // Same address first seen behind one MAC, then reported with a new one
-        // (MAC change / rename): the old bucket must not keep a copy.
-        upsert_gua_entry(&mut map, "aa:bb", addr, 2, now, 120, true);
-        let later = now + Duration::from_secs(30);
-        upsert_gua_entry(&mut map, "cc:dd", addr, 3, later, 120, true);
-
-        assert_eq!(map.keys().count(), 1);
-        assert_eq!(map["cc:dd"].len(), 1);
-        assert_eq!(map["cc:dd"][0].addr, addr);
-        assert_eq!(map["cc:dd"][0].ifindex, 3);
-        assert_eq!(
-            map.values()
-                .flat_map(|entries| entries.iter())
-                .filter(|e| e.addr == addr)
-                .count(),
-            1
-        );
     }
 }

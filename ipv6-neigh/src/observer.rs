@@ -1,0 +1,787 @@
+//! One event-driven neighbour view shared by DNS and keepalive.
+//! Only this module performs full neighbour dumps.
+use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use log::{debug, warn};
+use netlink_packet_core::{
+    NLM_F_DUMP, NLM_F_DUMP_INTR, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload,
+};
+use netlink_packet_route::RouteNetlinkMessage;
+use netlink_packet_route::neighbour::{
+    NeighbourAddress, NeighbourAttribute, NeighbourMessage, NeighbourState,
+};
+use netlink_sys::{AsyncSocket, AsyncSocketExt, SocketAddr, TokioSocket};
+use tokio::sync::broadcast;
+use tokio::time::{self, MissedTickBehavior};
+
+use crate::types::{RTNLGRP_NEIGH, nl_mgrp};
+
+pub(crate) const CALIBRATION_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_AGE: Duration = Duration::from_secs(40);
+const DUMP_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_NEIGHBOURS: usize = 16384;
+const EVENT_CAPACITY: usize = 256;
+type Key = (u32, IpAddr);
+
+#[derive(Clone, Debug)]
+pub(crate) struct Observed {
+    pub message: NeighbourMessage,
+    pub observed_at: Instant,
+}
+#[derive(Clone, Debug)]
+enum Change {
+    Neighbour(Observed),
+    Resynced,
+    Unavailable,
+}
+#[derive(Default)]
+struct State {
+    entries: HashMap<Key, Observed>,
+    last_dump: Option<Instant>,
+    connected: bool,
+}
+impl State {
+    fn ready(&self, now: Instant) -> bool {
+        self.connected
+            && self
+                .last_dump
+                .is_some_and(|at| now.saturating_duration_since(at) <= MAX_AGE)
+    }
+}
+#[derive(Clone)]
+pub(crate) struct Observer {
+    state: Arc<RwLock<State>>,
+    changes: broadcast::Sender<Change>,
+    #[cfg(test)]
+    dump_requests: Arc<std::sync::atomic::AtomicUsize>,
+}
+pub(crate) struct Subscription {
+    observer: Observer,
+    receiver: broadcast::Receiver<Change>,
+    pending: VecDeque<(NeighbourMessage, Option<Instant>)>,
+    delivered: HashMap<Key, NeighbourMessage>,
+}
+
+pub(crate) fn key(message: &NeighbourMessage) -> Option<Key> {
+    let addr = message.attributes.iter().find_map(|attr| match attr {
+        NeighbourAttribute::Destination(NeighbourAddress::Inet(ip)) => Some(IpAddr::V4(*ip)),
+        NeighbourAttribute::Destination(NeighbourAddress::Inet6(ip)) => Some(IpAddr::V6(*ip)),
+        _ => None,
+    })?;
+    Some((message.header.ifindex, addr))
+}
+
+impl Observer {
+    pub(crate) fn new() -> Self {
+        let (changes, _) = broadcast::channel(EVENT_CAPACITY);
+        Self {
+            state: Arc::new(RwLock::new(State::default())),
+            changes,
+            #[cfg(test)]
+            dump_requests: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+    pub(crate) fn subscribe(&self) -> Subscription {
+        let receiver = self.changes.subscribe();
+        let mut sub = Subscription {
+            observer: self.clone(),
+            receiver,
+            pending: VecDeque::new(),
+            delivered: HashMap::new(),
+        };
+        sub.resync();
+        sub
+    }
+    pub(crate) fn ready(&self) -> bool {
+        self.state
+            .read()
+            .is_ok_and(|state| state.ready(Instant::now()))
+    }
+    pub(crate) fn snapshot(&self) -> Option<Vec<Observed>> {
+        let state = self.state.read().ok()?;
+        state
+            .ready(Instant::now())
+            .then(|| state.entries.values().cloned().collect())
+    }
+    /// Err means unknown, Ok(None) means absent in a complete usable view.
+    pub(crate) fn lookup(&self, ifindex: u32, addr: IpAddr) -> Result<Option<Observed>, ()> {
+        let state = self.state.read().map_err(|_| ())?;
+        if !state.ready(Instant::now()) {
+            return Err(());
+        }
+        Ok(state.entries.get(&(ifindex, addr)).cloned())
+    }
+    fn invalidate(&self) {
+        if let Ok(mut state) = self.state.write() {
+            state.connected = false;
+        }
+        let _ = self.changes.send(Change::Unavailable);
+    }
+    fn changed(
+        &self,
+        message: NeighbourMessage,
+        deleted: bool,
+        now: Instant,
+    ) -> Result<(), String> {
+        let Some(key) = key(&message) else {
+            return Ok(());
+        };
+        {
+            let mut state = self
+                .state
+                .write()
+                .map_err(|_| "neighbour cache lock poisoned")?;
+            if deleted {
+                state.entries.remove(&key);
+            } else {
+                if state.entries.len() >= MAX_NEIGHBOURS && !state.entries.contains_key(&key) {
+                    return Err("neighbour cache capacity exceeded".into());
+                }
+                state.entries.insert(
+                    key,
+                    Observed {
+                        message: message.clone(),
+                        observed_at: now,
+                    },
+                );
+            }
+        }
+        // Consumers re-read the current value rather than replaying historical state.
+        let _ = self.changes.send(Change::Neighbour(Observed {
+            message,
+            observed_at: now,
+        }));
+        Ok(())
+    }
+    fn commit(&self, entries: HashMap<Key, Observed>, now: Instant) -> Result<(), String> {
+        if entries.len() > MAX_NEIGHBOURS {
+            return Err("neighbour snapshot capacity exceeded".into());
+        }
+        {
+            let mut state = self
+                .state
+                .write()
+                .map_err(|_| "neighbour cache lock poisoned")?;
+            state.entries = entries;
+            state.last_dump = Some(now);
+            state.connected = true;
+        }
+        let _ = self.changes.send(Change::Resynced);
+        Ok(())
+    }
+    pub(crate) async fn run(self) {
+        loop {
+            self.invalidate();
+            if let Err(error) = self.connected().await {
+                warn!("neighbour observer: {error}; retrying in 5s");
+            }
+            self.invalidate();
+            time::sleep(Duration::from_secs(5)).await;
+        }
+    }
+    async fn connected(&self) -> Result<(), String> {
+        // One receive stream preserves order across dump replies and notifications.
+        // Separate channels lose that order and can replay old events over a dump.
+        let mut socket =
+            TokioSocket::new(netlink_sys::protocols::NETLINK_ROUTE).map_err(|e| e.to_string())?;
+        socket
+            .socket_mut()
+            .bind(&SocketAddr::new(0, nl_mgrp(RTNLGRP_NEIGH)))
+            .map_err(|e| e.to_string())?;
+        let mut calibration = time::interval(CALIBRATION_INTERVAL);
+        calibration.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut sequence = 0u32;
+        loop {
+            tokio::select! {
+                _ = calibration.tick() => {
+                    sequence = sequence.wrapping_add(1).max(1);
+                    self.invalidate();
+                    let view = time::timeout(DUMP_TIMEOUT, self.dump(&socket, sequence))
+                        .await.map_err(|_| "neighbour dump timed out")??;
+                    debug!("neighbour observer: calibrated {} entries", view.entries.len());
+                    let live: Vec<_> = view.live.iter().filter_map(|(key, at)| {
+                        view.entries.get(key).filter(|entry| entry.observed_at == *at).cloned()
+                    }).collect();
+                    self.commit(view.entries, Instant::now())?;
+                    // Preserve genuine STALE hints without exposing a partial dump.
+                    for entry in live {
+                        let _ = self.changes.send(Change::Neighbour(entry));
+                    }
+                }
+                packet = socket.recv_from_full() => {
+                    let (bytes, source) = packet.map_err(|e| e.to_string())?;
+                    if source.port_number() != 0 { continue; }
+                    for message in decode_datagram(&bytes)? {
+                        if let Some((message, deleted)) = neighbour_event(message)? {
+                            self.changed(message, deleted, Instant::now())?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    async fn dump(&self, socket: &TokioSocket, sequence: u32) -> Result<DumpView, String> {
+        #[cfg(test)]
+        self.dump_requests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut request = NetlinkMessage::from(RouteNetlinkMessage::GetNeighbour(
+            NeighbourMessage::default(),
+        ));
+        request.header.flags = NLM_F_REQUEST | NLM_F_DUMP;
+        request.header.sequence_number = sequence;
+        request.finalize();
+        let mut bytes = vec![0; request.buffer_len()];
+        request.serialize(&mut bytes);
+        let sent = socket
+            .send_to(&bytes, &SocketAddr::new(0, 0))
+            .await
+            .map_err(|e| e.to_string())?;
+        if sent != bytes.len() {
+            return Err("short neighbour dump request".into());
+        }
+        let mut view = DumpView::default();
+        let mut remaining = MAX_NEIGHBOURS * 2;
+        let mut done = false;
+        loop {
+            let (bytes, source) = socket.recv_from_full().await.map_err(|e| e.to_string())?;
+            if source.port_number() != 0 {
+                continue;
+            }
+            for message in decode_datagram(&bytes)? {
+                consume_budget(&mut remaining)?;
+                let reply =
+                    source.multicast_groups() == 0 && message.header.sequence_number == sequence;
+                if reply && done {
+                    return Err("dump response after DONE".into());
+                }
+                done |= view.apply(message, reply, Instant::now())?;
+            }
+            if done {
+                return Ok(view);
+            }
+        }
+    }
+}
+
+// Socket receive order, not select! scheduling order. This fixes queued old
+// notifications; it does not make the kernel's table traversal atomic.
+#[derive(Default)]
+struct DumpView {
+    started: bool,
+    entries: HashMap<Key, Observed>,
+    live: HashMap<Key, Instant>,
+}
+impl DumpView {
+    fn apply(
+        &mut self,
+        packet: NetlinkMessage<RouteNetlinkMessage>,
+        reply: bool,
+        now: Instant,
+    ) -> Result<bool, String> {
+        let (message, deleted) = if reply {
+            self.started = true;
+            let Some(message) = dump_item(packet)? else {
+                return Ok(true);
+            };
+            (message, false)
+        } else {
+            let Some(event) = neighbour_event(packet)? else {
+                return Ok(false);
+            };
+            // Notifications queued before the first dump response belong to the
+            // old view. In particular, do not resurrect an address absent in dump.
+            if !self.started {
+                return Ok(false);
+            }
+            event
+        };
+        let Some(key) = key(&message) else {
+            return Ok(false);
+        };
+        if deleted {
+            self.entries.remove(&key);
+            self.live.remove(&key);
+        } else {
+            if self.entries.len() >= MAX_NEIGHBOURS && !self.entries.contains_key(&key) {
+                return Err("neighbour dump capacity exceeded".into());
+            }
+            self.entries.insert(
+                key,
+                Observed {
+                    message,
+                    observed_at: now,
+                },
+            );
+            if reply {
+                self.live.remove(&key);
+            } else {
+                self.live.insert(key, now);
+            }
+        }
+        Ok(false)
+    }
+}
+fn neighbour_event(
+    packet: NetlinkMessage<RouteNetlinkMessage>,
+) -> Result<Option<(NeighbourMessage, bool)>, String> {
+    match packet.payload {
+        NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewNeighbour(message)) => {
+            Ok(Some((message, false)))
+        }
+        NetlinkPayload::InnerMessage(RouteNetlinkMessage::DelNeighbour(message)) => {
+            Ok(Some((message, true)))
+        }
+        NetlinkPayload::Overrun(_) | NetlinkPayload::Error(_) => {
+            Err("netlink event loss/error".into())
+        }
+        _ => Ok(None),
+    }
+}
+fn decode_datagram(bytes: &[u8]) -> Result<Vec<NetlinkMessage<RouteNetlinkMessage>>, String> {
+    let mut messages = Vec::new();
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let rest = &bytes[offset..];
+        if rest.len() < 16 {
+            return Err("truncated netlink header".into());
+        }
+        let len = u32::from_ne_bytes(rest[..4].try_into().unwrap()) as usize;
+        if len < 16 || len > rest.len() {
+            return Err("invalid netlink message length".into());
+        }
+        messages.push(NetlinkMessage::deserialize(&rest[..len]).map_err(|e| e.to_string())?);
+        if len == rest.len() {
+            break;
+        }
+        let aligned = (len + 3) & !3;
+        if aligned > rest.len() {
+            return Err("truncated netlink padding".into());
+        }
+        offset += aligned;
+    }
+    if messages.is_empty() {
+        return Err("empty netlink datagram".into());
+    }
+    Ok(messages)
+}
+
+fn consume_budget(remaining: &mut usize) -> Result<(), String> {
+    *remaining = remaining
+        .checked_sub(1)
+        .ok_or("neighbour dump message budget exceeded")?;
+    Ok(())
+}
+
+fn dump_item(
+    response: NetlinkMessage<RouteNetlinkMessage>,
+) -> Result<Option<NeighbourMessage>, String> {
+    if response.header.flags & NLM_F_DUMP_INTR != 0 {
+        return Err("neighbour dump interrupted".into());
+    }
+    match response.payload {
+        NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewNeighbour(message)) => {
+            Ok(Some(message))
+        }
+        NetlinkPayload::Done(done) if done.code == 0 => Ok(None),
+        NetlinkPayload::Done(done) => Err(format!("dump completion error {}", done.code)),
+        NetlinkPayload::Error(error) => Err(format!("neighbour dump error: {error:?}")),
+        _ => Err("unexpected neighbour dump payload".into()),
+    }
+}
+
+impl Subscription {
+    fn resync(&mut self) {
+        self.pending.clear();
+        if let Some(snapshot) = self.observer.snapshot() {
+            let current: HashMap<_, _> = snapshot
+                .into_iter()
+                .filter_map(|entry| key(&entry.message).map(|key| (key, entry.message)))
+                .collect();
+            self.pending.extend(
+                self.delivered
+                    .iter()
+                    .filter(|(key, _)| !current.contains_key(key))
+                    .map(|(_, message)| (message.clone(), None)),
+            );
+            self.pending
+                .extend(current.into_values().map(|message| (message, None)));
+        }
+    }
+    pub(crate) async fn next(
+        &mut self,
+    ) -> Result<(RouteNetlinkMessage, Instant, bool, bool), String> {
+        loop {
+            if let Some((hint, event_at)) = self.pending.pop_front() {
+                let Some(key) = key(&hint) else {
+                    continue;
+                };
+                match self.observer.lookup(key.0, key.1) {
+                    Ok(Some(observed)) => {
+                        let first_seen = self
+                            .delivered
+                            .insert(key, observed.message.clone())
+                            .is_none();
+                        return Ok((
+                            RouteNetlinkMessage::NewNeighbour(observed.message),
+                            observed.observed_at,
+                            event_at == Some(observed.observed_at),
+                            first_seen,
+                        ));
+                    }
+                    Ok(None) => {
+                        self.delivered.remove(&key);
+                        let mut removed = hint;
+                        // A deletion may omit lladdr; preserve IP-based DNS cleanup.
+                        removed.header.state = NeighbourState::Failed;
+                        return Ok((
+                            RouteNetlinkMessage::DelNeighbour(removed),
+                            Instant::now(),
+                            event_at.is_some(),
+                            false,
+                        ));
+                    }
+                    Err(()) => {
+                        self.pending.clear();
+                    }
+                }
+            }
+            match self.receiver.recv().await {
+                Ok(Change::Neighbour(observed)) => self
+                    .pending
+                    .push_back((observed.message, Some(observed.observed_at))),
+                Ok(Change::Resynced) | Err(broadcast::error::RecvError::Lagged(_)) => self.resync(),
+                Ok(Change::Unavailable) => self.pending.clear(),
+                Err(broadcast::error::RecvError::Closed) => {
+                    return Err("neighbour subscription closed".into());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(msg: NeighbourMessage, deleted: bool) -> NetlinkMessage<RouteNetlinkMessage> {
+        NetlinkMessage::from(if deleted {
+            RouteNetlinkMessage::DelNeighbour(msg)
+        } else {
+            RouteNetlinkMessage::NewNeighbour(msg)
+        })
+    }
+    #[test]
+    fn queued_old_events_cannot_override_dump_or_resurrect_absent_entries() {
+        let now = Instant::now();
+        for deleted in [false, true] {
+            let mut view = DumpView::default();
+            let old = message(1, NeighbourState::Failed);
+            let absent = message(2, NeighbourState::Stale);
+            view.apply(packet(old.clone(), deleted), false, now)
+                .unwrap();
+            view.apply(packet(absent.clone(), false), false, now)
+                .unwrap();
+            let mut current = message(1, NeighbourState::Reachable);
+            current
+                .attributes
+                .retain(|a| !matches!(a, NeighbourAttribute::LinkLayerAddress(_)));
+            current
+                .attributes
+                .push(NeighbourAttribute::LinkLayerAddress(vec![2, 0, 0, 0, 0, 9]));
+            view.apply(packet(current.clone(), false), true, now)
+                .unwrap();
+            assert_eq!(view.entries[&key(&old).unwrap()].message, current);
+            assert!(!view.entries.contains_key(&key(&absent).unwrap()));
+            assert!(view.live.is_empty());
+        }
+    }
+    #[test]
+    fn events_after_dump_rows_preserve_deletion_owner_and_live_provenance() {
+        let now = Instant::now();
+        let a = message(1, NeighbourState::Stale);
+        let b = message(2, NeighbourState::Stale);
+        let mut view = DumpView::default();
+        view.apply(packet(a.clone(), false), true, now).unwrap();
+        view.apply(packet(b.clone(), false), true, now).unwrap();
+        view.apply(packet(a.clone(), true), false, now).unwrap();
+        let mut owner = message(2, NeighbourState::Reachable);
+        owner
+            .attributes
+            .retain(|a| !matches!(a, NeighbourAttribute::LinkLayerAddress(_)));
+        owner
+            .attributes
+            .push(NeighbourAttribute::LinkLayerAddress(vec![2, 0, 0, 0, 0, 9]));
+        view.apply(packet(owner.clone(), false), false, now)
+            .unwrap();
+        assert!(!view.entries.contains_key(&key(&a).unwrap()));
+        assert_eq!(view.entries[&key(&b).unwrap()].message, owner);
+        assert_eq!(view.live.get(&key(&b).unwrap()), Some(&now));
+        // A subsequently received dump row supersedes an earlier notification.
+        view.apply(packet(b.clone(), false), true, now).unwrap();
+        assert_eq!(view.entries[&key(&b).unwrap()].message, b);
+        assert!(view.live.is_empty());
+    }
+    #[test]
+    fn datagram_decoder_preserves_order_and_rejects_truncation() {
+        let mut bytes = Vec::new();
+        for state in [NeighbourState::Failed, NeighbourState::Reachable] {
+            let mut msg = packet(message(1, state), false);
+            msg.finalize();
+            let mut buffer = vec![0; msg.buffer_len()];
+            msg.serialize(&mut buffer);
+            bytes.extend(buffer);
+            bytes.resize((bytes.len() + 3) & !3, 0);
+        }
+        let messages = decode_datagram(&bytes).unwrap();
+        assert_eq!(messages.len(), 2);
+        let mut view = DumpView::default();
+        for msg in messages {
+            view.apply(msg, true, Instant::now()).unwrap();
+        }
+        assert_eq!(
+            view.entries.values().next().unwrap().message.header.state,
+            NeighbourState::Reachable
+        );
+        bytes.pop();
+        assert!(decode_datagram(&bytes).is_err());
+        assert!(decode_datagram(&[]).is_err());
+        assert!(decode_datagram(&[0; 16]).is_err());
+    }
+    #[tokio::test]
+    async fn initial_inactive_neighbours_are_discovered_once_across_replays() {
+        for state in [
+            NeighbourState::Stale,
+            NeighbourState::Delay,
+            NeighbourState::Probe,
+        ] {
+            let observer = Observer::new();
+            let now = Instant::now();
+            ready(&observer, message(1, state), now);
+            let mut sub = observer.subscribe();
+            let (_, _, _, first) = sub.next().await.unwrap();
+            assert!(first && crate::needs_discovery_probe(state));
+            ready(&observer, message(1, state), now);
+            let (_, _, _, first) = sub.next().await.unwrap();
+            assert!(!first);
+            observer.changed(message(1, state), false, now).unwrap();
+            let (_, _, _, first) = sub.next().await.unwrap();
+            assert!(!first);
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_pending_replay_does_not_synthesize_a_deletion() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        let a = message(1, NeighbourState::Reachable);
+        let b = message(2, NeighbourState::Reachable);
+        observer
+            .commit(
+                HashMap::from([
+                    (
+                        key(&a).unwrap(),
+                        Observed {
+                            message: a,
+                            observed_at: now,
+                        },
+                    ),
+                    (
+                        key(&b).unwrap(),
+                        Observed {
+                            message: b,
+                            observed_at: now,
+                        },
+                    ),
+                ]),
+                now,
+            )
+            .unwrap();
+        let mut sub = observer.subscribe();
+        let _ = sub.next().await.unwrap(); // one delivered, one still pending
+        observer.invalidate();
+        assert!(
+            time::timeout(Duration::from_millis(2), sub.next())
+                .await
+                .is_err()
+        );
+        observer.commit(HashMap::new(), now).unwrap();
+        let (event, _, _, _) = sub.next().await.unwrap();
+        assert!(matches!(event, RouteNetlinkMessage::DelNeighbour(_)));
+    }
+
+    #[test]
+    fn interrupted_or_failed_done_is_never_accepted_as_complete() {
+        let mut response = NetlinkMessage::from(RouteNetlinkMessage::NewNeighbour(message(
+            1,
+            NeighbourState::Reachable,
+        )));
+        response.header.flags = NLM_F_DUMP_INTR;
+        assert!(dump_item(response).is_err());
+        let mut done = netlink_packet_core::DoneMessage::default();
+        done.code = -4;
+        let response = NetlinkMessage::new(Default::default(), NetlinkPayload::Done(done));
+        assert!(dump_item(response).is_err());
+        let response =
+            NetlinkMessage::new(Default::default(), NetlinkPayload::Done(Default::default()));
+        assert!(dump_item(response).unwrap().is_none());
+    }
+    #[tokio::test]
+    async fn calibration_replay_is_not_a_new_stale_recovery_signal() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        ready(&observer, message(1, NeighbourState::Stale), now);
+        let mut subscriber = observer.subscribe();
+        let (_, at, live, _) = subscriber.next().await.unwrap();
+        assert_eq!(at, now);
+        assert!(!live);
+        observer
+            .changed(message(1, NeighbourState::Stale), false, now)
+            .unwrap();
+        let (_, _, live, _) = subscriber.next().await.unwrap();
+        assert!(live);
+    }
+    #[tokio::test]
+    #[ignore = "requires access to Linux route netlink; read-only, no neighbour mutation"]
+    async fn live_observer_consumers_do_not_request_extra_dumps() {
+        use std::sync::atomic::Ordering;
+        let observer = Observer::new();
+        let task = tokio::spawn(observer.clone().run());
+        let result = time::timeout(Duration::from_secs(5), async {
+            while !observer.ready() {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        if result.is_ok() {
+            let initial = observer.dump_requests.load(Ordering::Relaxed);
+            assert_eq!(initial, 1);
+            for _ in 0..60 {
+                let _ = observer.lookup(999999, "::1".parse().unwrap());
+                let mut subscriber = observer.subscribe();
+                if observer
+                    .snapshot()
+                    .is_some_and(|entries| !entries.is_empty())
+                {
+                    let _ = subscriber.next().await.unwrap();
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(observer.dump_requests.load(Ordering::Relaxed), initial);
+        }
+        task.abort();
+        let _ = task.await;
+        assert!(
+            result.is_ok(),
+            "route netlink observer did not synchronize in this environment"
+        );
+    }
+
+    fn message(n: u8, state: NeighbourState) -> NeighbourMessage {
+        let mut msg = NeighbourMessage::default();
+        msg.header.family = netlink_packet_route::AddressFamily::Inet6;
+        msg.header.ifindex = 7;
+        msg.header.state = state;
+        msg.attributes
+            .push(NeighbourAttribute::Destination(NeighbourAddress::Inet6(
+                format!("2001:db8::{n}").parse().unwrap(),
+            )));
+        msg.attributes
+            .push(NeighbourAttribute::LinkLayerAddress(vec![2, 0, 0, 0, 0, n]));
+        msg
+    }
+    fn ready(observer: &Observer, msg: NeighbourMessage, now: Instant) {
+        observer
+            .commit(
+                HashMap::from([(
+                    key(&msg).unwrap(),
+                    Observed {
+                        message: msg,
+                        observed_at: now,
+                    },
+                )]),
+                now,
+            )
+            .unwrap();
+    }
+    #[test]
+    fn repeated_cache_reads_do_not_extend_confirmation() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        let msg = message(1, NeighbourState::Reachable);
+        let k = key(&msg).unwrap();
+        ready(&observer, msg, now);
+        for _ in 0..100 {
+            assert_eq!(observer.lookup(k.0, k.1).unwrap().unwrap().observed_at, now);
+        }
+    }
+    #[test]
+    fn invalidation_is_unknown_not_an_empty_snapshot() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        let msg = message(1, NeighbourState::Stale);
+        let k = key(&msg).unwrap();
+        ready(&observer, msg, now);
+        observer.invalidate();
+        assert!(observer.lookup(k.0, k.1).is_err());
+        assert!(observer.snapshot().is_none());
+        assert_eq!(observer.state.read().unwrap().entries.len(), 1);
+    }
+    #[test]
+    fn stale_calibration_disables_missing_entry_restoration() {
+        let state = State {
+            connected: true,
+            last_dump: Some(Instant::now() - Duration::from_secs(41)),
+            ..State::default()
+        };
+        assert!(!state.ready(Instant::now()));
+    }
+    #[tokio::test]
+    async fn queued_failed_event_cannot_override_new_reachable_owner() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        ready(&observer, message(1, NeighbourState::Stale), now);
+        let mut subscriber = observer.subscribe();
+        let _ = subscriber.next().await.unwrap();
+        observer
+            .changed(message(1, NeighbourState::Failed), true, now)
+            .unwrap();
+        observer
+            .changed(message(1, NeighbourState::Reachable), false, now)
+            .unwrap();
+        let (latest, _, _, _) = subscriber.next().await.unwrap();
+        assert!(
+            matches!(latest,RouteNetlinkMessage::NewNeighbour(msg) if msg.header.state==NeighbourState::Reachable)
+        );
+    }
+    #[tokio::test]
+    async fn lagged_subscriber_resyncs_memory_without_kernel_requests() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        ready(&observer, message(1, NeighbourState::Stale), now);
+        let mut subscriber = observer.subscribe();
+        let _ = subscriber.next().await.unwrap();
+        for _ in 0..EVENT_CAPACITY + 1 {
+            observer
+                .changed(message(1, NeighbourState::Reachable), false, now)
+                .unwrap();
+        }
+        let (latest, _, _, _) = subscriber.next().await.unwrap();
+        assert!(
+            matches!(latest,RouteNetlinkMessage::NewNeighbour(msg) if msg.header.state==NeighbourState::Reachable)
+        );
+    }
+    #[tokio::test]
+    async fn calibration_deletion_is_delivered_even_without_dns_probe_timer() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        ready(&observer, message(1, NeighbourState::Reachable), now);
+        let mut subscriber = observer.subscribe();
+        let _ = subscriber.next().await.unwrap();
+        observer.commit(HashMap::new(), now).unwrap();
+        let (latest, _, _, _) = subscriber.next().await.unwrap();
+        assert!(matches!(latest, RouteNetlinkMessage::DelNeighbour(_)));
+    }
+}
