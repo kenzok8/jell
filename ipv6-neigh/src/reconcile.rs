@@ -146,7 +146,7 @@ fn renamed_keys(
 
 /// Delete the A/AAAA for a renamed host and remove its PTR only when it still
 /// points at the old name.
-async fn delete_renamed_record(
+pub(crate) async fn delete_owned_record(
     hostname: &str,
     inet: &NeighbourAddress,
     updater: &DnsUpdater,
@@ -204,7 +204,7 @@ pub(crate) async fn prune_renamed(
             IpAddr::V6(addr) => NeighbourAddress::Inet6(addr),
             IpAddr::V4(addr) => NeighbourAddress::Inet(addr),
         };
-        if delete_renamed_record(&old_hostname, &inet, updater).await {
+        if delete_owned_record(&old_hostname, &inet, updater).await {
             registered.remove(&old_key);
             info!(
                 "rename cleanup: removed {} -> {} (new name {})",

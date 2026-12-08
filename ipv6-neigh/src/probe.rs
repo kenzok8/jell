@@ -281,7 +281,7 @@ pub(crate) async fn run_probe_scheduler(
     handle: &Handle,
     registered: &mut HashMap<(String, String), RegisteredEntry>,
     probe_interval: u64,
-    skip_gua: bool,
+    managed: &crate::keepalive::Managed,
     observer: &Observer,
     failures: &mut ProbeFailures,
 ) -> usize {
@@ -289,19 +289,20 @@ pub(crate) async fn run_probe_scheduler(
         return 0;
     }
     let now = Instant::now();
-    let eligible = |ip: &str| {
-        !skip_gua
-            || !ip
-                .parse::<Ipv6Addr>()
-                .is_ok_and(|addr| crate::filter::is_gua_ipv6(&addr))
+    let eligible = |ip: &str, entry: &RegisteredEntry| {
+        !ip.parse::<Ipv6Addr>()
+            .is_ok_and(|addr| managed.handles(entry.ifindex, addr, &entry.mac))
     };
     let budget = per_tick_budget(
-        registered.keys().filter(|(_, ip)| eligible(ip)).count(),
+        registered
+            .iter()
+            .filter(|((_, ip), entry)| eligible(ip, entry))
+            .count(),
         probe_interval,
     );
     let mut due: Vec<_> = registered
         .iter_mut()
-        .filter(|((_, ip), entry)| eligible(ip) && entry.next_probe_due <= now)
+        .filter(|((_, ip), entry)| entry.next_probe_due <= now && eligible(ip, entry))
         .collect();
     due.sort_by_key(|(_, entry)| entry.next_probe_due);
     due.truncate(budget);

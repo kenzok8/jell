@@ -273,6 +273,7 @@ struct DumpView {
     started: bool,
     entries: HashMap<Key, Observed>,
     live: HashMap<Key, Instant>,
+    stale_owners: HashMap<Key, [u8; 6]>,
 }
 impl DumpView {
     fn apply(
@@ -291,16 +292,34 @@ impl DumpView {
             let Some(event) = neighbour_event(packet)? else {
                 return Ok(false);
             };
-            // Notifications queued before the first dump response belong to the
-            // old view. In particular, do not resurrect an address absent in dump.
-            if !self.started {
-                return Ok(false);
-            }
             event
         };
         let Some(key) = key(&message) else {
             return Ok(false);
         };
+        // Keep a recovery hint only if the authoritative row still reports
+        // STALE for the very same owner. A hint alone never creates a row.
+        let stale_owner = (message.header.state == NeighbourState::Stale)
+            .then(|| {
+                message.attributes.iter().find_map(|attr| match attr {
+                    NeighbourAttribute::LinkLayerAddress(bytes) => bytes.as_slice().try_into().ok(),
+                    _ => None,
+                })
+            })
+            .flatten();
+        let corroborated =
+            reply && stale_owner.is_some() && self.stale_owners.get(&key) == stale_owner.as_ref();
+        if !reply
+            && !deleted
+            && let Some(mac) = stale_owner
+        {
+            self.stale_owners.insert(key, mac);
+        } else if !corroborated {
+            self.stale_owners.remove(&key);
+        }
+        if !self.started {
+            return Ok(false);
+        }
         if deleted {
             self.entries.remove(&key);
             self.live.remove(&key);
@@ -315,7 +334,7 @@ impl DumpView {
                     observed_at: now,
                 },
             );
-            if reply {
+            if reply && !corroborated {
                 self.live.remove(&key);
             } else {
                 self.live.insert(key, now);
@@ -496,6 +515,28 @@ mod tests {
             assert_eq!(view.entries[&key(&old).unwrap()].message, current);
             assert!(!view.entries.contains_key(&key(&absent).unwrap()));
             assert!(view.live.is_empty());
+        }
+    }
+    #[test]
+    fn queued_stale_hint_requires_matching_snapshot_owner_and_state() {
+        let now = Instant::now();
+        let stale = message(1, NeighbourState::Stale);
+        for (state, owner, expected) in [
+            (NeighbourState::Stale, 1, true),
+            (NeighbourState::Stale, 2, false),
+            (NeighbourState::Reachable, 1, false),
+        ] {
+            let mut view = DumpView::default();
+            view.apply(packet(stale.clone(), false), false, now)
+                .unwrap();
+            let mut row = message(1, state);
+            for attr in &mut row.attributes {
+                if let NeighbourAttribute::LinkLayerAddress(mac) = attr {
+                    mac[5] = owner;
+                }
+            }
+            view.apply(packet(row, false), true, now).unwrap();
+            assert_eq!(view.live.contains_key(&key(&stale).unwrap()), expected);
         }
     }
     #[test]

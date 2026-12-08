@@ -14,6 +14,7 @@ use netlink_packet_route::neighbour::{
 use rtnetlink::{Handle, new_connection};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::time::{self, MissedTickBehavior};
 
@@ -47,6 +48,19 @@ struct Candidates {
     entries: HashMap<Ipv6Addr, Candidate>,
     tombstones: HashMap<(Ipv6Addr, String), Retired>,
     ifindex: Option<u32>,
+    active: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Managed(Arc<Mutex<Candidates>>);
+
+impl Managed {
+    pub(crate) fn handles(&self, ifindex: u32, addr: Ipv6Addr, mac: &str) -> bool {
+        let table = self.0.lock().unwrap();
+        table.active
+            && table.ifindex == Some(ifindex)
+            && table.entries.get(&addr).is_some_and(|e| e.mac == mac)
+    }
 }
 impl Candidates {
     fn observe(
@@ -334,7 +348,7 @@ fn observation(message: &NeighbourMessage, scope: &Scope) -> Option<(Ipv6Addr, S
 }
 fn apply_snapshot(
     table: &mut Candidates,
-    messages: Vec<Observed>,
+    messages: Option<Vec<Observed>>,
     scope: &Scope,
     _now: Instant,
     config: &Config,
@@ -345,12 +359,19 @@ fn apply_snapshot(
         table.tombstones.clear();
     }
     table.ifindex = Some(scope.ifindex);
-    if scope.prefixes.is_empty() {
+    table.active = !scope.prefixes.is_empty();
+    if !table.active {
         return;
     }
     table
         .entries
         .retain(|addr, _| scope.permits(scope.ifindex, *addr));
+    table
+        .tombstones
+        .retain(|(addr, _), _| scope.permits(scope.ifindex, *addr));
+    let Some(messages) = messages else {
+        return;
+    };
     for entry in table.entries.values_mut() {
         entry.state = None;
     }
@@ -368,16 +389,16 @@ fn apply_snapshot(
         table.observe(addr, &mac, state, observed_at, config);
     }
 }
-pub(crate) async fn run(config: Config, observer: Observer) {
+pub(crate) async fn run(config: Config, observer: Observer, managed: Managed) {
     if config.interval_secs == 0 || config.retention_secs == 0 || config.per_host == 0 {
         return;
     }
-    let mut candidates = Candidates::default();
     let mut failures = ProbeFailures::default();
     loop {
-        if let Err(error) = connected(&config, &mut candidates, &observer, &mut failures).await {
+        if let Err(error) = connected(&config, &managed, &observer, &mut failures).await {
             warn!("GUA keepalive: {error}; reconnecting in 5s");
         }
+        managed.0.lock().unwrap().active = false;
         time::sleep(RETRY_INTERVAL).await;
     }
 }
@@ -389,7 +410,7 @@ impl Drop for ConnectionGuard {
 }
 async fn connected(
     config: &Config,
-    candidates: &mut Candidates,
+    managed: &Managed,
     observer: &Observer,
     failures: &mut ProbeFailures,
 ) -> Result<(), String> {
@@ -408,15 +429,15 @@ async fn connected(
             _ = refresh.tick() => {
                 let updated = scope(&handle, &config.iface).await?;
                 let now = Instant::now();
+                let mut candidates = managed.0.lock().unwrap();
                 candidates.expire(now, config);
-                if let Some(view) = observer.snapshot() {
-                    apply_snapshot(candidates, view, &updated, now, config);
-                }
+                apply_snapshot(&mut candidates, observer.snapshot(), &updated, now, config);
                 current_scope = Some(updated);
             }
             event = events.next() => {
                 let (message, observed_at, live_event, _) = event?;
                 let Some(scope) = current_scope.as_ref() else { continue; };
+                let mut candidates = managed.0.lock().unwrap();
                 match message {
                     RouteNetlinkMessage::NewNeighbour(message) => {
                         if let Some((addr, mac)) = observation(&message, scope) {
@@ -432,29 +453,39 @@ async fn connected(
             }
             _ = tick.tick() => {
                 let now = Instant::now();
-                candidates.expire(now, config);
+                let due = {
+                    let mut candidates = managed.0.lock().unwrap();
+                    candidates.expire(now, config);
+                    candidates.due(now, config)
+                };
                 let Some(scope) = current_scope.as_ref() else { continue; };
                 if scope.prefixes.is_empty() || !observer.ready() { continue; }
-                for addr in candidates.due(now, config) {
-                    // Only a key lookup, no dump or whole-cache clone on scheduler ticks.
-                    match observer.lookup(scope.ifindex, IpAddr::V6(addr)) {
-                        Err(()) => break,
-                        Ok(None) => candidates.missing(addr, ""),
-                        Ok(Some(entry)) => {
-                            if let Some((addr, mac)) = observation(&entry.message, scope) {
-                                candidates.observe(addr, &mac, entry.message.header.state, entry.observed_at, config);
-                            } else {
-                                candidates.entries.remove(&addr);
+                for addr in due {
+                    if !scope.permits(scope.ifindex, addr) { continue; }
+                    let (mac, state) = {
+                        let mut candidates = managed.0.lock().unwrap();
+                        // Only a key lookup, no dump or whole-cache clone on scheduler ticks.
+                        match observer.lookup(scope.ifindex, IpAddr::V6(addr)) {
+                            Err(()) => break,
+                            Ok(None) => candidates.missing(addr, ""),
+                            Ok(Some(entry)) => {
+                                if let Some((addr, mac)) = observation(&entry.message, scope) {
+                                    candidates.observe(addr, &mac, entry.message.header.state, entry.observed_at, config);
+                                } else {
+                                    candidates.entries.remove(&addr);
+                                }
                             }
                         }
-                    }
-                    let Some(entry) = candidates.entries.get(&addr) else { continue; };
-                    let result = probe_known_ipv6(&handle, scope.ifindex, addr, &entry.mac, entry.state).await;
+                        let Some(entry) = candidates.entries.get(&addr) else { continue; };
+                        (entry.mac.clone(), entry.state)
+                    };
+                    let result = probe_known_ipv6(&handle, scope.ifindex, addr, &mac, state).await;
                     failures.report(addr, &result);
-                    candidates.attempted(addr, Instant::now(), config, !matches!(result, Ok(false)));
+                    managed.0.lock().unwrap().attempted(addr, Instant::now(), config, !matches!(result, Ok(false)));
                 }
-                if observer.ready()
-                    && let Some((addr, mac)) = candidates.recovery_due(Instant::now())
+                if !observer.ready() { continue; }
+                let recovery = managed.0.lock().unwrap().recovery_due(Instant::now());
+                if let Some((addr, mac)) = recovery
                     && scope.permits(scope.ifindex, addr) {
                     // Recheck ownership/active NUD rather than replaying a stale recovery hint.
                     let state = match observer.lookup(scope.ifindex, IpAddr::V6(addr)) {
@@ -572,6 +603,32 @@ mod tests {
         assert_eq!(table.entries[&addr(1)].last_confirmed, None);
     }
     #[test]
+    fn only_admitted_candidates_in_the_current_scope_own_probes() {
+        let managed = Managed::default();
+        let now = Instant::now();
+        let mut cfg = config();
+        cfg.per_host = 1;
+        let mut scope = Scope {
+            ifindex: 7,
+            prefixes: vec![LanPrefix {
+                addr: addr(1),
+                prefix_len: 64,
+            }],
+        };
+        {
+            let mut table = managed.0.lock().unwrap();
+            apply_snapshot(&mut table, None, &scope, now, &cfg);
+            table.observe(addr(1), MAC, NeighbourState::Reachable, now, &cfg);
+            table.observe(addr(2), MAC, NeighbourState::Reachable, now, &cfg);
+        }
+        assert!(managed.handles(7, addr(1), MAC));
+        assert!(!managed.handles(7, addr(2), MAC));
+        assert!(!managed.handles(8, addr(1), MAC));
+        scope.prefixes[0].addr = "2001:db8:abcd::1".parse().unwrap();
+        apply_snapshot(&mut managed.0.lock().unwrap(), None, &scope, now, &cfg);
+        assert!(!managed.handles(7, addr(1), MAC));
+    }
+    #[test]
     fn empty_prefix_pauses_and_interface_replacement_discards_old_scope() {
         let mut table = Candidates::default();
         let config = config();
@@ -580,7 +637,7 @@ mod tests {
         table.observe(addr(1), MAC, NeighbourState::Reachable, now, &config);
         apply_snapshot(
             &mut table,
-            vec![],
+            Some(vec![]),
             &Scope {
                 ifindex: 7,
                 prefixes: vec![],
@@ -591,7 +648,7 @@ mod tests {
         assert_eq!(table.entries.len(), 1);
         apply_snapshot(
             &mut table,
-            vec![],
+            None,
             &Scope {
                 ifindex: 8,
                 prefixes: vec![],

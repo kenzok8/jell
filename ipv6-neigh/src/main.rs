@@ -170,6 +170,27 @@ fn registered_key_for(
         .or_else(|| registered.keys().find(|(_, ip)| ip == ip_str).cloned())
 }
 
+fn displaced_records(
+    registered: &HashMap<(String, String), RegisteredEntry>,
+    leases: &HashMap<String, String>,
+    neigh: &Neigh,
+    ip: &str,
+) -> Vec<(String, String)> {
+    if !types::parse_mac(&neigh.mac).is_some_and(|mac| mac != [0; 6] && mac[0] & 1 == 0) {
+        return Vec::new();
+    }
+    registered
+        .iter()
+        .filter(|((host, addr), entry)| {
+            addr == ip
+                && entry.ifindex == neigh.ifindex
+                && entry.mac != neigh.mac
+                && leases.get(&neigh.mac) != Some(host)
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
 /// Parse an IPv4 CIDR string like "192.168.3.0/24" into (network_addr, prefix_len).
 fn parse_ipv4_cidr(s: &str) -> (Ipv4Addr, u8) {
     let (addr_str, prefix_str) = s.split_once('/').unwrap_or_else(|| {
@@ -416,6 +437,7 @@ async fn main() -> anyhow::Result<()> {
     let private_subnet_v6 = !args.publish_gua;
     let keepalive_enabled =
         args.keepalive_gua && args.keepalive_gua_interval > 0 && args.keepalive_gua_per_host > 0;
+    let managed = keepalive::Managed::default();
     let mut keepalive_task = keepalive_enabled.then(|| {
         tokio::spawn(keepalive::run(
             keepalive::Config {
@@ -425,6 +447,7 @@ async fn main() -> anyhow::Result<()> {
                 retention_secs: args.keepalive_gua_retention,
             },
             observer.clone(),
+            managed.clone(),
         ))
     });
     let max_ula_per_host = args.max_ula_per_host;
@@ -568,6 +591,12 @@ async fn main() -> anyhow::Result<()> {
                             }
 
                             let ip_str = inet_to_string(&neigh.inet);
+                            // The observer can coalesce a delete/add into the latest owner.
+                            for key in displaced_records(&registered, &leases, &neigh, &ip_str) {
+                                if reconcile::delete_owned_record(&key.0, &neigh.inet, &updater).await {
+                                    registered.remove(&key);
+                                }
+                            }
 
                             if let NeighbourAddress::Inet6(addr) = &neigh.inet
                                 && !ipv6_passes_active_prefix(*addr, &active_prefixes) {
@@ -690,7 +719,7 @@ async fn main() -> anyhow::Result<()> {
                     &handle,
                     &mut registered,
                     probe_interval,
-                    keepalive_enabled,
+                    &managed,
                     &observer,
                     &mut probe_failures,
                 )
@@ -872,6 +901,40 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coalesced_new_owner_displaces_only_the_previous_dns_name() {
+        let ip = "192.0.2.11";
+        let now = Instant::now();
+        let mut registered = HashMap::new();
+        for (host, mac) in [("old", "02:00:00:00:00:01"), ("new", "02:00:00:00:00:02")] {
+            registered.insert(
+                (host.to_owned(), ip.to_owned()),
+                RegisteredEntry {
+                    hostname: host.to_owned(),
+                    mac: mac.to_owned(),
+                    ifindex: 3,
+                    next_probe_due: now,
+                    last_confirmed: now,
+                },
+            );
+        }
+        let mut neigh = Neigh {
+            ifindex: 3,
+            mac: "02:00:00:00:00:02".into(),
+            inet: NeighbourAddress::Inet(ip.parse().unwrap()),
+            kind: RouteType::Unicast,
+            state: NeighbourState::Reachable,
+            observed_at: now,
+        };
+        let leases = HashMap::from([(neigh.mac.clone(), "new".into())]);
+        assert_eq!(
+            displaced_records(&registered, &leases, &neigh, ip),
+            vec![("old".into(), ip.into())]
+        );
+        neigh.ifindex = 4;
+        assert!(displaced_records(&registered, &leases, &neigh, ip).is_empty());
+    }
 
     #[test]
     fn only_reachable_is_published() {
