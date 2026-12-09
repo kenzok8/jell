@@ -1,16 +1,16 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=hickory-dns
-PKG_VERSION:=2026.12.08~74341df
+PKG_VERSION:=2026.12.09~dcd2fe0
 PKG_RELEASE:=1
 
-HICKORY_COMMIT:=74341df0cb81073ae18791d61c7c69ccd185a0c8
+HICKORY_COMMIT:=dcd2fe0d15742e4280521fa8975ac530cac6e3bd
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
-PKG_SOURCE_URL:=https://codeload.github.com/hickory-dns/hickory-dns/tar.gz/74341df0cb81073ae18791d61c7c69ccd185a0c8?
-PKG_HASH:=57a5df584e9b9b96fa8f9607fc67d0fba288285e54abf011ed31788cb425c946
+PKG_SOURCE_URL:=https://codeload.github.com/hickory-dns/hickory-dns/tar.gz/dcd2fe0d15742e4280521fa8975ac530cac6e3bd?
+PKG_HASH:=119f40bb4acf46f23c7dcb1cfe48a657891aa2fccacf15ec4f48c787f2c818c8
 
-PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-74341df0cb81073ae18791d61c7c69ccd185a0c8
+PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-dcd2fe0d15742e4280521fa8975ac530cac6e3bd
 
 PKG_BUILD_DEPENDS:=rust/host cmake/host
 PKG_BUILD_PARALLEL:=1
