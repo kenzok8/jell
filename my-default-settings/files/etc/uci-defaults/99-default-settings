@@ -72,6 +72,7 @@ if [ "$version" -lt 1 ]; then
 		set dhcp._ta.name='time.android.com'
 		set dhcp._ta.ip='203.107.6.88'
 		set dhcp._ta.comments='time.android'
+		set firewall.@defaults[0].flow_offloading='0'
 	EOF
 
 	(echo root; echo root) | passwd root >/dev/null 2>&1

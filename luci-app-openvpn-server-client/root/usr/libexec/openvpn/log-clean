@@ -1,0 +1,50 @@
+#!/bin/sh
+# Truncate OpenVPN log files manually or on a schedule.
+# The system logread ring buffer cannot be cleared for only OpenVPN,
+# so this script only touches the OpenVPN log files.
+
+CONF="/etc/openvpn/log-clean.settings"
+STATE="/etc/openvpn/log-clean.last"
+PASSLOG="/etc/openvpn/openvpn-password.log"
+DEFAULT_LOG="/tmp/openvpn.log"
+
+clean_logs() {
+	local logfile
+
+	logfile="$(uci -q get openvpn.myvpn.log 2>/dev/null)"
+
+	for logfile in "$DEFAULT_LOG" /var/openvpn.log "$logfile" "$PASSLOG"; do
+		[ -n "$logfile" ] || continue
+		[ -f "$logfile" ] || continue
+		: > "$logfile" 2>/dev/null
+	done
+
+	date +%s > "$STATE" 2>/dev/null
+}
+
+interval="$(cat "$CONF" 2>/dev/null | tr -d '[:space:]')"
+case "$interval" in
+	''|*[!0-9]*) interval=0 ;;
+esac
+
+case "${1:-}" in
+	--now)
+		clean_logs
+		logger -t openvpn-log-clean "manual cleanup done"
+		exit 0
+		;;
+esac
+
+[ "$interval" -gt 0 ] || exit 0
+
+last="$(cat "$STATE" 2>/dev/null | tr -d '[:space:]')"
+case "$last" in
+	''|*[!0-9]*) last=0 ;;
+esac
+
+now="$(date +%s)"
+[ $((now - last)) -ge $((interval * 86400)) ] || exit 0
+
+clean_logs
+logger -t openvpn-log-clean "scheduled cleanup done (interval ${interval}d)"
+exit 0

@@ -1,0 +1,59 @@
+#!/bin/sh
+# Reset one OpenVPN client's current transport connection via nftables or iptables.
+# This is a fallback for OpenVPN builds without --management support.
+# The temporary rule expires after 30 seconds.
+#
+# OVPN_KICK_BACKEND=iptables can force the iptables path (useful for testing).
+
+IP="$1"
+PORT="$2"
+
+case "$IP" in
+	''|*[!0-9.]*) exit 1 ;;
+esac
+case "$PORT" in
+	''|*[!0-9]*) exit 1 ;;
+esac
+
+[ "${#IP}" -le 15 ] || exit 1
+[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || exit 1
+
+if [ "${OVPN_KICK_BACKEND:-}" != "iptables" ] && command -v nft >/dev/null 2>&1; then
+	if ! nft list table inet ovpn_kick >/dev/null 2>&1; then
+		nft add table inet ovpn_kick || exit 1
+		nft add set inet ovpn_kick clients '{ type ipv4_addr . inet_service; flags timeout; }' || exit 1
+		nft add chain inet ovpn_kick input '{ type filter hook input priority -10; policy accept; }' || exit 1
+		nft add rule inet ovpn_kick input ip saddr . tcp sport @clients reject with tcp reset || exit 1
+		nft add rule inet ovpn_kick input ip saddr . udp sport @clients drop || exit 1
+	fi
+
+	# Refresh the timeout if the same client is kicked again.
+	nft delete element inet ovpn_kick clients "{ $IP . $PORT }" 2>/dev/null || true
+	nft add element inet ovpn_kick clients "{ $IP . $PORT timeout 30s }"
+	exit $?
+fi
+
+if command -v iptables >/dev/null 2>&1; then
+	CHAIN="OVPN_KICK"
+
+	ipt() {
+		iptables -w "$@" 2>/dev/null || iptables "$@"
+	}
+
+	ipt -N "$CHAIN" 2>/dev/null || true
+	ipt -C INPUT -j "$CHAIN" 2>/dev/null || ipt -I INPUT 1 -j "$CHAIN" || exit 1
+	ipt -I "$CHAIN" 1 -s "$IP" -p tcp --sport "$PORT" -j REJECT --reject-with tcp-reset || exit 1
+	ipt -I "$CHAIN" 1 -s "$IP" -p udp --sport "$PORT" -j DROP || exit 1
+
+	cleanup="iptables -w -D '$CHAIN' -s '$IP' -p tcp --sport '$PORT' -j REJECT --reject-with tcp-reset 2>/dev/null || iptables -D '$CHAIN' -s '$IP' -p tcp --sport '$PORT' -j REJECT --reject-with tcp-reset 2>/dev/null; iptables -w -D '$CHAIN' -s '$IP' -p udp --sport '$PORT' -j DROP 2>/dev/null || iptables -D '$CHAIN' -s '$IP' -p udp --sport '$PORT' -j DROP 2>/dev/null"
+
+	if command -v setsid >/dev/null 2>&1; then
+		setsid sh -c "sleep 30; $cleanup" >/dev/null 2>&1 &
+	else
+		nohup sh -c "sleep 30; $cleanup" >/dev/null 2>&1 &
+	fi
+
+	exit 0
+fi
+
+exit 1

@@ -1,5 +1,27 @@
 #!/bin/sh
 
+# 旧版脚本路径迁移到 /usr/libexec/openvpn
+old_auth="$(uci -q get openvpn.myvpn.auth_user_pass_verify)"
+case "$old_auth" in
+	/etc/openvpn/server/checkpsw.sh*)
+		uci set openvpn.myvpn.auth_user_pass_verify="/usr/libexec/openvpn/checkpsw.sh${old_auth#/etc/openvpn/server/checkpsw.sh}"
+		;;
+esac
+old_connect="$(uci -q get openvpn.myvpn.client_connect)"
+case "$old_connect" in
+	/etc/openvpn/server/connect_script.sh*)
+		uci set openvpn.myvpn.client_connect="/usr/libexec/openvpn/connect_script.sh${old_connect#/etc/openvpn/server/connect_script.sh}"
+		;;
+esac
+if [ "$(uci -q get openvpn.myvpn.auth_user_pass_verify)" != "$old_auth" ] || [ "$(uci -q get openvpn.myvpn.client_connect)" != "$old_connect" ]; then
+	uci commit openvpn
+	/etc/init.d/openvpn restart >/dev/null 2>&1
+fi
+# 旧版日志清理 cron 路径
+if crontab -l 2>/dev/null | grep -q '/usr/libexec/openvpn-log-clean'; then
+	crontab -l 2>/dev/null | sed 's#/usr/libexec/openvpn-log-clean#/usr/libexec/openvpn/log-clean#g' | crontab -
+fi
+
 if ! uci -q get openvpn.myvpn >/dev/null; then
 	uci -q batch <<-EOF >/dev/null
 		set openvpn.myvpn=openvpn
@@ -22,8 +44,9 @@ if ! uci -q get openvpn.myvpn >/dev/null; then
 		set openvpn.myvpn.log='/tmp/openvpn.log'
 		set openvpn.myvpn.port='1194'
 		set openvpn.myvpn.ddns='myserver.f3322.net'
-		set openvpn.myvpn.auth_user_pass_verify='/etc/openvpn/server/checkpsw.sh via-env'
+		set openvpn.myvpn.auth_user_pass_verify='/usr/libexec/openvpn/checkpsw.sh via-env'
 		set openvpn.myvpn.script_security='3'
+		set openvpn.myvpn.client_connect='/usr/libexec/openvpn/connect_script.sh'
 		add_list openvpn.myvpn.push='route 192.168.9.0 255.255.255.0'
 		add_list openvpn.myvpn.push='comp-lzo adaptive'
 		add_list openvpn.myvpn.push='redirect-gateway def1 bypass-dhcp'
@@ -106,7 +129,8 @@ uci -q batch <<-EOF >/dev/null
 	commit firewall
 EOF
 
-chmod 0777 /etc/openvpn/server/checkpsw.sh
+chmod 0755 /usr/libexec/openvpn/*.sh /usr/libexec/openvpn/log-clean /usr/libexec/openvpn/client-kick 2>/dev/null
+chmod 0600 /etc/openvpn/server/psw-file
 
 rm -f /tmp/luci-indexcache
 exit 0

@@ -17,6 +17,14 @@ $Id$
 local uci = require "luci.model.uci".cursor()
 local sys = require "luci.sys"
 
+-- Management 密码文件：仅在配置了 management 选项时生成（当前固件的 OpenVPN 可能未编译该功能）。
+local mgmt_pass = "/etc/openvpn/server/management.pass"
+local mgmt_fs = require "nixio.fs"
+local mgmt_opt = uci:get("openvpn", "myvpn", "management")
+if mgmt_opt and mgmt_opt ~= "" and not mgmt_fs.access(mgmt_pass) then
+	sys.call("dd if=/dev/urandom bs=32 count=1 2>/dev/null | md5sum | awk '{print $1}' > " .. mgmt_pass .. " 2>/dev/null; chmod 600 " .. mgmt_pass)
+end
+
 local function get_openvpn_info()
     local version_str = sys.exec("openvpn --version 2>/dev/null | head -n1")
     local full_output = sys.exec("openvpn --version 2>/dev/null")
@@ -68,6 +76,18 @@ if (major > 2) or (major == 2 and minor >= 5) or dco_ok then
 		end
 	end)
 end
+
+-- 旧版脚本路径迁移到 /usr/libexec/openvpn
+local function migrate_script_path(option, old_path, new_path)
+	local cur = require("luci.model.uci").cursor()
+	local value = cur:get("openvpn", "myvpn", option)
+	if value and value:sub(1, #old_path) == old_path then
+		cur:set("openvpn", "myvpn", option, new_path .. value:sub(#old_path + 1))
+		cur:commit("openvpn")
+	end
+end
+migrate_script_path("auth_user_pass_verify", "/etc/openvpn/server/checkpsw.sh", "/usr/libexec/openvpn/checkpsw.sh")
+migrate_script_path("client_connect", "/etc/openvpn/server/connect_script.sh", "/usr/libexec/openvpn/connect_script.sh")
 
 mp = Map("openvpn", "OpenVPN Server",translate("An easy config OpenVPN Server Web-UI"))
 
@@ -187,7 +207,7 @@ end
 
 auth_user_pass_verify = s:taboption("basic",Value,"auth_user_pass_verify", translate("user password verify"))
 auth_user_pass_verify.datatype = "string"
-auth_user_pass_verify.description = translate("Default: /etc/openvpn/server/checkpsw.sh via-env, leave it empty to disable")
+auth_user_pass_verify.description = translate("Default: /usr/libexec/openvpn/checkpsw.sh via-env, leave it empty to disable")
 
 script_security = s:taboption("basic",Value,"script_security", translate("script_security: to use with user and password"))
 script_security.datatype = "range(1,3)"
@@ -195,6 +215,17 @@ script_security:value("1")
 script_security:value("2")
 script_security:value("3")
 script_security.description = translate("Default 3, leave it empty to disable")
+
+client_connect = s:taboption("basic",Value,"client_connect", translate("client_connect"))
+client_connect.datatype = "string"
+client_connect.default = "/usr/libexec/openvpn/connect_script.sh"
+client_connect.description = translate("Client connect script. Used to assign a static IP from the third column of the password file.")
+
+management = s:taboption("basic",Value,"management", translate("Management interface"))
+management.datatype = "string"
+management.default = ""
+management.rmempty = true
+management.description = translate("Optional. Only enable on OpenVPN builds with management support; leave empty to use nftables kick.")
 
 duplicate_cn = s:taboption("basic",Flag,"duplicate_cn", translate("duplicate_cn"))
 duplicate_cn.description = translate("This option allows multiple clients to connect using the same certificate and key and assign different IP addresses")
@@ -217,7 +248,7 @@ o.inputtitle = translate("Download .ovpn file")
 o.description = translate("If you use user password verification only, remember to delete the key and cert.")
 o.inputstyle = "reload"
 o.write = function()
-  luci.sys.call("sh /etc/genovpn.sh 2>&1 >/dev/null")
+  luci.sys.call("sh /usr/libexec/openvpn/genovpn.sh 2>&1 >/dev/null")
 	Download()
 end
 
@@ -235,22 +266,8 @@ o.write = function(self, section, value)
 	NXFS.writefile(conf, value:gsub("\r\n", "\n"))
 end
 
-s:tab("passwordfile",  translate("User and password"))
-local pass = "/etc/openvpn/server/psw-file"
-local NXFS = require "nixio.fs"
-o = s:taboption("passwordfile", TextValue, "pass")
-o.description = translate("Each line contains a pair of user and password, separated by a space")
-o.rows = 13
-o.wrap = "off"
-o.cfgvalue = function(self, section)
-	return NXFS.readfile(pass) or ""
-end
-o.write = function(self, section, value)
-	NXFS.writefile(pass, value:gsub("\r\n", "\n"))
-end
-
 s:tab("checkpsw",  translate("Authentication script"))
-local checkpswconf = "/etc/openvpn/server/checkpsw.sh"
+local checkpswconf = "/usr/libexec/openvpn/checkpsw.sh"
 local NXFS = require "nixio.fs"
 o = s:taboption("checkpsw", TextValue, "checkpswconf")
 o.description = translate("Authentication script")
@@ -261,6 +278,19 @@ o.cfgvalue = function(self, section)
 end
 o.write = function(self, section, value)
 	NXFS.writefile(checkpswconf, value:gsub("\r\n", "\n"))
+end
+
+s:tab("connect_script",  translate("Connect script"))
+local connect_scriptconf = "/usr/libexec/openvpn/connect_script.sh"
+o = s:taboption("connect_script", TextValue, "connect_scriptconf")
+o.description = translate("Runs when a client connects and writes the static IP from the password file into ifconfig-push.")
+o.rows = 20
+o.wrap = "off"
+o.cfgvalue = function(self, section)
+	return NXFS.readfile(connect_scriptconf) or ""
+end
+o.write = function(self, section, value)
+	NXFS.writefile(connect_scriptconf, value:gsub("\r\n", "\n"))
 end
 
 local pid = luci.util.exec("/usr/bin/pgrep openvpn")
@@ -353,7 +383,7 @@ end
 gen = t:option(Button,"cert",translate("OpenVPN Cert"))
 gen.inputstyle = "apply"
 function gen.write(self, section)
-  luci.util.exec("/etc/openvpncert.sh")
+  luci.util.exec("/usr/libexec/openvpn/openvpncert.sh")
 end
 
 --local apply = luci.http.formvalue("cbi.apply")

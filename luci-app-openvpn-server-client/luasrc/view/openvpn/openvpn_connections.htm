@@ -1,0 +1,328 @@
+<%+header%>
+
+<style>
+	.ovpn-conn-wrap {
+		overflow-x: auto;
+	}
+	.ovpn-conn-table {
+		width: 100%;
+		border-collapse: collapse;
+	}
+	.ovpn-conn-table th,
+	.ovpn-conn-table td {
+		padding: 6px 8px;
+		border-bottom: 1px solid var(--border-color, #ddd);
+		text-align: left;
+		vertical-align: top;
+		white-space: nowrap;
+	}
+	.ovpn-conn-table th {
+		background: var(--cbi-section-bg-alt, #f5f5f5);
+		font-weight: 600;
+	}
+	.ovpn-conn-table tbody tr:hover {
+		background: var(--cbi-section-bg-alt, #f5f5f5);
+	}
+	.ovpn-conn-table tr.ovpn-banned td {
+		background: rgba(231, 76, 60, 0.08);
+	}
+	.ovpn-conn-summary {
+		margin: 0 0 10px;
+		line-height: 1.8;
+	}
+	.ovpn-conn-muted {
+		color: #7f8c8d;
+	}
+	.ovpn-conn-ok {
+		color: #27ae60;
+	}
+	.ovpn-conn-warn {
+		color: #e67e22;
+	}
+	.ovpn-conn-bad {
+		color: #e74c3c;
+	}
+	.ovpn-ban-item {
+		display: inline-block;
+		margin: 2px 10px 2px 0;
+	}
+	.ovpn-actions a {
+		margin-right: 4px;
+	}
+</style>
+
+<div class="cbi-map">
+	<h2 name="content"><%:OpenVPN Connections%></h2>
+	<div class="cbi-map-descr">
+		<%:Live clients from the OpenVPN status file.%>
+		<%:The public IP is the address the client uses to reach the server; behind NAT it is the NAT egress address.%>
+		<%:Traffic is measured on the server side (received from / sent to the client).%>
+		<%:Clients sharing the same Common Name are kicked together.%>
+	</div>
+
+	<fieldset class="cbi-section">
+		<p id="ovpn_conn_msg" style="display:none; font-weight:600;"></p>
+		<p id="ovpn_conn_summary" class="ovpn-conn-summary">
+			<em><%:Collecting data...%></em>
+		</p>
+
+		<div class="ovpn-conn-wrap">
+			<table class="ovpn-conn-table" id="ovpn_conn_table" style="display:none">
+				<thead>
+					<tr>
+						<th>#</th>
+						<th><%:User%></th>
+						<th><%:VPN IP%></th>
+						<th><%:Public IP%></th>
+						<th><%:Received%></th>
+						<th><%:Sent%></th>
+						<th><%:Total%></th>
+						<th><%:Connected since%></th>
+						<th><%:Duration%></th>
+						<th><%:Last active%></th>
+						<th><%:Actions%></th>
+					</tr>
+				</thead>
+				<tbody></tbody>
+			</table>
+		</div>
+
+		<p id="ovpn_conn_empty" style="display:none"><%:No clients connected.%></p>
+		<p id="ovpn_conn_note" class="ovpn-conn-muted"></p>
+	</fieldset>
+
+	<fieldset class="cbi-section" id="ovpn_banned_section" style="display:none">
+		<h3><%:Banned clients%></h3>
+		<p id="ovpn_banned_list"></p>
+	</fieldset>
+</div>
+
+<script type="text/javascript">//<![CDATA[
+XHR.poll(5, '<%=url([[admin]], [[services]], [[openvpn-server]], [[status]])%>', null,
+	function(x, data) {
+		var summary = document.getElementById('ovpn_conn_summary');
+		var table   = document.getElementById('ovpn_conn_table');
+		var tbody   = table ? table.getElementsByTagName('tbody')[0] : null;
+		var empty   = document.getElementById('ovpn_conn_empty');
+		var note    = document.getElementById('ovpn_conn_note');
+		var msgEl   = document.getElementById('ovpn_conn_msg');
+		var banSec  = document.getElementById('ovpn_banned_section');
+		var banList = document.getElementById('ovpn_banned_list');
+
+		if (!summary || !table || !tbody || !empty || !note || !banSec || !banList || !data || typeof data !== 'object')
+			return;
+
+		var base = '<%=url([[admin]], [[services]], [[openvpn-server]])%>';
+
+		function esc(v) {
+			return String(v == null ? '' : v).replace(/[&<>"']/g, function(ch) {
+				return {
+					'&': '&amp;',
+					'<': '&lt;',
+					'>': '&gt;',
+					'"': '&quot;',
+					"'": '&#39;'
+				}[ch];
+			});
+		}
+
+		function fmtBytes(n) {
+			n = Number(n) || 0;
+			if (n < 1024)
+				return n + ' B';
+
+			var units = ['KB', 'MB', 'GB', 'TB'];
+			var i = -1;
+			do {
+				n /= 1024;
+				i++;
+			} while (n >= 1024 && i < units.length - 1);
+
+			return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + ' ' + units[i];
+		}
+
+		function fmtDuration(s) {
+			s = Math.max(0, parseInt(s, 10) || 0);
+
+			var d = Math.floor(s / 86400);
+			s %= 86400;
+			var h = Math.floor(s / 3600);
+			s %= 3600;
+			var m = Math.floor(s / 60);
+			s %= 60;
+
+			if (d > 0)
+				return d + 'd ' + h + 'h ' + m + 'm';
+			if (h > 0)
+				return h + 'h ' + m + 'm';
+			if (m > 0)
+				return m + 'm ' + s + 's';
+			return s + 's';
+		}
+
+		/* URL 消息提示（踢出/禁止/解禁结果） */
+		var msgMap = {
+			kick_ok:   '<%:Kicked the client.%>',
+			ban_ok:    '<%:Banned and kicked the client.%>',
+			ban_saved: '<%:Added to the ban list, but kick failed. Check the management interface.%>',
+			unban_ok:  '<%:Unbanned.%>',
+			bad:       '<%:Invalid request.%>',
+			kick_error:'<%:Kick failed. Check the management/iptables/nftables setup.%>',
+			mgmt_error:'<%:Management command failed.%>'
+		};
+		var search = new URLSearchParams(window.location.search);
+		var msg = search.get('msg');
+		if (msg && msgMap[msg] && msgEl) {
+			msgEl.style.display = '';
+			msgEl.innerHTML = '<span class="' +
+				(msg === 'kick_ok' || msg === 'ban_ok' || msg === 'unban_ok' ? 'ovpn-conn-ok' : 'ovpn-conn-bad') +
+				'">' + esc(msgMap[msg]) + '</span>';
+			history.replaceState({}, '', window.location.pathname);
+		}
+
+		var clients = data.clients;
+		if (!clients || typeof clients.length !== 'number')
+			clients = [];
+
+		var count = parseInt(data.client_count, 10);
+		if (isNaN(count))
+			count = clients.length;
+		var max = parseInt(data.max_clients, 10) || 0;
+		var bannedCount = parseInt(data.banned_count, 10) || 0;
+
+		var head = [];
+		head.push('<b><%:Online users%>:</b> ' + count + (max > 0 ? ' / ' + max : ''));
+		head.push('<b><%:Banned%>:</b> ' + bannedCount);
+		var kickMethod = data.kick_method || 'none';
+		var kickText = kickMethod === 'management'
+			? '<%:management%>'
+			: (kickMethod === 'nftables'
+				? '<%:nftables%>'
+				: (kickMethod === 'iptables' ? '<%:iptables%>' : '<%:unavailable%>'));
+		head.push('<b><%:Kick method%>:</b> ' + kickText);
+		if (data.server_endpoint)
+			head.push('<b><%:Server endpoint%>:</b> ' + esc(data.server_endpoint));
+		if (data.server_network)
+			head.push('<b><%:VPN network%>:</b> ' + esc(data.server_network));
+		if (data.status_updated)
+			head.push('<b><%:Status updated%>:</b> ' + esc(data.status_updated));
+		summary.innerHTML = head.join(' &nbsp;|&nbsp; ');
+
+		tbody.innerHTML = '';
+
+		var confirmKick = '<%:Kick this client?%>';
+		var confirmBan = '<%:Ban this client and kick it?%>';
+
+		for (var i = 0; i < clients.length; i++) {
+			var c = clients[i];
+			var vpn = [];
+			if (c.virtual_address)
+				vpn.push(esc(c.virtual_address));
+			if (c.virtual_address6)
+				vpn.push(esc(c.virtual_address6));
+
+			var real = c.real_ip || c.real_address || '';
+			if (c.real_ip && c.real_port) {
+				if (real.indexOf(':') !== -1 && real.charAt(0) !== '[')
+					real = '[' + real + ']';
+				real += ':' + c.real_port;
+			}
+
+			var user = c.username || c.common_name || '-';
+			var cn = c.common_name || '';
+			var details = [];
+			if (c.cipher)
+				details.push('<%:Cipher%>: ' + esc(c.cipher));
+			if (c.client_id)
+				details.push('Client ID: ' + esc(c.client_id));
+			if (c.peer_id)
+				details.push('Peer ID: ' + esc(c.peer_id));
+
+			var last = c.last_ref ? esc(c.last_ref) : '-';
+			if (c.last_active_seconds != null)
+				last += '<br><small class="ovpn-conn-muted">' + fmtDuration(c.last_active_seconds) + ' <%:ago%></small>';
+
+			var actions = '-';
+			if (cn) {
+				var cnq = encodeURIComponent(cn);
+				var ipq = encodeURIComponent(c.real_ip || '');
+				var portq = encodeURIComponent(c.real_port || '');
+				var target = 'cn=' + cnq + '&ip=' + ipq + '&port=' + portq;
+				actions = '<a class="btn cbi-button cbi-button-action" href="' + base +
+					'/connections_kick?' + target +
+					'" onclick="return confirm(\'' + confirmKick + '\')"><%:Kick%></a> ';
+				if (c.banned) {
+					actions += '<a class="btn cbi-button cbi-button-remove" href="' + base +
+						'/connections_unban?cn=' + cnq + '"><%:Unban%></a>';
+				} else {
+					actions += '<a class="btn cbi-button cbi-button-remove" href="' + base +
+						'/connections_ban?' + target +
+						'" onclick="return confirm(\'' + confirmBan + '\')"><%:Ban%></a>';
+				}
+			}
+
+			var tr = document.createElement('tr');
+			if (c.banned)
+				tr.className = 'ovpn-banned';
+			tr.innerHTML =
+				'<td>' + (i + 1) + '</td>' +
+				'<td><b>' + esc(user) + '</b>' +
+					(cn && cn !== user
+						? '<br><small class="ovpn-conn-muted">' + esc(cn) + '</small>'
+						: '') +
+					(details.length
+						? '<br><small class="ovpn-conn-muted">' + details.join(' | ') + '</small>'
+						: '') +
+				'</td>' +
+				'<td>' + (vpn.length ? vpn.join('<br>') : '-') + '</td>' +
+				'<td>' + esc(real || '-') + '</td>' +
+				'<td>' + fmtBytes(c.bytes_received) + '</td>' +
+				'<td>' + fmtBytes(c.bytes_sent) + '</td>' +
+				'<td>' + fmtBytes(c.bytes_total) + '</td>' +
+				'<td>' + esc(c.connected_since || '-') + '</td>' +
+				'<td>' + (c.connected_seconds != null ? fmtDuration(c.connected_seconds) : '-') + '</td>' +
+				'<td>' + last + '</td>' +
+				'<td class="ovpn-actions">' + actions + '</td>';
+			tbody.appendChild(tr);
+		}
+
+		table.style.display = clients.length ? '' : 'none';
+		empty.style.display = clients.length ? 'none' : '';
+
+		var banned = data.banned;
+		if (!banned || typeof banned.length !== 'number')
+			banned = [];
+		if (banned.length > 0) {
+			banSec.style.display = '';
+			banList.innerHTML = banned.map(function(name) {
+				return '<span class="ovpn-ban-item"><b>' + esc(name) + '</b> ' +
+					'<a class="btn cbi-button cbi-button-neutral" href="' + base +
+					'/connections_unban?cn=' + encodeURIComponent(name) + '"><%:Unban%></a></span>';
+			}).join(' ');
+		} else {
+			banSec.style.display = 'none';
+		}
+
+		var notes = [];
+		if (!data.server_running) {
+			notes.push('<span class="ovpn-conn-bad"><%:OpenVPN server is not running.%></span>');
+		} else if (!data.status_available) {
+			notes.push('<span class="ovpn-conn-warn"><%:Status file not found. Check the status option in the server configuration.%></span>');
+		} else if (data.status_age != null && data.status_age > 180) {
+			notes.push('<span class="ovpn-conn-warn"><%:Status file has not been updated for%> ' + fmtDuration(data.status_age) + '.</span>');
+		}
+		if (data.kick_method === 'none') {
+			notes.push('<span class="ovpn-conn-bad"><%:No kick method available. Enable OpenVPN management or use nftables/iptables support.%></span>');
+		} else if (data.kick_method === 'nftables') {
+			notes.push('<span class="ovpn-conn-muted"><%:Kick uses nftables to reset the client connection; the client list may take up to 60 seconds to clear.%></span>');
+		} else if (data.kick_method === 'iptables') {
+			notes.push('<span class="ovpn-conn-muted"><%:Kick uses iptables to reset the client connection; the client list may take up to 60 seconds to clear.%></span>');
+		}
+		if (data.status_file)
+			notes.push('<span class="ovpn-conn-muted"><%:Status file%>: ' + esc(data.status_file) + '</span>');
+		note.innerHTML = notes.join(' &nbsp;|&nbsp; ');
+	}
+);
+//]]></script>
+
+<%+footer%>

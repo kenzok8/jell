@@ -4,6 +4,7 @@ XHR.poll(3, '<%=url([[admin]], [[services]], [[openvpn-server]], [[status]])%>',
 		var tb = document.getElementById('openvpn_status');
 		if (!(data && tb)) return;
 
+		var connUrl = '<%=url([[admin]], [[services]], [[openvpn-server]], [[connections]])%>';
 		var s = '';
 
 		/* OpenVPN 运行状态 */
@@ -27,6 +28,11 @@ XHR.poll(3, '<%=url([[admin]], [[services]], [[openvpn-server]], [[status]])%>',
 		/* 压缩配置冲突 */
 		if (data.conflict) {
 			s += ' &nbsp;·&nbsp; <em><b><font color="#e74c3c"><%:COMPRESSION CONFIG CONFLICT%></font></b></em>';
+		}
+
+		/* 在线用户 */
+		if (data.server_running) {
+			s += ' &nbsp;·&nbsp; <a href="' + connUrl + '"><%:Online users%>: ' + (data.client_count || 0) + '</a>';
 		}
 
 		/* 明细 */
