@@ -2,15 +2,21 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ipv6-neigh
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
-PKG_BUILD_DEPENDS:=rust/host cmake/host
+# rust/host vs libstd-rust is added conditionally by rust-package.mk
+# (RUST_PKG_BUILD_DEPENDS) depending on the Rust toolchain selection.
+PKG_BUILD_DEPENDS:=cmake/host
 PKG_BUILD_PARALLEL:=1
 
 RUST_PKG_LOCKED:=0
 
 include $(INCLUDE_DIR)/package.mk
-include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
+include $(INCLUDE_DIR)/rust-package.mk
+
+# Sources are copied from this feed and not vendored; let cargo fetch
+# crates online instead of forcing --offline like the core defaults do.
+CARGO_PKG_ARGS:=
 
 # Derive Rust CPU flags from TARGET_CFLAGS (e.g. -mcpu=cortex-a53+crc+crypto)
 _comma:=,
@@ -33,7 +39,7 @@ define Package/ipv6-neigh
   SUBMENU:=IP Addresses and Names
   TITLE:=LAN neighbor DNS updater for hickory-dns
   URL:=https://github.com/nicebonn/hickory-dns-openwrt
-  DEPENDS:=$(RUST_ARCH_DEPENDS) +hickory-dns
+  DEPENDS:=$(RUST_PKG_DEPENDS) +hickory-dns
 endef
 
 define Package/ipv6-neigh/description
