@@ -23,8 +23,8 @@
  include $(TOPDIR)/rules.mk
  
  PKG_NAME:=qt6base
-+PKG_BASE:=6.12
-+PKG_BUGFIX:=0
++PKG_BASE?=6.12
++PKG_BUGFIX?=0
  PKG_VERSION:=$(PKG_BASE).$(PKG_BUGFIX)
  PKG_RELEASE:=1
  
