@@ -17,3 +17,21 @@
  define Package/libQt6/Default
    SECTION:=libs
    CATEGORY:=Libraries
+--- a/qt6base/Makefile
++++ b/qt6base/Makefile
+@@ -7,11 +7,15 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=qt6base
++PKG_BASE:=6.12
++PKG_BUGFIX:=0
+ PKG_VERSION:=$(PKG_BASE).$(PKG_BUGFIX)
+ PKG_RELEASE:=1
+ 
+-PKG_SOURCE:=qtbase-$(PKG_VERSION).tar.gz
+-PKG_SOURCE_URL:=https://codeload.github.com/qt/qtbase/tar.gz/v$(PKG_VERSION)?
++PKG_SOURCE:=qtbase-everywhere-src-$(PKG_VERSION).tar.xz
++PKG_SOURCE_URL:=https://mirrors.tencent.com/qt/archive/qt/$(PKG_BASE)/$(PKG_VERSION)/submodules/ \
++		  https://mirrors.aliyun.com/qt/archive/qt/$(PKG_BASE)/$(PKG_VERSION)/submodules/ \
++		  http://download.qt-project.org/archive/qt/$(PKG_BASE)/$(PKG_VERSION)/submodules/
+ PKG_HASH:=a951bd163c7b80fc6b8c88d7668fb56abf91c152373e13c10666763238131307
