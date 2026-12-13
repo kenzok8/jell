@@ -1,0 +1,13 @@
+--- a/netmaker/Makefile
++++ b/netmaker/Makefile
+@@ -30,6 +30,10 @@
+ GO_PKG_EXCLUDES:=excluded
+ GO_PKG_LDFLAGS:=-s -w
+ 
++# mattn/go-sqlite3 defines HAVE_PREAD64 on linux; musl only maps
++# pread64/pwrite64/off64_t with _LARGEFILE64_SOURCE
++TARGET_CFLAGS += -D_LARGEFILE64_SOURCE
++
+ include $(INCLUDE_DIR)/package.mk
+ include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
+ 

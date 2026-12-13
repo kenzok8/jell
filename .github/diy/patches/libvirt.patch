@@ -1,0 +1,11 @@
+--- a/libvirt/Makefile
++++ b/libvirt/Makefile
+@@ -18,7 +18,7 @@
+ 
+ PKG_BUILD_DEPENDS:=acl augeas curl cyrus-sasl e2fsprogs fuse3 gnutls \
+ 	libbsd libcap-ng libjson-c libnl libpcap libpciaccess libssh2 libtasn1 libtirpc libudev-zero libxml2 \
+-	lvm2 parted readline rpcsvc-proto util-linux libxslt/host
++	lvm2 parted readline rpcsvc-proto/host util-linux libxslt/host
+ 
+ include $(INCLUDE_DIR)/package.mk
+ include $(INCLUDE_DIR)/meson.mk

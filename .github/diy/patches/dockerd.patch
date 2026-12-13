@@ -9,25 +9,18 @@
      @!(mips||mips64||mipsel)
    USERID:=docker:docker
    MENU:=1
-@@ -94,13 +96,13 @@
+@@ -94,9 +96,7 @@
  	$(Build/Prepare/Default)
  
  	# Verify dependencies are the vendored version
 -	$(call EnsureVendoredVersion,../containerd/Makefile,containerd.installer)
 -	$(call EnsureVendoredVersion,../runc/Makefile,runc.installer)
 -	$(call EnsureVendoredVersion,../tini/Makefile,tini.installer)
-+	$(call EnsureVendoredVersion,../../packages/utils/containerd/Makefile,containerd.installer)
-+	$(call EnsureVendoredVersion,../../packages/utils/runc/Makefile,runc.installer)
 +	$(call EnsureVendoredVersion,../../packages/utils/tini/Makefile,tini.installer)
  
  	# Verify CLI is the same version
  	( \
--		CLI_MAKEFILE="../docker/Makefile"; \
-+		CLI_MAKEFILE="../../packages/utils/docker/Makefile"; \
- 		CLI_VERSION=$$$$( grep --only-matching --perl-regexp '(?<=PKG_VERSION:=)(.*)' "$$$${CLI_MAKEFILE}" ); \
- 		if [ "$$$${CLI_VERSION}" != "$(PKG_VERSION)" ]; then \
- 			echo "ERROR: Expected 'PKG_VERSION:=$(PKG_VERSION)' in '$$$${CLI_MAKEFILE}', found 'PKG_VERSION:=$$$${CLI_VERSION}'"; \
-@@ -142,6 +144,9 @@
+@@ -142,6 +142,9 @@
  	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bundles/binary-daemon/dockerd $(1)/usr/bin/
  	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bundles/binary-daemon/docker-proxy $(1)/usr/bin/
  

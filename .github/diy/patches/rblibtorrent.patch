@@ -1,0 +1,12 @@
+--- a/rblibtorrent/Makefile
++++ b/rblibtorrent/Makefile
+@@ -47,7 +47,8 @@
+ 	-Ddeprecated-functions=OFF \
+ 	-Dlogging=OFF \
+ 	-Dpython-bindings=OFF \
+-	-Dpython-egg-info=OFF
++	-Dpython-egg-info=OFF \
++	-Dwebtorrent=OFF
+ 
+ define Build/InstallDev
+ 	$(INSTALL_DIR) $(1)/usr/include

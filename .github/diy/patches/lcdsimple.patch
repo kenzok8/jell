@@ -1,0 +1,11 @@
+--- a/lcdsimple/Makefile
++++ b/lcdsimple/Makefile
+@@ -14,7 +14,7 @@
+ 	SECTION:=utils
+ 	CATEGORY:=Utilities
+ 	TITLE:=Simple monitor screen
+-	DEPENDS:=+libfreetype
++	DEPENDS:=+libfreetype +libdrm
+ endef
+ 
+ define Package/$(PKG_NAME)/description

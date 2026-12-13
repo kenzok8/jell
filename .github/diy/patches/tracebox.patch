@@ -1,0 +1,10 @@
+--- a/tracebox/Makefile
++++ b/tracebox/Makefile
+@@ -26,6 +26,7 @@
+ PKG_LICENSE_FILES:=LICENSE
+ 
+ PKG_FIXUP:=autoreconf
++PKG_BUILD_DEPENDS:=lua/host
+ 
+ include $(INCLUDE_DIR)/package.mk
+ 
