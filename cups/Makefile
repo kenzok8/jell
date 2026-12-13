@@ -17,6 +17,8 @@ PKG_MD5SUM:=524266752cf243c968921547b18ee594
 
 TARGET_LDFLAGS+=-Wl,-rpath-link=$(STAGING_DIR)/usr/lib
 
+PKG_BUILD_DEPENDS:=libpng libjpeg-turbo
+
 include $(INCLUDE_DIR)/package.mk
 
 define Package/cups/Default
@@ -159,7 +161,7 @@ endef
 define Build/Configure
 	$(call Build/Configure/Default, \
 		--with-cups-user="nobody" \
-		--with-cups-group="$(shell id -gn)" \
+		--with-cups-group="nogroup" \
 		--with-system-groups="root" \
 		--with-pdftops="none" \
 		--without-perl \

@@ -17,6 +17,8 @@ PKG_LICENSE:=GPLv3
 PKG_LINCESE_FILES:=LICENSE
 PKG_MAINTAINER:=natelol <natelol@github.com>
 
+PKG_BUILD_DEPENDS:=libconfig
+
 define Package/luci-app-oled/conffiles
 /etc/config/oled
 endef

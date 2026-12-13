@@ -35,7 +35,7 @@ endef
 
 
 define Package/$(PKG_NAME)/install
-	$(CP) -r $(TOPDIR)/package/$(PKG_NAME)/* $(PKG_BUILD_DIR)/
+	$(CP) -r $(CURDIR)/* $(PKG_BUILD_DIR)/
 
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/controller
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/subconverter

@@ -1,0 +1,332 @@
+--- a/src/modem-manager.c
++++ b/src/modem-manager.c
+@@ -12,6 +12,94 @@
+ #define PCAT_MODEM_MANAGER_RESET_ON_TIME 3
+ #define PCAT_MODEM_MANAGER_RESET_WAIT_TIME 30
+ 
++/* libgpiod v2 API adaptation (v1 gpiod_line_* API was removed) */
++typedef struct
++{
++    struct gpiod_line_request *request;
++    unsigned int offset;
++}PCatGpioLine;
++
++static struct gpiod_chip *pcat_gpiod_chip_open_by_name(const gchar *name)
++{
++    gchar *path;
++    struct gpiod_chip *chip;
++
++    if(name[0]=='/')
++        return gpiod_chip_open(name);
++
++    path = g_strdup_printf("/dev/%s", name);
++    chip = gpiod_chip_open(path);
++    g_free(path);
++
++    return chip;
++}
++
++static PCatGpioLine *pcat_gpiod_request_output(struct gpiod_chip *chip,
++    unsigned int offset, const gchar *consumer, gint value)
++{
++    struct gpiod_line_settings *settings;
++    struct gpiod_line_config *line_config;
++    struct gpiod_request_config *request_config;
++    struct gpiod_line_request *request;
++    PCatGpioLine *line;
++
++    settings = gpiod_line_settings_new();
++    if(settings==NULL)
++        return NULL;
++    gpiod_line_settings_set_direction(settings, GPIOD_LINE_DIRECTION_OUTPUT);
++    gpiod_line_settings_set_output_value(settings,
++        value ? GPIOD_LINE_VALUE_ACTIVE : GPIOD_LINE_VALUE_INACTIVE);
++
++    line_config = gpiod_line_config_new();
++    if(line_config==NULL || gpiod_line_config_add_line_settings(
++        line_config, &offset, 1, settings)!=0)
++    {
++        gpiod_line_config_free(line_config);
++        gpiod_line_settings_free(settings);
++        return NULL;
++    }
++
++    request_config = gpiod_request_config_new();
++    if(request_config==NULL)
++    {
++        gpiod_line_config_free(line_config);
++        gpiod_line_settings_free(settings);
++        return NULL;
++    }
++    gpiod_request_config_set_consumer(request_config, consumer);
++
++    request = gpiod_chip_request_lines(chip, request_config, line_config);
++    gpiod_request_config_free(request_config);
++    gpiod_line_config_free(line_config);
++    gpiod_line_settings_free(settings);
++    if(request==NULL)
++        return NULL;
++
++    line = g_new0(PCatGpioLine, 1);
++    line->request = request;
++    line->offset = offset;
++
++    return line;
++}
++
++static gint pcat_gpiod_line_set_value(PCatGpioLine *line, gint value)
++{
++    if(line==NULL)
++        return -1;
++
++    return gpiod_line_request_set_value(line->request, line->offset,
++        value ? GPIOD_LINE_VALUE_ACTIVE : GPIOD_LINE_VALUE_INACTIVE);
++}
++
++static void pcat_gpiod_line_release(PCatGpioLine *line)
++{
++    if(line==NULL)
++        return;
++
++    gpiod_line_request_release(line->request);
++    g_free(line);
++}
++
+ typedef enum
+ {
+     PCAT_MODEM_MANAGER_STATE_NONE,
+@@ -52,9 +140,9 @@
+     struct gpiod_chip *gpio_modem_power_chip;
+     struct gpiod_chip *gpio_modem_rf_kill_chip;
+     struct gpiod_chip *gpio_modem_reset_chip;
+-    struct gpiod_line *gpio_modem_power_line;
+-    struct gpiod_line *gpio_modem_rf_kill_line;
+-    struct gpiod_line *gpio_modem_reset_line;
++    PCatGpioLine *gpio_modem_power_line;
++    PCatGpioLine *gpio_modem_rf_kill_line;
++    PCatGpioLine *gpio_modem_reset_line;
+ 
+     GSubprocess *external_control_exec_process;
+     GInputStream *external_control_exec_stdout_stream;
+@@ -112,7 +200,6 @@
+     PCatModemManagerData *mm_data, PCatManagerMainConfigData *main_config_data)
+ {
+     guint i;
+-    gint ret;
+ 
+     g_message("Start Modem power initialization.");
+ 
+@@ -134,7 +221,7 @@
+ 
+     if(mm_data->gpio_modem_power_chip==NULL)
+     {
+-        mm_data->gpio_modem_power_chip = gpiod_chip_open_by_name(
++        mm_data->gpio_modem_power_chip = pcat_gpiod_chip_open_by_name(
+             main_config_data->hw_gpio_modem_power_chip);
+         if(mm_data->gpio_modem_power_chip==NULL)
+         {
+@@ -148,7 +235,7 @@
+         main_config_data->hw_gpio_modem_rf_kill_chip!=NULL &&
+         *(main_config_data->hw_gpio_modem_rf_kill_chip)!='\0')
+     {
+-        mm_data->gpio_modem_rf_kill_chip = gpiod_chip_open_by_name(
++        mm_data->gpio_modem_rf_kill_chip = pcat_gpiod_chip_open_by_name(
+             main_config_data->hw_gpio_modem_rf_kill_chip);
+         if(mm_data->gpio_modem_rf_kill_chip==NULL)
+         {
+@@ -158,7 +245,7 @@
+ 
+     if(mm_data->gpio_modem_reset_chip==NULL)
+     {
+-        mm_data->gpio_modem_reset_chip = gpiod_chip_open_by_name(
++        mm_data->gpio_modem_reset_chip = pcat_gpiod_chip_open_by_name(
+             main_config_data->hw_gpio_modem_reset_chip);
+         if(mm_data->gpio_modem_reset_chip==NULL)
+         {
+@@ -170,88 +257,60 @@
+ 
+     if(mm_data->gpio_modem_power_line==NULL)
+     {
+-        mm_data->gpio_modem_power_line = gpiod_chip_get_line(
++        mm_data->gpio_modem_power_line = pcat_gpiod_request_output(
+             mm_data->gpio_modem_power_chip,
+-            main_config_data->hw_gpio_modem_power_line);
+-        if(mm_data->gpio_modem_power_line==NULL)
+-        {
+-            g_warning("Failed to open Modem power GPIO line!");
+-
+-            return FALSE;
+-        }
+-    }
+-    if(!gpiod_line_is_requested(mm_data->gpio_modem_power_line))
+-    {
+-        ret = gpiod_line_request_output(mm_data->gpio_modem_power_line,
++            main_config_data->hw_gpio_modem_power_line,
+             "gpio-modem-power",
+             main_config_data->hw_gpio_modem_power_active_low ? 1 : 0);
+-        if(ret!=0)
++        if(mm_data->gpio_modem_power_line==NULL)
+         {
+             g_warning("Failed to request output on Modem power GPIO!");
++
++            return FALSE;
+         }
+     }
+     else
+     {
+-        gpiod_line_set_value(mm_data->gpio_modem_power_line,
++        pcat_gpiod_line_set_value(mm_data->gpio_modem_power_line,
+             main_config_data->hw_gpio_modem_power_active_low ? 1 : 0);
+     }
+ 
+     if(mm_data->gpio_modem_rf_kill_line==NULL &&
+         mm_data->gpio_modem_rf_kill_chip!=NULL)
+     {
+-        mm_data->gpio_modem_rf_kill_line = gpiod_chip_get_line(
++        mm_data->gpio_modem_rf_kill_line = pcat_gpiod_request_output(
+             mm_data->gpio_modem_rf_kill_chip,
+-            main_config_data->hw_gpio_modem_rf_kill_line);
++            main_config_data->hw_gpio_modem_rf_kill_line,
++            "gpio-modem-rf-kill",
++            main_config_data->hw_gpio_modem_rf_kill_active_low ? 0 : 1);
+         if(mm_data->gpio_modem_rf_kill_line==NULL)
+         {
+-            g_warning("Failed to open Modem RF kill GPIO line!");
++            g_warning("Failed to request output on Modem RF kill GPIO!");
+         }
+     }
+-
+-    if(mm_data->gpio_modem_rf_kill_line!=NULL)
++    else if(mm_data->gpio_modem_rf_kill_line!=NULL)
+     {
+-        if(!gpiod_line_is_requested(mm_data->gpio_modem_rf_kill_line))
+-        {
+-            ret = gpiod_line_request_output(mm_data->gpio_modem_rf_kill_line,
+-                "gpio-modem-rf-kill",
+-                main_config_data->hw_gpio_modem_rf_kill_active_low ? 0 : 1);
+-            if(ret!=0)
+-            {
+-                g_warning("Failed to request output on Modem RF kill GPIO!");
+-            }
+-        }
+-        else
+-        {
+-            gpiod_line_set_value(mm_data->gpio_modem_rf_kill_line,
+-                main_config_data->hw_gpio_modem_rf_kill_active_low ? 0 : 1);
+-        }
++        pcat_gpiod_line_set_value(mm_data->gpio_modem_rf_kill_line,
++            main_config_data->hw_gpio_modem_rf_kill_active_low ? 0 : 1);
+     }
+ 
+     if(mm_data->gpio_modem_reset_line==NULL)
+     {
+-        mm_data->gpio_modem_reset_line = gpiod_chip_get_line(
++        mm_data->gpio_modem_reset_line = pcat_gpiod_request_output(
+             mm_data->gpio_modem_reset_chip,
+-            main_config_data->hw_gpio_modem_reset_line);
+-        if(mm_data->gpio_modem_reset_line==NULL)
+-        {
+-            g_warning("Failed to open Modem reset GPIO line!");
+-
+-            return FALSE;
+-        }
+-    }
+-    if(!gpiod_line_is_requested(mm_data->gpio_modem_reset_line))
+-    {
+-        ret = gpiod_line_request_output(mm_data->gpio_modem_reset_line,
++            main_config_data->hw_gpio_modem_reset_line,
+             "gpio-modem-reset",
+             main_config_data->hw_gpio_modem_reset_active_low ? 1 : 0);
+-        if(ret!=0)
++        if(mm_data->gpio_modem_reset_line==NULL)
+         {
+             g_warning("Failed to request output on Modem reset GPIO!");
++
++            return FALSE;
+         }
+     }
+     else
+     {
+-        gpiod_line_set_value(mm_data->gpio_modem_reset_line,
++        pcat_gpiod_line_set_value(mm_data->gpio_modem_reset_line,
+             main_config_data->hw_gpio_modem_reset_active_low ? 1 : 0);
+     }
+ 
+@@ -264,14 +323,14 @@
+         return FALSE;
+     }
+ 
+-    gpiod_line_set_value(mm_data->gpio_modem_power_line,
++    pcat_gpiod_line_set_value(mm_data->gpio_modem_power_line,
+         main_config_data->hw_gpio_modem_power_active_low ? 0 : 1);
+     if(mm_data->gpio_modem_rf_kill_line!=NULL)
+     {
+-        gpiod_line_set_value(mm_data->gpio_modem_rf_kill_line,
++        pcat_gpiod_line_set_value(mm_data->gpio_modem_rf_kill_line,
+             main_config_data->hw_gpio_modem_rf_kill_active_low ? 1 : 0);
+     }
+-    gpiod_line_set_value(mm_data->gpio_modem_reset_line,
++    pcat_gpiod_line_set_value(mm_data->gpio_modem_reset_line,
+         main_config_data->hw_gpio_modem_reset_active_low ? 1 : 0);
+ 
+     for(i=0;i<PCAT_MODEM_MANAGER_POWER_READY_TIME && mm_data->work_flag;i++)
+@@ -285,7 +344,7 @@
+ 
+     g_message("Modem power on successfully.");
+ 
+-    gpiod_line_set_value(mm_data->gpio_modem_reset_line,
++    pcat_gpiod_line_set_value(mm_data->gpio_modem_reset_line,
+         main_config_data->hw_gpio_modem_reset_active_low ? 0 : 1);
+ 
+     for(i=0;i<PCAT_MODEM_MANAGER_RESET_ON_TIME && mm_data->work_flag;i++)
+@@ -297,7 +356,7 @@
+         return FALSE;
+     }
+ 
+-    gpiod_line_set_value(mm_data->gpio_modem_reset_line,
++    pcat_gpiod_line_set_value(mm_data->gpio_modem_reset_line,
+         main_config_data->hw_gpio_modem_reset_active_low ? 1 : 0);
+ 
+     for(i=0;i<PCAT_MODEM_MANAGER_RESET_WAIT_TIME && mm_data->work_flag;i++)
+@@ -980,26 +1039,26 @@
+ 
+     if(mm_data->gpio_modem_reset_line!=NULL)
+     {
+-        gpiod_line_set_value(mm_data->gpio_modem_reset_line,
++        pcat_gpiod_line_set_value(mm_data->gpio_modem_reset_line,
+             main_config_data->hw_gpio_modem_reset_active_low ? 1 : 0);
+ 
+-        gpiod_line_release(mm_data->gpio_modem_reset_line);
++        pcat_gpiod_line_release(mm_data->gpio_modem_reset_line);
+         mm_data->gpio_modem_reset_line = NULL;
+     }
+     if(mm_data->gpio_modem_rf_kill_line!=NULL)
+     {
+-        gpiod_line_set_value(mm_data->gpio_modem_rf_kill_line,
++        pcat_gpiod_line_set_value(mm_data->gpio_modem_rf_kill_line,
+             main_config_data->hw_gpio_modem_rf_kill_active_low ? 0 : 1);
+ 
+-        gpiod_line_release(mm_data->gpio_modem_rf_kill_line);
++        pcat_gpiod_line_release(mm_data->gpio_modem_rf_kill_line);
+         mm_data->gpio_modem_rf_kill_line = NULL;
+     }
+     if(mm_data->gpio_modem_power_line!=NULL)
+     {
+-        gpiod_line_set_value(mm_data->gpio_modem_power_line,
++        pcat_gpiod_line_set_value(mm_data->gpio_modem_power_line,
+             main_config_data->hw_gpio_modem_power_active_low ? 1 : 0);
+ 
+-        gpiod_line_release(mm_data->gpio_modem_power_line);
++        pcat_gpiod_line_release(mm_data->gpio_modem_power_line);
+         mm_data->gpio_modem_power_line = NULL;
+     }
+ 
+@@ -1255,7 +1314,7 @@
+             value = main_config_data->hw_gpio_modem_rf_kill_active_low ? 1 : 0;
+         }
+ 
+-        gpiod_line_set_value(
++        pcat_gpiod_line_set_value(
+             g_pcat_modem_manager_data.gpio_modem_rf_kill_line, value);
+     }
+ 

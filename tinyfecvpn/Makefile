@@ -40,7 +40,7 @@ endef
 
 MAKE_FLAGS += \
 	cc_cross=$(TARGET_CXX) \
-	nolimit_cross
+	cross
 
 define Build/Configure
 	$(SED) 's,cross:git_version,cross:,g' $(PKG_BUILD_DIR)/makefile

@@ -21,7 +21,7 @@ define Package/python3-gobject
   CATEGORY:=Languages
   SUBMENU:=Python
   TITLE:=Python bindings for the GObject library
-  DEPENDS:=@(x86_64||aarch64) +gobject-introspection
+  DEPENDS:=@(x86_64||aarch64) +libc +libffi +glib2 +gobject-introspection
   URL:=https://pygobject.gnome.org
 endef
 

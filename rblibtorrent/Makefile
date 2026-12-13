@@ -47,7 +47,8 @@ CMAKE_OPTIONS += \
 	-Ddeprecated-functions=OFF \
 	-Dlogging=OFF \
 	-Dpython-bindings=OFF \
-	-Dpython-egg-info=OFF
+	-Dpython-egg-info=OFF \
+	-Dwebtorrent=OFF
 
 define Build/InstallDev
 	$(INSTALL_DIR) $(1)/usr/include

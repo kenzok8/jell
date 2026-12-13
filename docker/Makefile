@@ -37,6 +37,7 @@ endef
 
 GO_PKG_INSTALL_EXTRA:=\
 	cli/compose/schema/data \
+	vendor/github.com/santhosh-tekuri/jsonschema/v6/metaschemas \
 	vendor/google.golang.org/protobuf/internal/editiondefaults/editions_defaults.binpb
 
 TAR_OPTIONS:=--strip-components 1 $(TAR_OPTIONS)
@@ -48,7 +49,7 @@ define Build/Prepare
 
 	# Verify PKG_GIT_SHORT_COMMIT
 	( \
-		EXPECTED_PKG_GIT_SHORT_COMMIT=$$$$( $(CURDIR)/git-short-commit.sh 'github.com/docker/cli' 'v$(PKG_VERSION)' '$(TMP_DIR)/git-short-commit/$(PKG_NAME)-$(PKG_VERSION)' ); \
+		EXPECTED_PKG_GIT_SHORT_COMMIT=$$$$( sh $(CURDIR)/git-short-commit.sh 'github.com/docker/cli' 'v$(PKG_VERSION)' '$(TMP_DIR)/git-short-commit/$(PKG_NAME)-$(PKG_VERSION)' ); \
 		if [ "$$$${EXPECTED_PKG_GIT_SHORT_COMMIT}" != "$(strip $(PKG_GIT_SHORT_COMMIT))" ]; then \
 			echo "ERROR: Expected 'PKG_GIT_SHORT_COMMIT:=$$$${EXPECTED_PKG_GIT_SHORT_COMMIT}', found 'PKG_GIT_SHORT_COMMIT:=$(strip $(PKG_GIT_SHORT_COMMIT))'"; \
 			exit 1; \

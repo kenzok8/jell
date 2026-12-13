@@ -18,6 +18,19 @@ include $(INCLUDE_DIR)/package.mk
 
 PKG_BUILD_PARALLEL:=1
 
+# pahole 选型：staging 里已有且能运行的直接用；没有或不能运行的，现编
+# dwarves 到包私有目录。不能运行的典型情况：pahole 是在更新的 glibc 上
+# 编的（跨 SDK 缓存恢复等），而 staging/host/lib 里的 libc.so.6 较旧
+# （24.10 SDK 为 GLIBC_2.30），其 RUNPATH 又指向 staging/host/lib，
+# loader 先命中旧 libc，报 GLIBC_2.38 not found。私有目录的 RUNPATH
+# 只指向私有 lib（libdwarves 等），libc 走系统，不再命中 staging 旧库；
+# libdw/libelf/libz 在 staging 里是静态库，不产生额外的共享库依赖。
+# parse 期探测 --version：dumpinfo 阶段 staging 可能还没有 pahole，
+# 此时选私有路径不影响元数据。
+BTF_PAHOLE_STAGING:=$(STAGING_DIR_HOST)/bin/pahole
+BTF_PAHOLE_PRIVATE:=$(PKG_BUILD_DIR)/dwarves-install/bin/pahole
+BTF_PAHOLE:=$(if $(shell $(BTF_PAHOLE_STAGING) --version >/dev/null 2>&1 && echo ok),$(BTF_PAHOLE_STAGING),$(BTF_PAHOLE_PRIVATE))
+
 define Package/vmlinux-btf
   SECTION:=kernel
   CATEGORY:=Kernel
@@ -64,31 +77,34 @@ endef
 
 define Build/Compile
 	# 影子内核开 DEBUG_INFO_BTF，链接 vmlinux 与后续 pahole 编码都需要 pahole。
-	# 部分 SDK 镜像里没有 pahole（armv7 imx 等目标默认不开 BTF），这里直接从
-	# dwarves 源码现编一个装到 staging host 目录；版本与哈希同上游 tools/dwarves
-	# 保持一致，已装好就跳过。注意：SDK 的 tools/dwarves 编译目标在实测里不可用，
-	# 不要改回那条路。另外这段 recipe 会被 make 展开两次，shell 变量写了也活不下来，
-	# 所以只用 make 变量写死路径与并行数，不要用双美元转义。
-	if [ -x "$(STAGING_DIR_HOST)/bin/pahole" ]; then \
-		echo "pahole already present, skipping dwarves build"; \
+	# 部分 SDK 镜像里没有 pahole（armv7 imx 等目标默认不开 BTF），已有的也可能
+	# 因 glibc 版本问题不能运行（见 BTF_PAHOLE 注释），这里直接从 dwarves
+	# 源码现编一个装到包私有目录；版本与哈希同上游 tools/dwarves 保持一致，
+	# 选中的 pahole 能运行就跳过。不要装回 staging host 目录：其 RUNPATH
+	# 指向 staging/host/lib，会命中旧 libc。注意：SDK 的 tools/dwarves 编译
+	# 目标在实测里不可用，不要改回那条路。另外这段 recipe 会被 make 展开
+	# 两次，shell 变量写了也活不下来，所以只用 make 变量写死路径与并行数，
+	# 不要用双美元转义。
+	if "$(BTF_PAHOLE)" --version >/dev/null 2>&1; then \
+		echo "pahole ready: $(BTF_PAHOLE), skipping dwarves build"; \
 	else \
 		[ -f "$(DL_DIR)/dwarves-1.28.tar.bz2" ] || \
 			wget -nv -O "$(DL_DIR)/dwarves-1.28.tar.bz2" \
 				"https://fedorapeople.org/~acme/dwarves/dwarves-1.28.tar.bz2"; \
 		echo "826efc0fc9237d3c1e9c01553ea387a8cb46e8dc119ff863889043f4ed54b2ae  $(DL_DIR)/dwarves-1.28.tar.bz2" | sha256sum -c -; \
-		rm -rf $(PKG_BUILD_DIR)/dwarves-build; \
+		rm -rf $(PKG_BUILD_DIR)/dwarves-build $(PKG_BUILD_DIR)/dwarves-install; \
 		mkdir -p $(PKG_BUILD_DIR)/dwarves-build; \
 		tar -xjf "$(DL_DIR)/dwarves-1.28.tar.bz2" -C $(PKG_BUILD_DIR)/dwarves-build --strip-components=1; \
 		cd $(PKG_BUILD_DIR)/dwarves-build && \
 			PATH="$(STAGING_DIR_HOST)/bin:$(PATH)" \
 			PKG_CONFIG_PATH="$(STAGING_DIR_HOST)/lib/pkgconfig" \
 			$(if $(wildcard $(STAGING_DIR_HOST)/bin/cmake),$(STAGING_DIR_HOST)/bin/cmake,cmake) \
-				-DCMAKE_INSTALL_PREFIX="$(STAGING_DIR_HOST)" \
+				-DCMAKE_INSTALL_PREFIX="$(PKG_BUILD_DIR)/dwarves-install" \
 				-DCMAKE_BUILD_TYPE=Release \
 				-DCMAKE_FIND_ROOT_PATH="$(STAGING_DIR_HOST)" \
 				-DCMAKE_PREFIX_PATH="$(STAGING_DIR_HOST)" \
 				-D__LIB=lib \
-				-DCMAKE_INSTALL_RPATH="$(STAGING_DIR_HOST)/lib" \
+				-DCMAKE_INSTALL_RPATH="$(PKG_BUILD_DIR)/dwarves-install/lib" \
 				-DCMAKE_SKIP_RPATH=FALSE . && \
 			$(MAKE) -j$(shell nproc) && \
 			$(MAKE) install; \
@@ -133,16 +149,18 @@ define Build/Compile
 
 	$(MAKE) -C $(PKG_BUILD_DIR)/shadow-kernel \
 		$(BTF_KERNEL_MAKE_FLAGS) \
+		PAHOLE="$(BTF_PAHOLE)" \
 		KBUILD_HOSTLDFLAGS="$(KBUILD_HOSTLDFLAGS) -lz" \
 		olddefconfig
 
 	$(MAKE) -C $(PKG_BUILD_DIR)/shadow-kernel \
 		$(BTF_KERNEL_MAKE_FLAGS) \
 		$(PKG_JOBS) \
+		PAHOLE="$(BTF_PAHOLE)" \
 		KBUILD_HOSTLDFLAGS="-L$(STAGING_DIR_HOST)/lib -lz" \
 		vmlinux
 
-	pahole \
+	$(BTF_PAHOLE) \
 		--jobs=$(PAHOLE_JOBS) \
 		--btf_encode_detached=$(PKG_BUILD_DIR)/vmlinux-btf \
 		$(PKG_BUILD_DIR)/shadow-kernel/vmlinux

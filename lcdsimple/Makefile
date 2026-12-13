@@ -14,7 +14,7 @@ define Package/$(PKG_NAME)
 	SECTION:=utils
 	CATEGORY:=Utilities
 	TITLE:=Simple monitor screen
-	DEPENDS:=+libfreetype
+	DEPENDS:=+libfreetype +libdrm
 endef
 
 define Package/$(PKG_NAME)/description

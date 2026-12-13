@@ -12,7 +12,17 @@ PKG_BUILD_PARALLEL:=1
 RUST_PKG_LOCKED:=0
 
 include $(INCLUDE_DIR)/package.mk
+# 25.12+ SDK 把 rust-package.mk 移入 core include/；24.10 SDK 没有该文件，
+# rust 支持在 packages feed 的 lang/rust/ 下。旧版没有 RUST_PKG_DEPENDS，
+# 也不自动加 PKG_BUILD_DEPENDS，分别用 RUST_ARCH_DEPENDS 与 rust/host
+# 补齐（同 tuic-server/dufs 等旧式 rust 包的写法）。
+ifneq ($(wildcard $(INCLUDE_DIR)/rust-package.mk),)
 include $(INCLUDE_DIR)/rust-package.mk
+else
+include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
+PKG_BUILD_DEPENDS+=rust/host
+RUST_PKG_DEPENDS:=$(RUST_ARCH_DEPENDS)
+endif
 
 # Sources are copied from this feed and not vendored; let cargo fetch
 # crates online instead of forcing --offline like the core defaults do.

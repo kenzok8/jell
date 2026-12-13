@@ -20,7 +20,7 @@ define Package/gobject-introspection
   SECTION:=libs
   CATEGORY:=Libraries
   TITLE:=Introspection system for GObject-based libraries
-  DEPENDS:=@(x86_64||aarch64) +glib2 +alpine-musl-compat
+  DEPENDS:=@(x86_64||aarch64) +libc +glib2 +alpine-musl-compat
   URL:=https://gi.readthedocs.io
 endef
 

@@ -95,6 +95,7 @@ define Build/Compile
 
 ifneq ($(CONFIG_PACKAGE_smartdns-ui),)
 	( \
+		set -e ; \
 		pushd $(PKG_BUILD_DIR) ; \
 		pushd smartdns-webui ; \
 		npm install ; \
@@ -130,6 +131,9 @@ define Package/smartdns/install
 endef
 
 define Package/smartdns-ui/install
+	if [ ! -d $(PKG_BUILD_DIR)/smartdns-webui/out ]; then \
+		cd $(PKG_BUILD_DIR)/smartdns-webui && npm install && npm run build ; \
+	fi
 	$(INSTALL_DIR) $(1)/usr/lib
 	$(INSTALL_DIR) $(1)/usr/share/smartdns
 	$(CP) $(PKG_BUILD_DIR)/plugin/smartdns-ui/target/$(RUSTC_TARGET_ARCH)/$(CARGO_PKG_PROFILE)/libsmartdns_ui.so $(1)/usr/lib/smartdns_ui.so
