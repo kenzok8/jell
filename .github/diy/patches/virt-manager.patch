@@ -1,0 +1,11 @@
+--- a/virt-manager/Makefile
++++ b/virt-manager/Makefile
+@@ -6,7 +6,7 @@ PKG_VERSION:=5.0.0
+ PKG_RELEASE:=1
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
+-PKG_SOURCE_URL:=https://releases.pagure.org/virt-manager/
++PKG_SOURCE_URL:=https://github.com/virt-manager/virt-manager/releases/download/v$(PKG_VERSION)/
+ PKG_HASH:=bc89ae46e0c997bd754ed62a419ca39c6aadec27e3d8b850cea5282f0083f84a
+ 
+ PKG_MAINTAINER:=jjm2473 <jjm2473@gmail.com>
