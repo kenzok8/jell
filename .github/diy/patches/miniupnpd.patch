@@ -1,0 +1,1180 @@
+--- a/miniupnpd/patches/020-descr-filter-fix.patch
++++ /dev/null
+@@ -1,511 +0,0 @@
+-From 54ecff0ae4452598773a020e8798ff61ccf3c966 Mon Sep 17 00:00:00 2001
+-From: yangfl <yangfl@users.noreply.github.com>
+-Date: Thu, 31 Jul 2025 10:35:50 +0800
+-Subject: [PATCH] miniupnpd: Rewrite permission line parser
+-
+-Permission line parser rewrites input buffer in-place for parsing,
+-which causes several problems:
+-
+-* It unnecessarily invalidates input buffer for caller. Actually, you
+-  might see the following error message when parsing fails:
+-    miniupnpd[1234]: parsing error file /etc/miniupnpd.conf line 16 : allow 1024
+-  since the hyphen after 1024 is erased by a '\0'.
+-
+-* It fails to validate token separators. For example, the following
+-  line will be accepted:
+-    allow 1024-65535X0.0.0.0/0 1024-65535 all
+-                    ^ could be any character
+-  and even a potential buffer over-read if the character is '\0', since
+-  the parser blindlessly skips it.
+-
+-* The fifth token is never parsed since it gets a previously written
+-  '\0'.
+-
+-Instead of fixing them case-by-case, we rewrite it with DFS in mind,
+-which is much simpler and less error-prone.
+-
+---- a/upnppermissions.c
+-+++ b/upnppermissions.c
+-@@ -29,6 +29,12 @@ isodigit(char c)
+- 	return '0' <= c && c >= '7';
+- }
+- 
+-+static int
+-+iseol(char c)
+-+{
+-+	return c == '\0' || c == '\n' || c == '\r';
+-+}
+-+
+- static char
+- hex2chr(char c)
+- {
+-@@ -91,6 +97,84 @@ unescape_char(const char * s, int * seql
+- 	return c;
+- }
+- 
+-+/* greedy parser: try to match the longest sequence and do not
+-+ * check for terminators */
+-+
+-+static char *
+-+get_sep(const char * s)
+-+{
+-+	if(!isspace(*s))
+-+		return NULL;
+-+	do
+-+		s++;
+-+	while(isspace(*s));
+-+	return (char *) s;
+-+}
+-+
+-+static char *
+-+get_ushort(const char * s, u_short * val)
+-+{
+-+	char * end;
+-+	unsigned long val_ul;
+-+
+-+	if(!isdigit(*s))
+-+		return NULL;
+-+	val_ul = strtoul(s, &end, 10);
+-+	if(val_ul > 65535)
+-+		return NULL;
+-+	*val = (u_short)val_ul;
+-+
+-+	return end;
+-+}
+-+
+-+static char *
+-+get_range(const char * s, u_short * begin, u_short * end)
+-+{
+-+	s = get_ushort(s, begin);
+-+	if(!s)
+-+		return NULL;
+-+
+-+	if(*s!='-')
+-+		*end = *begin;
+-+	else
+-+	{
+-+		s++;
+-+		s = get_ushort(s, end);
+-+		if(!s)
+-+			return NULL;
+-+		if(*begin > *end)
+-+			return NULL;
+-+	}
+-+	return (char *) s;
+-+}
+-+
+-+static char *
+-+get_addr(const char * s, struct in_addr * addr, unsigned int * dot_cnt)
+-+{
+-+	size_t i;
+-+	char buf[64];
+-+
+-+	if(!isdigit(*s))
+-+		return NULL;
+-+
+-+	*dot_cnt = 0;
+-+	for(i = 0; isdigit(s[i]) || s[i] == '.';)
+-+	{
+-+		if(s[i] == '.')
+-+			(*dot_cnt)++;
+-+		buf[i] = s[i];
+-+		i++;
+-+		if (i > sizeof(buf) - 1)
+-+			return NULL;
+-+	}
+-+
+-+	buf[i] = '\0';
+-+	if(!inet_aton(buf, addr))
+-+		return NULL;
+-+
+-+	return (char *) s + i;
+-+}
+-+
+- /* get_next_token(s, &token, raw)
+-  * put the unquoted/unescaped token in token and returns
+-  * a pointer to the begining of the next token
+-@@ -99,18 +183,8 @@ static char *
+- get_next_token(const char * s, char ** token, int raw)
+- {
+- 	char deli;
+--	const char * end;
+-+	size_t len;
+- 
+--	/* skip any whitespace */
+--	for(; isspace(*s); s++)
+--		if(*s == '\0' || *s == '\n')
+--		{
+--			if(token)
+--				*token = NULL;
+--			return (char *) s;
+--		}
+--
+--	/* find the start */
+- 	if(*s == '"' || *s == '\'')
+- 	{
+- 		deli = *s;
+-@@ -119,85 +193,90 @@ get_next_token(const char * s, char ** t
+- 	else
+- 		deli = 0;
+- 	/* find the end */
+--	end = s;
+--	for(; *end != '\0' && *end != '\n' && (deli ? *end != deli : !isspace(*end));
+--	    end++)
+--		if(*end == '\\')
+-+	for(len = 0; !iseol(s[len]) && (deli ? s[len] != deli : !isspace(s[len]));
+-+	    len++)
+-+		if(s[len] == '\\')
+- 		{
+--			end++;
+--			if(*end == '\0')
+-+			len++;
+-+			if(iseol(s[len]))
+- 				break;
+- 		}
+- 
+- 	/* save the token */
+- 	if(token)
+- 	{
+--		unsigned int token_len;
+--		unsigned int i;
+--
+--		token_len = end - s;
+--		*token = strndup(s, token_len);
+--		if(!*token)
+--			return NULL;
+--
+--		for(i = 0; (*token)[i] != '\0'; i++)
+--		{
+--			int sequence_len;
+--
+--			if((*token)[i] != '\\')
+--				continue;
+--
+--			if(raw && deli && (*token)[i + 1] != deli)
+--				continue;
+--			(*token)[i] = unescape_char(*token + i, &sequence_len);
+--			memmove(*token + i + 1, *token + i + sequence_len,
+--			        token_len - i - sequence_len);
+--		}
+--		if (i == 0)
+--		{
+--			/* behavior of realloc(p, 0) is implementation-defined, so better set it to NULL.
+--			 * https://github.com/miniupnp/miniupnp/issues/652#issuecomment-1518922139 */
+--			free(*token);
+-+		if(len == 0)
+- 			*token = NULL;
+--		}
+- 		else
+- 		{
+--			char * tmp = realloc(*token, i);
+--			if (tmp != NULL)
+--				*token = tmp;
+-+			unsigned int i;
+-+			unsigned int j;
+-+
+-+			char * tmp;
+-+			char * t;
+-+
+-+			t = malloc(len + 1);
+-+			if(!t)
+-+				return NULL;
+-+
+-+			if (raw)
+-+			{
+-+				memcpy(t, s, len);
+-+				j = len;
+-+			}
+- 			else
+--				syslog(LOG_ERR, "%s: failed to reallocate to %u bytes",
+--				       "get_next_token()", i);
+-+			{
+-+				for(i = 0, j = 0; i < len; j++)
+-+					if(s[i] != '\\')
+-+					{
+-+						t[j] = s[i];
+-+						i++;
+-+					}
+-+					else
+-+					{
+-+						int seqlen;
+-+						t[j] = unescape_char(s + i, &seqlen);
+-+						i += seqlen;
+-+						if (i > len)
+-+							break;
+-+					}
+-+
+-+				tmp = realloc(*token, j + 1);
+-+				if (tmp != NULL)
+-+					t = tmp;
+-+				else
+-+					syslog(LOG_ERR, "%s: failed to reallocate to %u bytes",
+-+					"get_next_token()", j + 1);
+-+			}
+-+			t[j] = '\0';
+-+			*token = t;
+- 		}
+- 	}
+- 
+--	/* return the beginning of the next token */
+--	if(deli && *end == deli)
+--		end++;
+--	while(isspace(*end))
+--		end++;
+--	return (char *) end;
+-+	s += len;
+-+	if(deli && *s == deli)
+-+		s++;
+-+	return (char *) s;
+- }
+- 
+- /* read_permission_line()
+-  * parse the a permission line which format is :
+-- * (deny|allow) [0-9]+(-[0-9]+) ip/mask [0-9]+(-[0-9]+) regex
+-+ * (deny|allow) [0-9]+(-[0-9]+)? ip(/mask)? [0-9]+(-[0-9]+)? (regex)?
+-  * ip/mask is either 192.168.1.1/24 or 192.168.1.1/255.255.255.0
+-  */
+- int
+- read_permission_line(struct upnpperm * perm,
+--                     char * p)
+-+                     const char * p)
+- {
+--	char * q;
+--	int n_bits;
+--	int i;
+-+	unsigned int dot_cnt;
+- 
+- 	/* zero memory : see https://github.com/miniupnp/miniupnp/issues/652 */
+- 	memset(perm, 0, sizeof(struct upnpperm));
+- 
+--	/* first token: (allow|deny) */
+- 	while(isspace(*p))
+- 		p++;
+-+
+-+	/* first token: (allow|deny) */
+- 	if(0 == memcmp(p, "allow", 5))
+- 	{
+- 		perm->type = UPNPPERM_ALLOW;
+-@@ -212,133 +291,61 @@ read_permission_line(struct upnpperm * p
+- 	{
+- 		return -1;
+- 	}
+--	while(isspace(*p))
+--		p++;
+-+
+-+	p = get_sep(p);
+-+	if(!p)
+-+		return -1;
+- 
+- 	/* second token: eport or eport_min-eport_max */
+--	if(!isdigit(*p))
+-+	p = get_range(p, &perm->eport_min, &perm->eport_max);
+-+	if(!p)
+- 		return -1;
+--	for(q = p; isdigit(*q); q++);
+--	if(*q=='-')
+--	{
+--		*q = '\0';
+--		i = atoi(p);
+--		if(i > 65535)
+--			return -1;
+--		perm->eport_min = (u_short)i;
+--		q++;
+--		p = q;
+--		while(isdigit(*q))
+--			q++;
+--		*q = '\0';
+--		i = atoi(p);
+--		if(i > 65535)
+--			return -1;
+--		perm->eport_max = (u_short)i;
+--		if(perm->eport_min > perm->eport_max)
+--			return -1;
+--	}
+--	else if(isspace(*q))
+--	{
+--		*q = '\0';
+--		i = atoi(p);
+--		if(i > 65535)
+--			return -1;
+--		perm->eport_min = perm->eport_max = (u_short)i;
+--	}
+--	else
+--	{
+-+
+-+	p = get_sep(p);
+-+	if(!p)
+- 		return -1;
+--	}
+--	p = q + 1;
+--	while(isspace(*p))
+--		p++;
+- 
+--	/* third token:  ip/mask */
+--	if(!isdigit(*p))
+-+	/* third token: ip/mask */
+-+	p = get_addr(p, &perm->address, &dot_cnt);
+-+	if(!p)
+- 		return -1;
+--	for(q = p; isdigit(*q) || (*q == '.'); q++);
+--	if(*q=='/')
+-+
+-+	if(*p!='/')
+-+		perm->mask.s_addr = 0xffffffffu;
+-+	else
+- 	{
+--		*q = '\0';
+--		if(!inet_aton(p, &perm->address))
+--			return -1;
+--		q++;
+--		p = q;
+--		while(isdigit(*q))
+--			q++;
+--		if(*q == '.')
+--		{
+--			while(*q == '.' || isdigit(*q))
+--				q++;
+--			if(!isspace(*q))
+--				return -1;
+--			*q = '\0';
+--			if(!inet_aton(p, &perm->mask))
+--				return -1;
+--		}
+--		else if(!isspace(*q))
+-+		p++;
+-+		p = get_addr(p, &perm->mask, &dot_cnt);
+-+		if(!p)
+- 			return -1;
+--		else
+-+		/* inet_aton(): When only one part is given, the value is stored
+-+		 * directly in the network address without any byte
+-+		 * rearrangement. */
+-+		if(!dot_cnt)
+- 		{
+--			*q = '\0';
+--			n_bits = atoi(p);
+-+			unsigned int n_bits = ntohl(perm->mask.s_addr);
+- 			if(n_bits > 32)
+- 				return -1;
+--			perm->mask.s_addr = htonl(n_bits ? (0xffffffffu << (32 - n_bits)) : 0);
+-+			perm->mask.s_addr = !n_bits ? 0 : htonl(0xffffffffu << (32 - n_bits));
+- 		}
+- 	}
+--	else if(isspace(*q))
+--	{
+--		*q = '\0';
+--		if(!inet_aton(p, &perm->address))
+--			return -1;
+--		perm->mask.s_addr = 0xffffffffu;
+--	}
+--	else
+--	{
+-+
+-+	p = get_sep(p);
+-+	if(!p)
+- 		return -1;
+--	}
+--	p = q + 1;
+- 
+- 	/* fourth token: iport or iport_min-iport_max */
+--	while(isspace(*p))
+--		p++;
+--	if(!isdigit(*p))
+-+	p = get_range(p, &perm->iport_min, &perm->iport_max);
+-+	if(!p)
+- 		return -1;
+--	for(q = p; isdigit(*q); q++);
+--	if(*q=='-')
+--	{
+--		*q = '\0';
+--		i = atoi(p);
+--		if(i > 65535)
+--			return -1;
+--		perm->iport_min = (u_short)i;
+--		q++;
+--		p = q;
+--		while(isdigit(*q))
+--			q++;
+--		*q = '\0';
+--		i = atoi(p);
+--		if(i > 65535)
+--			return -1;
+--		perm->iport_max = (u_short)i;
+--		if(perm->iport_min > perm->iport_max)
+--			return -1;
+--	}
+--	else if(isspace(*q) || *q == '\0')
+--	{
+--		*q = '\0';
+--		i = atoi(p);
+--		if(i > 65535)
+--			return -1;
+--		perm->iport_min = perm->iport_max = (u_short)i;
+--	}
+--	else
+--	{
+-+
+-+	if(iseol(*p) || *p == '#')
+-+		goto end;
+-+	p = get_sep(p);
+-+	if(!p)
+- 		return -1;
+--	}
+--	p = q;
+-+	if(iseol(*p) || *p == '#')
+-+		goto end;
+- 
+- 	/* fifth token: (optional) regex */
+- 	p = get_next_token(p, &perm->re, 1);
+-@@ -381,6 +388,7 @@ read_permission_line(struct upnpperm * p
+- 		}
+- 	}
+- 
+-+end:
+- #ifdef DEBUG
+- 	printf("perm rule added : %s %hu-%hu %08x/%08x %hu-%hu %s\n",
+- 	       (perm->type==UPNPPERM_ALLOW) ? "allow" : "deny",
+-@@ -427,8 +435,26 @@ write_permlist(int fd, const struct upnp
+- 		write(fd, buf, l);
+- 		if(perm->re)
+- 		{
+--			write(fd, " ", 1);
+--			write(fd, perm->re, strlen(perm->re));
+-+			const char * p;
+-+			write(fd, " \"", 2);
+-+			for(p = perm->re; *p != '\0'; p++)
+-+			{
+-+				if(*p == '"')
+-+				{
+-+					write(fd, "\\\"", 2);
+-+					continue;
+-+				}
+-+
+-+				if(*p == '\\')
+-+				{
+-+					write(fd, p, 1);
+-+					p++;
+-+					if(*p == '\0')
+-+						break;
+-+				}
+-+				write(fd, p, 1);
+-+			}
+-+			write(fd, "\"", 1);
+- 		}
+- 		write(fd, "\n", 1);
+- 	}
+---- a/upnppermissions.h
+-+++ b/upnppermissions.h
+-@@ -43,7 +43,7 @@ struct upnpperm {
+-  *  deny 0-65535 0.0.0.0/0 0-65535 */
+- int
+- read_permission_line(struct upnpperm * perm,
+--                     char * p);
+-+                     const char * p);
+- 
+- void
+- free_permission_line(struct upnpperm * perm);
+-@@ -72,4 +72,3 @@ write_permlist(int fd, const struct upnp
+- #endif
+- 
+- #endif
+--
+--- a/miniupnpd/patches/030-allow-private-fix.patch
++++ /dev/null
+@@ -1,18 +0,0 @@
+-From 9ff3c71bfb6c7f7bf525d6bda447387de7257aff Mon Sep 17 00:00:00 2001
+-From: Vlad Starodubtsev <vlad.starodubtsev@keenetic.com>
+-Date: Wed, 6 Aug 2025 19:04:18 +0300
+-Subject: [PATCH] miniupnpd: fix ALLOWPRIVATEIPV4MASK condition
+-
+-Fixed usage of private/reserved WAN addresses if they are allowed in the configuration.
+-
+---- a/upnpsoap.c
+-+++ b/upnpsoap.c
+-@@ -370,7 +370,7 @@ GetExternalIPAddress(struct upnphttp * h
+- 				ext_if_name);
+- 			ext_ip_addr[0] = '\0';
+- 		} else if (addr_is_reserved(&addr)) {
+--			if (!GETFLAG(ALLOWPRIVATEIPV4MASK)) {
+-+			if (GETFLAG(ALLOWPRIVATEIPV4MASK)) {
+- 				syslog(LOG_WARNING, "IGNORED : private/reserved address %s is not suitable for external IP", ext_ip_addr);
+- 			} else {
+- 				syslog(LOG_NOTICE, "private/reserved address %s is not suitable for external IP", ext_ip_addr);
+--- a/miniupnpd/patches/040-improve-logging.patch
++++ b/miniupnpd/patches/040-improve-logging.patch
+@@ -1,6 +1,6 @@
+ --- a/minissdp.c
+ +++ b/minissdp.c
+-@@ -1274,7 +1274,7 @@ ProcessSSDPData(int s, const char *bufr,
++@@ -1288,7 +1288,7 @@
+  					else
+  						snprintf(ver_str, sizeof(ver_str), "%d", known_service_types[i].version);
+  #endif
+@@ -9,7 +9,7 @@
+  #ifdef DELAY_MSEARCH_RESPONSE
+  					delay = random() / (1 + RAND_MAX / (1000 * mx_value));
+  #ifdef DEBUG
+-@@ -1303,7 +1303,7 @@ ProcessSSDPData(int s, const char *bufr,
++@@ -1317,7 +1317,7 @@
+  #ifdef DELAY_MSEARCH_RESPONSE
+  				unsigned int delay_increment = (mx_value * 1000) / 15;
+  #endif
+@@ -18,7 +18,7 @@
+  				for(i=0; known_service_types[i].s; i++)
+  				{
+  #ifdef DELAY_MSEARCH_RESPONSE
+-@@ -1361,7 +1361,7 @@ ProcessSSDPData(int s, const char *bufr,
++@@ -1375,7 +1375,7 @@
+  #endif
+  				if(0 == memcmp(st, uuidvalue_igd, l))
+  				{
+@@ -27,7 +27,7 @@
+  					SendSSDPResponse(s, sender, st, st_len, "",
+  					                 announced_host, http_port,
+  #ifdef ENABLE_HTTPS
+-@@ -1371,7 +1371,7 @@ ProcessSSDPData(int s, const char *bufr,
++@@ -1385,7 +1385,7 @@
+  				}
+  				else if(0 == memcmp(st, uuidvalue_wan, l))
+  				{
+@@ -36,7 +36,7 @@
+  					SendSSDPResponse(s, sender, st, st_len, "",
+  					                 announced_host, http_port,
+  #ifdef ENABLE_HTTPS
+-@@ -1381,7 +1381,7 @@ ProcessSSDPData(int s, const char *bufr,
++@@ -1395,7 +1395,7 @@
+  				}
+  				else if(0 == memcmp(st, uuidvalue_wcd, l))
+  				{
+@@ -45,14 +45,14 @@
+  					SendSSDPResponse(s, sender, st, st_len, "",
+  					                 announced_host, http_port,
+  #ifdef ENABLE_HTTPS
+-@@ -1646,4 +1646,3 @@ SubmitServicesToMiniSSDPD(const char * h
++@@ -1660,4 +1660,3 @@
+  	syslog(LOG_DEBUG, "%d service submitted to MiniSSDPd", i);
+  	return 0;
+  }
+ -
+ --- a/miniupnpd.8
+ +++ b/miniupnpd.8
+-@@ -42,10 +42,10 @@ and do not filter out low priority messa
++@@ -42,10 +42,10 @@
+  report system uptime instead of daemon uptime to clients.
+  .TP
+  .B \-S0
+@@ -65,7 +65,7 @@
+  .TP
+  .BI \-u " uuid"
+  set the uuid of the UPnP Internet Gateway Device.
+-@@ -83,7 +83,7 @@ examples :
++@@ -83,7 +83,7 @@
+  sets the value of BOOTID.UPNP.ORG SSDP header
+  .TP
+  .B \-1
+@@ -76,7 +76,7 @@
+  .SH BUGS
+ --- a/miniupnpd.c
+ +++ b/miniupnpd.c
+-@@ -859,7 +859,7 @@ set_startup_time(void)
++@@ -871,7 +871,7 @@
+  			}
+  			else
+  			{
+@@ -85,30 +85,7 @@
+  			}
+  			fclose(f);
+  			startup_time -= uptime;
+-@@ -2098,6 +2098,22 @@ init(int argc, char * * argv, struct run
+- 		pidfilename = NULL;
+- #endif
+- 
+-+syslog(LOG_NOTICE, "MiniUPnP daemon version " MINIUPNPD_VERSION " starting, enabled protocols: %s%s%s, ext_ifname=%s BOOTID=%u",
+-+	GETFLAG(ENABLEUPNPMASK) ? "UPnP IGD" : "",
+-+#ifdef ENABLE_NATPMP
+-+	GETFLAG(ENABLEUPNPMASK) && GETFLAG(ENABLENATPMPMASK) ? " & " : "",
+-+#ifdef ENABLE_PCP
+-+	GETFLAG(ENABLENATPMPMASK) ? "PCP/NAT-PMP" : "",
+-+#else
+-+	GETFLAG(ENABLENATPMPMASK) ? "NAT-PMP" : "",
+-+#endif
+-+#else
+-+	"", "",
+-+#endif
+-+	ext_if_name, upnp_bootid);
+-+syslog(LOG_INFO, "More information at https://miniupnp.tuxfamily.org/ or http://miniupnp.free.fr/");
+-+syslog(LOG_NOTICE, "Extra logging by setting log level to info (-v) or debug (-vv)");
+-+
+- #ifdef USE_SYSTEMD
+- 	if (systemd_flag) {
+- 		int r = sd_notify(0,
+-@@ -2190,14 +2206,14 @@ print_usage:
++@@ -1315,14 +1315,14 @@
+  #if defined(USE_PF) || defined(USE_IPF)
+  			"\t-L sets packet log in pf and ipf on.\n"
+  #endif
+@@ -126,7 +103,7 @@
+  #endif
+  #endif
+  			"\t-B sets bitrates reported by daemon in bits per second.\n"
+-@@ -2217,7 +2233,7 @@ print_usage:
++@@ -1342,7 +1342,7 @@
+  			"\t  \"deny 0-65535 0.0.0.0/0 0-65535\"\n"
+  			"\t-b sets the value of BOOTID.UPNP.ORG SSDP header\n"
+  #ifdef IGD_V2
+@@ -135,8 +112,31 @@
+  #endif
+  			"\t-v enables LOG_INFO messages, -vv LOG_DEBUG as well (default with -d)\n"
+  			"\t-h / --help prints this help and quits.\n"
+-@@ -2398,21 +2414,9 @@ main(int argc, char * * argv)
+- 		return 0;
++@@ -2234,6 +2234,22 @@
++ 		pidfilename = NULL;
++ #endif
++ 
+++syslog(LOG_NOTICE, "MiniUPnP daemon version " MINIUPNPD_VERSION " starting, enabled protocols: %s%s%s, ext_ifname=%s BOOTID=%u",
+++	GETFLAG(ENABLEUPNPMASK) ? "UPnP IGD" : "",
+++#ifdef ENABLE_NATPMP
+++	GETFLAG(ENABLEUPNPMASK) && GETFLAG(ENABLENATPMPMASK) ? " & " : "",
+++#ifdef ENABLE_PCP
+++	GETFLAG(ENABLENATPMPMASK) ? "PCP/NAT-PMP" : "",
+++#else
+++	GETFLAG(ENABLENATPMPMASK) ? "NAT-PMP" : "",
+++#endif
+++#else
+++	"", "",
+++#endif
+++	ext_if_name, upnp_bootid);
+++syslog(LOG_INFO, "More information at https://miniupnp.tuxfamily.org/ or http://miniupnp.free.fr/");
+++syslog(LOG_NOTICE, "Extra logging by setting log level to info (-v) or debug (-vv)");
+++
++ #ifdef USE_SYSTEMD
++ 	if (systemd_flag) {
++ 		int r = sd_notify(0,
++@@ -2437,21 +2453,9 @@
++ 		goto shutdown;
+  	}
+  
+ -	syslog(LOG_INFO, "version " MINIUPNPD_VERSION " starting%s%sext if %s BOOTID=%u",
+@@ -158,25 +158,25 @@
+  	}
+  #endif
+  
+-@@ -2456,7 +2460,7 @@ main(int argc, char * * argv)
+- 			return 1;
+- 		}
+- 		v.port = listen_port;
++@@ -2492,7 +2496,7 @@
++ #ifdef ENABLE_NFQUEUE
++ 		nfqueue_data.http_port = listen_port;
++ #endif /* ENABLE_NFQUEUE */
+ -		syslog(LOG_NOTICE, "HTTP listening on port %d", v.port);
+ +		syslog(LOG_NOTICE, "Listening for UPnP IGD (SOAP/HTTP) traffic on port %d/TCP", v.port);
+  #if defined(V6SOCKETS_ARE_V6ONLY) && defined(ENABLE_IPV6)
+  		if(!GETFLAG(IPV6DISABLEDMASK))
+  		{
+-@@ -2482,7 +2486,7 @@ main(int argc, char * * argv)
+- 			return 1;
+- 		}
+- 		v.https_port = listen_port;
++@@ -2523,7 +2527,7 @@
++ #ifdef ENABLE_NFQUEUE
++ 		nfqueue_data.https_port = listen_port;
++ #endif /* ENABLE_NFQUEUE */
+ -		syslog(LOG_NOTICE, "HTTPS listening on port %d", v.https_port);
+ +		syslog(LOG_NOTICE, "Listening for UPnP IGD (SOAP/HTTPS) traffic on port %d/TCP", v.https_port);
+  #if defined(V6SOCKETS_ARE_V6ONLY) && defined(ENABLE_IPV6)
+  		shttpsl_v4 =  OpenAndConfHTTPSocket(&listen_port, 0);
+  		if(shttpsl_v4 < 0)
+-@@ -2496,11 +2500,11 @@ main(int argc, char * * argv)
++@@ -2538,11 +2542,11 @@
+  		if(!GETFLAG(IPV6DISABLEDMASK)) {
+  			if(find_ipv6_addr(lan_addrs.lh_first ? lan_addrs.lh_first->ifname : NULL,
+  			                  ipv6_addr_for_http_with_brackets, sizeof(ipv6_addr_for_http_with_brackets)) > 0) {
+@@ -190,7 +190,7 @@
+  				SETFLAG(IPV6DISABLEDMASK);
+  			}
+  		}
+-@@ -2571,22 +2575,22 @@ main(int argc, char * * argv)
++@@ -2618,22 +2622,22 @@
+  	}
+  
+  #ifdef ENABLE_NATPMP
+@@ -218,7 +218,7 @@
+  			       NATPMP_PORT);
+  		}
+  #endif
+-@@ -2695,6 +2699,24 @@ main(int argc, char * * argv)
++@@ -2744,6 +2748,24 @@
+  	}
+  #endif /* HAS_LIBCAP_NG */
+  
+@@ -243,7 +243,7 @@
+  #ifdef USE_SYSTEMD
+  	if (v.systemd_notify) {
+  		upnp_update_status();
+-@@ -3162,7 +3184,7 @@ main(int argc, char * * argv)
++@@ -3225,7 +3247,7 @@
+  		/* process SSDP packets */
+  		if(sudp >= 0 && FD_ISSET(sudp, &readset))
+  		{
+@@ -252,7 +252,7 @@
+  #ifdef ENABLE_HTTPS
+  			ProcessSSDPRequest(sudp, (unsigned short)v.port, (unsigned short)v.https_port);
+  #else
+-@@ -3172,7 +3194,7 @@ main(int argc, char * * argv)
++@@ -3235,7 +3257,7 @@
+  #ifdef ENABLE_IPV6
+  		if(sudpv6 >= 0 && FD_ISSET(sudpv6, &readset))
+  		{
+@@ -263,7 +263,7 @@
+  #else
+ --- a/miniupnpd.conf
+ +++ b/miniupnpd.conf
+-@@ -88,7 +88,8 @@
++@@ -89,7 +89,8 @@
+  # 120s and 86400s (24h) are suggested values from PCP-base
+  #min_lifetime=120
+  #max_lifetime=86400
+@@ -273,7 +273,7 @@
+  #pcp_allow_thirdparty=yes
+  
+  # table names for netfilter nft. Default is "filter" for both
+-@@ -131,8 +132,8 @@
++@@ -132,8 +133,8 @@
+  #bitrate_up=1000000
+  #bitrate_down=10000000
+  
+@@ -286,7 +286,7 @@
+  # Default presentation URL is HTTP address on port 80
+ --- a/natpmp.c
+ +++ b/natpmp.c
+-@@ -231,7 +231,7 @@ void ProcessIncomingNATPMPPacket(int s,
++@@ -233,7 +233,7 @@
+  		syslog(LOG_ERR, "inet_ntop(natpmp): %m");
+  	}
+  
+@@ -295,7 +295,7 @@
+  	       senderaddrstr, ntohs(senderaddr->sin_port), n);
+  
+  	if(n<2 || ((((req[1]-1)&~1)==0) && n<12)) {
+-@@ -260,7 +260,7 @@ void ProcessIncomingNATPMPPacket(int s,
++@@ -262,7 +262,7 @@
+  		resp[3] = 1;	/* unsupported version */
+  	} else switch(req[1]) {
+  	case 0:	/* Public address request */
+@@ -304,7 +304,7 @@
+  		FillPublicAddressResponse(resp, senderaddr->sin_addr.s_addr);
+  		resplen = 12;
+  		break;
+-@@ -340,7 +340,7 @@ void ProcessIncomingNATPMPPacket(int s,
++@@ -362,7 +362,7 @@
+  						eport_first = eport;
+  					} else if(eport == eport_first) { /* no eport available */
+  						if(any_eport_allowed == 0) { /* all eports rejected by permissions */
+@@ -315,7 +315,7 @@
+  						} else { /* at least one eport allowed (but none available) */
+ --- a/netfilter_nft/nftnlrdr_misc.c
+ +++ b/netfilter_nft/nftnlrdr_misc.c
+-@@ -104,7 +104,7 @@ nft_mnl_connect(void)
++@@ -110,7 +110,7 @@
+  		return -1;
+  	}
+  	mnl_portid = mnl_socket_get_portid(mnl_sock);
+@@ -326,7 +326,7 @@
+  
+ --- a/netfilter_nft/nftpinhole.c
+ +++ b/netfilter_nft/nftpinhole.c
+-@@ -159,7 +159,6 @@ find_pinhole(const char * ifname,
++@@ -163,7 +163,6 @@
+  		   (0 == memcmp(&daddr, &p->daddr6, sizeof(struct in6_addr)))) {
+  
+  			if (sscanf(p->desc, PINEHOLE_LABEL_FORMAT_SKIPDESC, &uid, &ts) != 2) {
+@@ -334,7 +334,7 @@
+  				continue;
+  			}
+  
+-@@ -397,7 +396,6 @@ get_pinhole_info(unsigned short uid,
++@@ -400,7 +399,6 @@
+  			if (timestamp) {
+  				int uid_temp;
+  				if (sscanf(p->desc, PINEHOLE_LABEL_FORMAT_SKIPDESC, &uid_temp, &ts) != 2) {
+@@ -342,7 +342,7 @@
+  					continue;
+  				}
+  
+-@@ -461,7 +459,6 @@ clean_pinhole_list(unsigned int * next_t
++@@ -464,7 +462,6 @@
+  			continue;
+  
+  		if (sscanf(p->desc, PINEHOLE_LABEL_FORMAT_SKIPDESC, &uid, &ts) != 2) {
+@@ -352,7 +352,7 @@
+  
+ --- a/pcpserver.c
+ +++ b/pcpserver.c
+-@@ -1087,7 +1087,7 @@ static void CreatePCPMap(pcp_info_t *pcp
++@@ -1135,7 +1135,7 @@
+  	else
+  		r = CreatePCPMap_NAT(pcp_msg_info);
+  	pcp_msg_info->result_code = r;
+@@ -363,7 +363,7 @@
+  	       proto_itoa(pcp_msg_info->protocol),
+ --- a/pf/pfpinhole.c
+ +++ b/pf/pfpinhole.c
+-@@ -246,12 +246,10 @@ int find_pinhole(const char * ifname,
++@@ -246,12 +246,10 @@
+  		   (0 == memcmp(&daddr, &RULE.dst.addr.v.a.addr.v6, sizeof(struct in6_addr)))) {
+  #ifdef USE_LIBPFCTL
+  			if(sscanf(RULE.label[0], PINEHOLE_LABEL_FORMAT_SKIPDESC, &uid, &ts) != 2) {
+@@ -376,7 +376,7 @@
+  				continue;
+  			}
+  #endif /* USE_LIBPFCTL */
+-@@ -563,7 +561,6 @@ int clean_pinhole_list(unsigned int * ne
++@@ -565,7 +563,6 @@
+  			return -1;
+  		}
+  		if(sscanf(RULE.label[0], PINEHOLE_LABEL_FORMAT_SKIPDESC, &uid, &ts) != 2) {
+@@ -384,7 +384,7 @@
+  			continue;
+  		}
+  #else /* USE_LIBPFCTL */
+-@@ -574,7 +571,6 @@ int clean_pinhole_list(unsigned int * ne
++@@ -576,7 +573,6 @@
+  			return -1;
+  		}
+  		if(sscanf(RULE.label, PINEHOLE_LABEL_FORMAT_SKIPDESC, &uid, &ts) != 2) {
+@@ -394,7 +394,7 @@
+  #endif /* USE_LIBPFCTL */
+ --- a/upnphttp.c
+ +++ b/upnphttp.c
+-@@ -513,7 +513,7 @@ ProcessHTTPPOST_upnphttp(struct upnphttp
++@@ -554,7 +554,7 @@
+  		if(h->req_soapActionOff > 0)
+  		{
+  			/* we can process the request */
+@@ -403,7 +403,7 @@
+  			       h->req_soapActionLen, h->req_buf + h->req_soapActionOff);
+  			ExecuteSoapAction(h,
+  				h->req_buf + h->req_soapActionOff,
+-@@ -818,7 +818,7 @@ ProcessHttpQuery_upnphttp(struct upnphtt
++@@ -859,7 +859,7 @@
+  	for(i = 0; i<15 && *p != '\r'; i++)
+  		HttpVer[i] = *(p++);
+  	HttpVer[i] = '\0';
+@@ -411,10 +411,10 @@
+ +	syslog(LOG_DEBUG, "HTTP REQUEST from %s : %s %s (%s)",
+  	       h->clientaddr_str, HttpCommand, HttpUrl, HttpVer);
+  	ParseHttpHeaders(h);
+- 	if(h->req_HostOff > 0 && h->req_HostLen > 0) {
++ 	if(h->req_contentlen > CONTENT_LENGTH_LIMIT) {
+ --- a/upnpredirect.c
+ +++ b/upnpredirect.c
+-@@ -641,7 +641,7 @@ get_upnp_rules_state_list(int max_rules_
++@@ -737,7 +737,7 @@
+  	{
+  		if(tmp->to_remove)
+  		{
+@@ -425,7 +425,7 @@
+  			*p = tmp->next;
+ --- a/upnpsoap.c
+ +++ b/upnpsoap.c
+-@@ -847,7 +847,7 @@ GetSpecificPortMappingEntry(struct upnph
++@@ -919,7 +919,7 @@
+  	}
+  	else
+  	{
+@@ -434,7 +434,7 @@
+  		       action,
+  		       r_host ? r_host : "NULL", ext_port, protocol, int_ip,
+  		       (unsigned int)iport, desc, leaseduration);
+-@@ -1112,7 +1112,7 @@ GetGenericPortMappingEntry(struct upnpht
++@@ -1229,7 +1229,7 @@
+  		return;
+  	}
+  
+@@ -443,7 +443,7 @@
+  
+  	rhost[0] = '\0';
+  	r = upnp_get_redirection_infos_by_index((int)index, &eport, protocol, &iport,
+-@@ -2486,4 +2486,3 @@ SoapError(struct upnphttp * h, int errCo
++@@ -2752,4 +2752,3 @@
+  	BuildResp2_upnphttp(h, 500, "Internal Server Error", body, bodylen);
+  	SendRespAndClose_upnphttp(h);
+  }
+--- a/miniupnpd/patches/100-force-forwarding-support.patch
++++ /dev/null
+@@ -1,207 +0,0 @@
+-From edf9c368d4f5e99cf9c38968094769c97f46aaf8 Mon Sep 17 00:00:00 2001
+-From: Chen Minqiang <ptpt52@gmail.com>
+-Date: Sun, 5 Jul 2020 10:42:52 +0800
+-Subject: [PATCH] options: force_forwarding support
+-
+-This make the port forwarding force to work even
+-when the router is behind NAT
+-
+-Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
+----
+- miniupnpd.c      | 12 ++++++++----
+- miniupnpd.conf   |  2 ++
+- natpmp.c         |  2 +-
+- options.c        |  1 +
+- options.h        |  1 +
+- testgetifaddr.c  |  2 ++
+- testportinuse.c  |  2 ++
+- upnpdescgen.c    |  2 +-
+- upnpglobalvars.h |  2 ++
+- upnpredirect.c   |  2 +-
+- upnpsoap.c       |  6 +++++-
+- 11 files changed, 26 insertions(+), 8 deletions(-)
+-
+-diff --git a/miniupnpd.c b/miniupnpd.c
+-index 34b2eda9..23de0c7c 100644
+---- a/miniupnpd.c
+-+++ b/miniupnpd.c
+-@@ -1014,7 +1014,7 @@ parselanaddr(struct lan_addr_s * lan_addr, const char * str, int debug_flag)
+- 				INIT_PRINT_ERR("Error parsing address : %s\n", lan_addr->ext_ip_str);
+- 				return -1;
+- 			}
+--			if(addr_is_reserved(&lan_addr->ext_ip_addr)) {
+-+			if(addr_is_reserved(&lan_addr->ext_ip_addr) && !GETFLAG(FORCEFORWARDINGMASK)) {
+- 				/* error */
+- 				INIT_PRINT_ERR("Error: option ext_ip address contains reserved / private address : %s\n", lan_addr->ext_ip_str);
+- 				return -1;
+-@@ -1256,6 +1256,10 @@ init(int argc, char * * argv, struct runtime_vars * v)
+- 			case UPNPEXT_IP:
+- 				use_ext_ip_addr = ary_options[i].value;
+- 				break;
+-+			case UPNP_FORCE_FORWARDING:
+-+				if(strcmp(ary_options[i].value, "yes") == 0)
+-+					SETFLAG(FORCEFORWARDINGMASK);
+-+				break;
+- 			case UPNPEXT_PERFORM_STUN:
+- 				if(strcmp(ary_options[i].value, "yes") == 0)
+- 					SETFLAG(PERFORMSTUNMASK);
+-@@ -1851,7 +1855,7 @@ init(int argc, char * * argv, struct runtime_vars * v)
+- 			INIT_PRINT_ERR("Error: option ext_ip contains invalid address %s\n", use_ext_ip_addr);
+- 			return 1;
+- 		}
+--		if (addr_is_reserved(&addr)) {
+-+		if (addr_is_reserved(&addr) && !GETFLAG(FORCEFORWARDINGMASK)) {
+- 			INIT_PRINT_ERR("Error: option ext_ip contains reserved / private address %s, not public routable\n", use_ext_ip_addr);
+- 			return 1;
+- 		}
+-@@ -2258,7 +2262,7 @@ main(int argc, char * * argv)
+- 		if (getifaddr(ext_if_name, if_addr, INET_ADDRSTRLEN, &addr, NULL) < 0) {
+- 			syslog(LOG_WARNING, "Cannot get IP address for ext interface %s. Network is down", ext_if_name);
+- 			disable_port_forwarding = 1;
+--		} else if (addr_is_reserved(&addr)) {
+-+		} else if (addr_is_reserved(&addr) && !GETFLAG(FORCEFORWARDINGMASK)) {
+- 			syslog(LOG_INFO, "Reserved / private IP address %s on ext interface %s: Port forwarding is impossible", if_addr, ext_if_name);
+- 			syslog(LOG_INFO, "You are probably behind NAT, enable option ext_perform_stun=yes to detect public IP address");
+- 			syslog(LOG_INFO, "Or use ext_ip= / -o option to declare public IP address");
+-@@ -2549,7 +2553,7 @@ main(int argc, char * * argv)
+- 					syslog(LOG_WARNING, "Cannot get IP address for ext interface %s. Network is down", ext_if_name);
+- 					disable_port_forwarding = 1;
+- 				} else {
+--					int reserved = addr_is_reserved(&addr);
+-+					int reserved = addr_is_reserved(&addr) && !GETFLAG(FORCEFORWARDINGMASK);
+- 					if (!disable_port_forwarding && reserved) {
+- 						syslog(LOG_INFO, "Reserved / private IP address %s on ext interface %s: Port forwarding is impossible", if_addr, ext_if_name);
+- 						syslog(LOG_INFO, "You are probably behind NAT, enable option ext_perform_stun=yes to detect public IP address");
+-diff --git a/miniupnpd.conf b/miniupnpd.conf
+-index d314d869..3105c1aa 100644
+---- a/miniupnpd.conf
+-+++ b/miniupnpd.conf
+-@@ -17,7 +17,8 @@
+- # Setting ext_ip is also useful in double NAT setup, you can declare here
+- # the public IP address.
+- #ext_ip=
+--
+-++#force forwarding enable for upnp: default is no
+-++#force_forwarding=yes
+- # The WAN interface must have a public IP address. Otherwise it is behind NAT
+- # and port forwarding is impossible. In some cases WAN interface can be
+- # behind unrestricted full-cone NAT 1:1 when all incoming traffic is NAT-ed and
+-diff --git a/natpmp.c b/natpmp.c
+-index 7f20fdac..c30f9355 100644
+---- a/natpmp.c
+-+++ b/natpmp.c
+-@@ -109,7 +109,7 @@ static void FillPublicAddressResponse(unsigned char * resp, in_addr_t senderaddr
+- 			syslog(LOG_ERR, "Failed to get IP for interface %s", ext_if_name);
+- 			resp[3] = 3;	/* Network Failure (e.g. NAT box itself
+- 			                 * has not obtained a DHCP lease) */
+--		} else if (addr_is_reserved(&addr)) {
+-+		} else if (addr_is_reserved(&addr) && !GETFLAG(FORCEFORWARDINGMASK)) {
+- 			resp[3] = 3;	/* Network Failure, box has not obtained
+- 			                   public IP address */
+- 		} else {
+-diff --git a/options.c b/options.c
+-index e63f5b64..b2bd7ccb 100644
+---- a/options.c
+-+++ b/options.c
+-@@ -35,6 +35,7 @@ static const struct {
+- 	{ UPNPEXT_IFNAME6, "ext_ifname6" },
+- #endif
+- 	{ UPNPEXT_IP,	"ext_ip" },
+-+	{ UPNP_FORCE_FORWARDING, "force_forwarding" },
+- 	{ UPNPEXT_PERFORM_STUN, "ext_perform_stun" },
+- 	{ UPNPEXT_STUN_HOST, "ext_stun_host" },
+- 	{ UPNPEXT_STUN_PORT, "ext_stun_port" },
+-diff --git a/options.h b/options.h
+-index bd193cbc..4e8191a4 100644
+---- a/options.h
+-+++ b/options.h
+-@@ -21,6 +21,7 @@ enum upnpconfigoptions {
+- 	UPNPEXT_IFNAME6,		/* ext_ifname6 */
+- #endif
+- 	UPNPEXT_IP,				/* ext_ip */
+-+	UPNP_FORCE_FORWARDING, /* force forwarding enable for upnp */
+- 	UPNPEXT_PERFORM_STUN,		/* ext_perform_stun */
+- 	UPNPEXT_STUN_HOST,		/* ext_stun_host */
+- 	UPNPEXT_STUN_PORT,		/* ext_stun_port */
+-diff --git a/testgetifaddr.c b/testgetifaddr.c
+-index 8045b893..b5cdbb42 100644
+---- a/testgetifaddr.c
+-+++ b/testgetifaddr.c
+-@@ -13,6 +13,8 @@
+- #include "config.h"
+- #include "getifaddr.h"
+- 
+-+int runtime_flags = 0;
+-+
+- #if defined(__sun)
+- /* solaris 10 does not define LOG_PERROR */
+- #define LOG_PERROR 0
+-diff --git a/testportinuse.c b/testportinuse.c
+-index 98574c62..507f8306 100644
+---- a/testportinuse.c
+-+++ b/testportinuse.c
+-@@ -14,6 +14,8 @@
+- #include "config.h"
+- #include "portinuse.h"
+- 
+-+int runtime_flags = 0;
+-+
+- int main(int argc, char * * argv)
+- {
+- #ifndef CHECK_PORTINUSE
+-diff --git a/upnpdescgen.c b/upnpdescgen.c
+-index 714feaef..1699a59a 100644
+---- a/upnpdescgen.c
+-+++ b/upnpdescgen.c
+-@@ -1316,7 +1316,7 @@ genEventVars(int * len, const struct serviceDesc * s)
+- 				else {
+- 					struct in_addr addr;
+- 					char ext_ip_addr[INET_ADDRSTRLEN];
+--					if(getifaddr(ext_if_name, ext_ip_addr, INET_ADDRSTRLEN, &addr, NULL) < 0 || addr_is_reserved(&addr)) {
+-+					if(getifaddr(ext_if_name, ext_ip_addr, INET_ADDRSTRLEN, &addr, NULL) < 0 || (addr_is_reserved(&addr) && !GETFLAG(FORCEFORWARDINGMASK))) {
+- 						str = strcat_str(str, len, &tmplen, "0.0.0.0");
+- 					} else {
+- 						str = strcat_str(str, len, &tmplen, ext_ip_addr);
+-diff --git a/upnpglobalvars.h b/upnpglobalvars.h
+-index fcdc03ea..1c72ec05 100644
+---- a/upnpglobalvars.h
+-+++ b/upnpglobalvars.h
+-@@ -87,6 +87,8 @@ extern int runtime_flags;
+- 
+- #define PERFORMSTUNMASK    0x1000
+- 
+-+#define FORCEFORWARDINGMASK 0x2000
+-+
+- #define SETFLAG(mask)	runtime_flags |= mask
+- #define GETFLAG(mask)	(runtime_flags & mask)
+- #define CLEARFLAG(mask)	runtime_flags &= ~mask
+-diff --git a/upnpredirect.c b/upnpredirect.c
+-index 272a9812..fa99a6ae 100644
+---- a/upnpredirect.c
+-+++ b/upnpredirect.c
+-@@ -444,7 +444,7 @@ upnp_redirect_internal(const char * rhost, unsigned short eport,
+- {
+- 	/*syslog(LOG_INFO, "redirecting port %hu to %s:%hu protocol %s for: %s",
+- 		eport, iaddr, iport, protocol, desc);			*/
+--	if(disable_port_forwarding)
+-+	if(disable_port_forwarding && !GETFLAG(FORCEFORWARDINGMASK))
+- 		return -1;
+- 	if(add_redirect_rule2(ext_if_name, rhost, eport, iaddr, iport, proto,
+- 	                      desc, timestamp) < 0) {
+-diff --git a/upnpsoap.c b/upnpsoap.c
+-index 2407b6e9..2d5c8b05 100644
+---- a/upnpsoap.c
+-+++ b/upnpsoap.c
+-@@ -348,7 +348,11 @@ GetExternalIPAddress(struct upnphttp * h, const char * action, const char * ns)
+- 			ext_ip_addr[0] = '\0';
+- 		} else if (addr_is_reserved(&addr)) {
+- 			syslog(LOG_NOTICE, "private/reserved address %s is not suitable for external IP", ext_ip_addr);
+--			ext_ip_addr[0] = '\0';
+-+			if (!GETFLAG(FORCEFORWARDINGMASK)) {
+-+				ext_ip_addr[0] = '\0';
+-+			} else {
+-+				syslog(LOG_NOTICE, "force_forwarding enable, private/reserved address %s used as external IP", ext_ip_addr);
+-+			}
+- 		}
+- 	}
+- #else
+--- a/miniupnpd/patches/100-upnphttp-fix-CVE-2026-5720.patch
++++ /dev/null
+@@ -1,30 +0,0 @@
+-From f56bd09b2f2650126b832c5f30a65a09e28167fa Mon Sep 17 00:00:00 2001
+-From: Thomas Bernard <miniupnp@free.fr>
+-Date: Mon, 23 Mar 2026 02:37:02 +0100
+-Subject: [PATCH] upnphttp.c: fix removal of quotes in ParseHttpHeaders()
+-
+-the length of the string including the quotes must be at
+-least 2 for the string to contain the 2 enclosing quotes !
+-
+-Backport of upstream commit f56bd09b2f2650126b832c5f30a65a09e28167fa to the
+-2.3.9 release tarball. Fixes CVE-2026-5720 (integer underflow ->
+-out-of-bounds read in SOAPAction header parsing); first released in 2.3.10.
+----
+- upnphttp.c | 5 +++--
+- 1 file changed, 3 insertions(+), 2 deletions(-)
+-
+---- a/upnphttp.c
+-+++ b/upnphttp.c
+-@@ -262,9 +262,10 @@ ParseHttpHeaders(struct upnphttp * h)
+- 					p++;
+- 				while(p[n]>=' ')
+- 					n++;
+--				if((p[0] == '"' && p[n-1] == '"')
+--				  || (p[0] == '\'' && p[n-1] == '\''))
+-+				if((n >= 2) && ((p[0] == '"' && p[n-1] == '"')
+-+				             || (p[0] == '\'' && p[n-1] == '\'')))
+- 				{
+-+					/* remove the quotes */
+- 					p++; n -= 2;
+- 				}
+- 				h->req_soapActionOff = p - h->req_buf;

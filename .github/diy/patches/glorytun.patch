@@ -1,0 +1,36 @@
+--- a/glorytun/patches/001-fix-compilation-errors-gcc14.patch
++++ /dev/null
+@@ -1,15 +0,0 @@
+---- a/src/main.c
+-+++ b/src/main.c
+-@@ -1164,9 +1164,9 @@
+-
+-     if (memcmp(&data_r[size-hash_size-sizeof(proto)], proto, 3)) {
+-         gt_log("bad packet [%02"PRIX8"%02"PRIX8"%02"PRIX8"] !\n",
+--            &data_r[size-hash_size-sizeof(proto)+0],
+--            &data_r[size-hash_size-sizeof(proto)+1],
+--            &data_r[size-hash_size-sizeof(proto)+2]);
+-+            data_r[size-hash_size-sizeof(proto)+0],
+-+            data_r[size-hash_size-sizeof(proto)+1],
+-+            data_r[size-hash_size-sizeof(proto)+2]);
+-         return -2;
+-     }
+- 
+\ No newline at end of file
+--- a/glorytun/patches/002-fix-crypto-aead-pointer-types.patch
++++ /dev/null
+@@ -1,13 +0,0 @@
+---- a/src/main.c
+-+++ b/src/main.c
+-@@ -1228,8 +1228,8 @@
+-         memcpy(ctx->read.key, key_r, sizeof(key_r));
+-         memcpy(ctx->write.key, key_w, sizeof(key_w));
+-     } else {
+--        crypto_aead_aes256gcm_beforenm(&ctx->read.key, key_r);
+--        crypto_aead_aes256gcm_beforenm(&ctx->write.key, key_w);
+-+        crypto_aead_aes256gcm_beforenm((crypto_aead_aes256gcm_state *)ctx->read.key, key_r);
+-+        crypto_aead_aes256gcm_beforenm((crypto_aead_aes256gcm_state *)ctx->write.key, key_w);
+-     }
+- 
+-     sodium_memzero(secret, sizeof(secret)); 
+\ No newline at end of file
