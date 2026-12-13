@@ -2,12 +2,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=virt-manager
-PKG_VERSION:=5.0.0
+PKG_VERSION:=5.1.0
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
-PKG_SOURCE_URL:=https://releases.pagure.org/virt-manager/
-PKG_HASH:=bc89ae46e0c997bd754ed62a419ca39c6aadec27e3d8b850cea5282f0083f84a
+PKG_SOURCE_URL:=https://github.com/virt-manager/virt-manager/releases/download/v$(PKG_VERSION)/
+PKG_HASH:=ccfc44b6c1c0be8398beb687c675d9ea4ca1c721dfb67bd639209a7b0dec11b1
 
 PKG_MAINTAINER:=jjm2473 <jjm2473@gmail.com>
 PKG_LICENSE:=LGPL-2.1-or-later
