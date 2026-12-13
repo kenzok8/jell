@@ -200,6 +200,7 @@ write_neigh_args() {
         echo "ns"
         echo "--zone-apex"
         echo "--keepalive-gua"
+        [ "$KEEPALIVE_ULA" = "1" ] && echo "--keepalive-ula"
 
         for entry in $PTR_ENTRIES; do
             echo "--ptr-ipv4-subnet"
@@ -218,13 +219,15 @@ write_neigh_args() {
 }
 
 start_service() {
-    local enabled iface subnets conf sn addr prefix pair
+    local enabled iface subnets conf sn addr prefix pair keepalive_ula
 
     config_load hickory-dns
     config_get_bool enabled main enabled 1
     [ "$enabled" = "1" ] || return 0
     config_get iface main iface lan
     config_get subnets main subnet
+    config_get_bool keepalive_ula main keepalive_ula 1
+    KEEPALIVE_ULA=$keepalive_ula
 
     prepare_config_dir
     generate_tsig_key

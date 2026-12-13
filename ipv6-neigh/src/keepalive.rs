@@ -1,9 +1,11 @@
-//! GUA maintenance independent of DNS publication and DHCP names.
-use crate::filter::{ipv6_in_prefix, is_gua_ipv6};
+//! GUA/ULA neighbour maintenance independent of DNS publication and DHCP names.
+use crate::filter::{if_ipv6_in_private_subnet, ipv6_in_prefix, is_gua_ipv6};
 use crate::iface::is_addr_deprecated;
 use crate::observer::{CALIBRATION_INTERVAL, Observed, Observer};
 use crate::probe::{ProbeFailures, probe_known_ipv6};
-use crate::types::{LanPrefix, format_mac, parse_mac, should_track_gua, stable_jitter_offset};
+use crate::types::{
+    LanPrefix, format_mac, parse_mac, should_track_neighbour, stable_jitter_offset,
+};
 use futures::TryStreamExt;
 use log::{debug, warn};
 use netlink_packet_route::RouteNetlinkMessage;
@@ -29,6 +31,10 @@ pub(crate) struct Config {
     pub interval_secs: u64,
     pub per_host: usize,
     pub retention_secs: u64,
+    /// Maintain GUA (2000::/3) neighbours.
+    pub track_gua: bool,
+    /// Maintain ULA (fc00::/7) neighbours.
+    pub track_ula: bool,
 }
 struct Candidate {
     mac: String,
@@ -97,7 +103,7 @@ impl Candidates {
                 retired.pending = false;
             }
         }
-        if !valid_mac(mac) || !should_track_gua(state, mac) {
+        if !valid_mac(mac) || !should_track_neighbour(state, mac) {
             if let Some(entry) = self.entries.get_mut(&addr)
                 && (mac.is_empty() || entry.mac == mac)
             {
@@ -132,28 +138,39 @@ impl Candidates {
         if config.per_host == 0 || self.entries.len() >= MAX_CANDIDATES {
             return;
         }
+        // Quota is per (MAC, address family) so a full GUA set cannot starve ULA.
+        // Guard here as well as in Scope::permits so a direct caller can never
+        // park an unmaintainable address in a shared "no family" quota bucket.
+        let Some(family) = family_of(&addr) else {
+            return;
+        };
         if self
             .entries
-            .values()
-            .filter(|entry| entry.mac == mac)
+            .iter()
+            .filter(|(other, entry)| entry.mac == mac && family_of(other) == Some(family))
             .count()
             >= config.per_host
         {
             // Confirmed rotation can replace a candidate never confirmed at all.
             // Repeated dump order cannot displace other confirmed addresses.
-            let victim = (state == NeighbourState::Reachable)
+            let evict = (state == NeighbourState::Reachable)
                 .then(|| {
                     self.entries
                         .iter()
-                        .filter(|(_, e)| e.mac == mac && e.last_confirmed.is_none())
+                        .filter(|(other, e)| {
+                            e.mac == mac
+                                && family_of(other) == Some(family)
+                                && e.last_confirmed.is_none()
+                        })
                         .min_by_key(|(addr, e)| (e.first_seen, **addr))
                         .map(|(addr, _)| *addr)
                 })
                 .flatten();
-            let Some(victim) = victim else {
+            if let Some(victim) = evict {
+                self.entries.remove(&victim);
+            } else {
                 return;
-            };
-            self.entries.remove(&victim);
+            }
         }
         self.tombstones.remove(&key);
         self.entries.insert(
@@ -230,7 +247,7 @@ impl Candidates {
                     pending: false,
                 },
             );
-            debug!("GUA keepalive: retired unconfirmed address {addr}");
+            debug!("keepalive: retired unconfirmed address {addr}");
         }
     }
     fn due(&self, now: Instant, config: &Config) -> Vec<Ipv6Addr> {
@@ -273,21 +290,49 @@ fn retry_delay(interval: u64, attempts: u32) -> Duration {
 fn valid_mac(mac: &str) -> bool {
     parse_mac(mac).is_some_and(|bytes| bytes != [0; 6] && bytes[0] & 1 == 0)
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    Gua,
+    Ula,
+}
+/// Address families keepalive may maintain; link-local and everything else is None.
+fn family_of(addr: &Ipv6Addr) -> Option<Family> {
+    if is_gua_ipv6(addr) {
+        Some(Family::Gua)
+    } else if if_ipv6_in_private_subnet(addr) {
+        Some(Family::Ula)
+    } else {
+        None
+    }
+}
 struct Scope {
     ifindex: u32,
     prefixes: Vec<LanPrefix>,
+    track_gua: bool,
+    track_ula: bool,
 }
 impl Scope {
+    fn tracks(&self, family: Family) -> bool {
+        match family {
+            Family::Gua => self.track_gua,
+            Family::Ula => self.track_ula,
+        }
+    }
     fn permits(&self, ifindex: u32, addr: Ipv6Addr) -> bool {
         ifindex == self.ifindex
-            && is_gua_ipv6(&addr)
+            && family_of(&addr).is_some_and(|family| self.tracks(family))
             && self
                 .prefixes
                 .iter()
                 .any(|prefix| ipv6_in_prefix(addr, prefix))
     }
 }
-async fn scope(handle: &Handle, iface: &str) -> Result<Scope, String> {
+async fn scope(
+    handle: &Handle,
+    iface: &str,
+    track_gua: bool,
+    track_ula: bool,
+) -> Result<Scope, String> {
     time::timeout(NETLINK_TIMEOUT, async {
         let mut links = handle.link().get().match_name(iface.to_owned()).execute();
         let link = links
@@ -311,7 +356,10 @@ async fn scope(handle: &Handle, iface: &str) -> Result<Scope, String> {
             }
             for attr in message.attributes {
                 if let AddressAttribute::Address(IpAddr::V6(addr)) = attr
-                    && is_gua_ipv6(&addr)
+                    && family_of(&addr).is_some_and(|family| match family {
+                        Family::Gua => track_gua,
+                        Family::Ula => track_ula,
+                    })
                 {
                     prefixes.push(LanPrefix {
                         addr,
@@ -320,7 +368,12 @@ async fn scope(handle: &Handle, iface: &str) -> Result<Scope, String> {
                 }
             }
         }
-        Ok(Scope { ifindex, prefixes })
+        Ok(Scope {
+            ifindex,
+            prefixes,
+            track_gua,
+            track_ula,
+        })
     })
     .await
     .map_err(|_| "interface snapshot timed out".to_owned())?
@@ -396,7 +449,7 @@ pub(crate) async fn run(config: Config, observer: Observer, managed: Managed) {
     let mut failures = ProbeFailures::default();
     loop {
         if let Err(error) = connected(&config, &managed, &observer, &mut failures).await {
-            warn!("GUA keepalive: {error}; reconnecting in 5s");
+            warn!("keepalive: {error}; reconnecting in 5s");
         }
         managed.0.lock().unwrap().active = false;
         time::sleep(RETRY_INTERVAL).await;
@@ -427,7 +480,13 @@ async fn connected(
         tokio::select! {
             _ = &mut connection.0 => return Err("netlink request connection ended".into()),
             _ = refresh.tick() => {
-                let updated = scope(&handle, &config.iface).await?;
+                let updated = scope(
+                    &handle,
+                    &config.iface,
+                    config.track_gua,
+                    config.track_ula,
+                )
+                .await?;
                 let now = Instant::now();
                 let mut candidates = managed.0.lock().unwrap();
                 candidates.expire(now, config);
@@ -513,6 +572,8 @@ mod tests {
             interval_secs: 30,
             per_host: 2,
             retention_secs: 1800,
+            track_gua: true,
+            track_ula: true,
         }
     }
     fn addr(n: u16) -> Ipv6Addr {
@@ -614,6 +675,8 @@ mod tests {
                 addr: addr(1),
                 prefix_len: 64,
             }],
+            track_gua: true,
+            track_ula: false,
         };
         {
             let mut table = managed.0.lock().unwrap();
@@ -641,6 +704,8 @@ mod tests {
             &Scope {
                 ifindex: 7,
                 prefixes: vec![],
+                track_gua: true,
+                track_ula: true,
             },
             now,
             &config,
@@ -652,6 +717,8 @@ mod tests {
             &Scope {
                 ifindex: 8,
                 prefixes: vec![],
+                track_gua: true,
+                track_ula: true,
             },
             now,
             &config,
@@ -675,19 +742,43 @@ mod tests {
     fn cli_parameters_preserve_safe_keepalive_defaults() {
         use clap::Parser;
         let args = crate::Cli::try_parse_from(["ipv6-neigh", "--keepalive-gua"]).unwrap();
-        assert_eq!(args.keepalive_gua_per_host, 8);
-        assert_eq!(args.keepalive_gua_retention, 1800);
+        assert_eq!(args.keepalive_per_host, 8);
+        assert_eq!(args.keepalive_retention, 1800);
+        assert_eq!(args.keepalive_interval, 30);
+        // ULA maintenance is opt-in: enabling GUA keepalive must not change it.
+        assert!(!args.keepalive_ula);
         assert!(
-            crate::Cli::try_parse_from(["ipv6-neigh", "--keepalive-gua-retention", "0"]).is_err()
+            crate::Cli::try_parse_from(["ipv6-neigh", "--keepalive-gua", "--keepalive-ula"])
+                .unwrap()
+                .keepalive_ula
         );
+        assert!(crate::Cli::try_parse_from(["ipv6-neigh", "--keepalive-retention", "0"]).is_err());
         assert!(
             crate::Cli::try_parse_from([
                 "ipv6-neigh",
-                "--keepalive-gua-interval",
+                "--keepalive-interval",
                 "18446744073709551615"
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn retired_keepalive_flag_names_are_rejected() {
+        use clap::Parser;
+        // The tuning flags were renamed when they started governing both
+        // families.  No aliases: a stale args file must fail loudly rather
+        // than silently start with the wrong cadence.
+        for flag in [
+            "--keepalive-gua-interval",
+            "--keepalive-gua-per-host",
+            "--keepalive-gua-retention",
+        ] {
+            assert!(
+                crate::Cli::try_parse_from(["ipv6-neigh", flag, "30"]).is_err(),
+                "{flag} must no longer be accepted"
+            );
+        }
     }
 
     #[test]
@@ -782,6 +873,139 @@ mod tests {
         assert_eq!(retry_delay(30, 99), Duration::from_secs(60));
     }
     #[test]
+    fn ula_is_admitted_only_inside_an_active_prefix_and_when_enabled() {
+        let ula_prefix = || LanPrefix {
+            addr: "fd12:3456:789a::1".parse().unwrap(),
+            prefix_len: 64,
+        };
+        let inside: Ipv6Addr = "fd12:3456:789a::5".parse().unwrap();
+        let outside: Ipv6Addr = "fd12:3456:789b::5".parse().unwrap();
+        let enabled = Scope {
+            ifindex: 7,
+            prefixes: vec![ula_prefix()],
+            track_gua: true,
+            track_ula: true,
+        };
+        assert!(enabled.permits(7, inside));
+        assert!(!enabled.permits(8, inside));
+        assert!(!enabled.permits(7, outside));
+        // Link-local, multicast and loopback are never maintainable families.
+        for other in ["fe80::1", "ff02::1", "::1"] {
+            assert!(!enabled.permits(7, other.parse().unwrap()));
+        }
+        let disabled = Scope {
+            ifindex: 7,
+            prefixes: vec![ula_prefix()],
+            track_gua: true,
+            track_ula: false,
+        };
+        assert!(!disabled.permits(7, inside));
+        // The families switch independently: ULA-only must ignore GUA.
+        let ula_only = Scope {
+            ifindex: 7,
+            prefixes: vec![ula_prefix()],
+            track_gua: false,
+            track_ula: true,
+        };
+        assert!(ula_only.permits(7, inside));
+        assert!(!ula_only.permits(7, addr(2)));
+    }
+    #[test]
+    fn ula_quota_is_separate_from_gua_quota() {
+        let mut table = Candidates::default();
+        let mut config = config();
+        config.per_host = 1;
+        let now = Instant::now();
+        let ula: Ipv6Addr = "fd12:3456:789a::5".parse().unwrap();
+        table.observe(addr(1), MAC, NeighbourState::Reachable, now, &config);
+        // A full GUA set must not reject a ULA candidate for the same MAC.
+        table.observe(ula, MAC, NeighbourState::Reachable, now, &config);
+        assert!(table.entries.contains_key(&addr(1)));
+        assert!(table.entries.contains_key(&ula));
+        // The quota still applies within the family.
+        table.observe(
+            "fd12:3456:789a::6".parse().unwrap(),
+            MAC,
+            NeighbourState::Reachable,
+            now,
+            &config,
+        );
+        assert_eq!(table.entries.len(), 2);
+    }
+    #[test]
+    fn unmaintainable_addresses_never_enter_candidates() {
+        // observe() is reachable directly, so it must not rely on Scope::permits
+        // to reject families keepalive cannot maintain.
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        for ip in ["fe80::1", "ff02::1", "::1", "fec0::1"] {
+            let addr: Ipv6Addr = ip.parse().unwrap();
+            assert_eq!(family_of(&addr), None, "{ip}");
+            table.observe(addr, MAC, NeighbourState::Reachable, now, &config);
+            assert!(!table.entries.contains_key(&addr), "{ip}");
+            assert!(table.tombstones.is_empty(), "{ip}");
+        }
+        // The guard must not disturb legitimate admission for either family.
+        let ula: Ipv6Addr = "fd12:3456:789a::5".parse().unwrap();
+        table.observe(addr(1), MAC, NeighbourState::Reachable, now, &config);
+        table.observe(ula, MAC, NeighbourState::Reachable, now, &config);
+        assert_eq!(table.entries.len(), 2);
+    }
+    #[test]
+    fn ula_candidates_are_owned_by_keepalive_only_inside_scope() {
+        let managed = Managed::default();
+        let now = Instant::now();
+        let ula: Ipv6Addr = "fd12:3456:789a::5".parse().unwrap();
+        let scope = Scope {
+            ifindex: 7,
+            prefixes: vec![LanPrefix {
+                addr: "fd12:3456:789a::1".parse().unwrap(),
+                prefix_len: 64,
+            }],
+            track_gua: true,
+            track_ula: true,
+        };
+        {
+            let mut table = managed.0.lock().unwrap();
+            apply_snapshot(&mut table, None, &scope, now, &config());
+            table.observe(ula, MAC, NeighbourState::Reachable, now, &config());
+        }
+        // The DNS scheduler must stand down for an address keepalive owns.
+        assert!(managed.handles(7, ula, MAC));
+        assert!(!managed.handles(8, ula, MAC));
+        let disabled = Scope {
+            track_ula: false,
+            ..scope
+        };
+        assert!(!disabled.permits(7, ula));
+        apply_snapshot(
+            &mut managed.0.lock().unwrap(),
+            None,
+            &disabled,
+            now,
+            &config(),
+        );
+        assert!(!managed.handles(7, ula, MAC));
+    }
+    #[test]
+    fn ula_candidates_retire_and_recover_like_gua() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        let ula: Ipv6Addr = "fd12:3456:789a::5".parse().unwrap();
+        table.observe(ula, MAC, NeighbourState::Stale, now, &config);
+        let expired = now + Duration::from_secs(1800);
+        table.expire(expired, &config);
+        assert!(table.entries.is_empty());
+        table.observe(ula, MAC, NeighbourState::Stale, expired, &config);
+        assert!(table.entries.is_empty()); // a dump alone cannot revive it
+        table.recovery_hint(ula, MAC, NeighbourState::Stale);
+        assert_eq!(table.recovery_due(expired), Some((ula, MAC.into())));
+        table.observe(ula, MAC, NeighbourState::Reachable, expired, &config);
+        assert_eq!(table.entries[&ula].last_confirmed, Some(expired));
+    }
+    #[test]
     fn scope_excludes_other_interfaces_and_non_gua() {
         let scope = Scope {
             ifindex: 7,
@@ -789,6 +1013,8 @@ mod tests {
                 addr: addr(1),
                 prefix_len: 64,
             }],
+            track_gua: true,
+            track_ula: false,
         };
         assert!(scope.permits(7, addr(2)));
         assert!(!scope.permits(8, addr(2)));
@@ -796,7 +1022,9 @@ mod tests {
         assert!(
             !Scope {
                 ifindex: 7,
-                prefixes: vec![]
+                prefixes: vec![],
+                track_gua: true,
+                track_ula: false
             }
             .permits(7, addr(2))
         );

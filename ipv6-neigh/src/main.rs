@@ -92,17 +92,24 @@ struct Cli {
     #[clap(long)]
     keepalive_gua: bool,
 
-    /// Base NDP probe interval in seconds (0 disables GUA keepalive)
+    /// Maintain learned LAN ULA neighbours with the same worker (off by default:
+    /// it takes over probing DNS-published ULAs from the DNS scheduler)
+    #[clap(long)]
+    keepalive_ula: bool,
+
+    /// Base NDP probe interval in seconds, applied to both GUA and ULA
+    /// (0 disables the keepalive worker for both families)
     #[clap(long, default_value = "30", value_parser = clap::value_parser!(u64).range(0..=86400))]
-    keepalive_gua_interval: u64,
+    keepalive_interval: u64,
 
-    /// Maximum GUA candidates retained per MAC (0 disables GUA keepalive)
+    /// Maximum candidates retained per MAC, counted separately for GUA and ULA
+    /// (0 disables the keepalive worker for both families)
     #[clap(long, default_value = "8")]
-    keepalive_gua_per_host: usize,
+    keepalive_per_host: usize,
 
-    /// Seconds without REACHABLE confirmation before retiring a GUA candidate
+    /// Seconds without REACHABLE confirmation before retiring a GUA or ULA candidate
     #[clap(long, default_value = "1800", value_parser = clap::value_parser!(u64).range(1..=604800))]
-    keepalive_gua_retention: u64,
+    keepalive_retention: u64,
 
     /// Maximum number of ULA AAAA records to publish per host (oldest pruned first)
     #[clap(long, default_value = "1")]
@@ -281,6 +288,33 @@ async fn load_initial_leases() -> op::Leases {
     op::Leases::default()
 }
 
+/// Whether a newly REACHABLE address may be published to DNS.
+///
+/// Only ULA is capped.  At `max_ula_per_host` the already-registered ULA is kept
+/// unless the new address is the DHCPv6-preferred one for this MAC.  This is what
+/// stops two live addresses from swapping on every NUD refresh; more frequent
+/// REACHABLE observations (for example from keepalive probing ULA) therefore
+/// cannot cause DNS churn for the same host.
+///
+/// `max_ula_per_host == 0` disables ULA publishing, but that is enforced by
+/// `try_register_neigh`; this gate never has to special-case it.
+fn admits_new_record(
+    neigh: &Neigh,
+    hostname: &str,
+    registered: &HashMap<(String, String), RegisteredEntry>,
+    preferred_v6: &HashMap<String, Ipv6Addr>,
+    max_ula_per_host: usize,
+) -> bool {
+    let NeighbourAddress::Inet6(addr) = &neigh.inet else {
+        return true;
+    };
+    if !if_ipv6_in_private_subnet(addr) {
+        return true;
+    }
+    !ula_at_limit(registered, hostname, max_ula_per_host)
+        || prefers_new_ula(&neigh.mac, *addr, registered, preferred_v6)
+}
+
 /// Register a new REACHABLE neighbour in DNS and add to the registered map.
 /// Handles ULA pruning and delegates to `process_new_neigh` for the actual DNS update.
 /// Caller must ensure the (hostname, ip) key is not already in `registered`.
@@ -435,16 +469,19 @@ async fn main() -> anyhow::Result<()> {
     let mut neighbour_events = observer.subscribe();
     let private_subnet_v4 = args.private_subnet_v4;
     let private_subnet_v6 = !args.publish_gua;
-    let keepalive_enabled =
-        args.keepalive_gua && args.keepalive_gua_interval > 0 && args.keepalive_gua_per_host > 0;
+    let keepalive_enabled = (args.keepalive_gua || args.keepalive_ula)
+        && args.keepalive_interval > 0
+        && args.keepalive_per_host > 0;
     let managed = keepalive::Managed::default();
     let mut keepalive_task = keepalive_enabled.then(|| {
         tokio::spawn(keepalive::run(
             keepalive::Config {
                 iface: args.router_iface.clone(),
-                interval_secs: args.keepalive_gua_interval,
-                per_host: args.keepalive_gua_per_host,
-                retention_secs: args.keepalive_gua_retention,
+                interval_secs: args.keepalive_interval,
+                per_host: args.keepalive_per_host,
+                retention_secs: args.keepalive_retention,
+                track_gua: args.keepalive_gua,
+                track_ula: args.keepalive_ula,
             },
             observer.clone(),
             managed.clone(),
@@ -658,17 +695,7 @@ async fn main() -> anyhow::Result<()> {
                                         // Both addresses are live in the kernel; evicting the
                                         // registered one would cause them to swap every NUD
                                         // refresh cycle (~30s) as REACHABLE events alternate.
-                                        let new_ula = match &neigh.inet {
-                                            NeighbourAddress::Inet6(addr)
-                                                if if_ipv6_in_private_subnet(addr) => Some(*addr),
-                                            _ => None,
-                                        };
-                                        let at_limit = new_ula.is_some()
-                                            && ula_at_limit(&registered, hostname, max_ula_per_host);
-                                        let prefer = new_ula.is_some_and(|addr| {
-                                            prefers_new_ula(&neigh.mac, addr, &registered, &preferred_v6)
-                                        });
-                                        if at_limit && !prefer {
+                                        if !admits_new_record(&neigh, hostname, &registered, &preferred_v6, max_ula_per_host) {
                                             trace!(
                                                 "event: host {} already at ULA limit ({}), keeping registered address over {}",
                                                 hostname, max_ula_per_host, ip_str
@@ -805,19 +832,9 @@ async fn main() -> anyhow::Result<()> {
                         } else {
                             // Prefer the DHCPv6-assigned ULA when the host is at
                             // max_ula_per_host; otherwise skip to avoid flip-flop.
-                            let new_ula = match &neigh.inet {
-                                NeighbourAddress::Inet6(addr)
-                                    if if_ipv6_in_private_subnet(addr) => Some(*addr),
-                                _ => None,
-                            };
-                            let at_limit = new_ula.is_some()
-                                && ula_at_limit(&registered, hostname, max_ula_per_host);
-                            let prefer = new_ula.is_some_and(|addr| {
-                                prefers_new_ula(&neigh.mac, addr, &registered, &preferred_v6)
-                            });
-                            if at_limit && !prefer {
+                            if !admits_new_record(neigh, hostname, &registered, &preferred_v6, max_ula_per_host) {
                                 trace!(
-                                    "reconcile neigh: host {} already at ULA limit ({}), keeping registered address over {}",
+                                    "reconcile: host {} already at ULA limit ({}), keeping registered address over {}",
                                     hostname, max_ula_per_host, ip_str
                                 );
                             } else {
@@ -947,6 +964,98 @@ mod tests {
         ] {
             assert!(!should_publish_state(state));
         }
+    }
+
+    #[test]
+    fn repeated_reachable_ula_does_not_churn_dns_for_one_host() {
+        // Keepalive probing ULA makes REACHABLE observations more frequent.
+        // That must never rotate the address published for a host at its limit.
+        fn neigh(ip: &str, mac: &str, at: Instant) -> Neigh {
+            Neigh {
+                ifindex: 3,
+                mac: mac.into(),
+                inet: NeighbourAddress::Inet6(ip.parse().unwrap()),
+                kind: RouteType::Unicast,
+                state: NeighbourState::Reachable,
+                observed_at: at,
+            }
+        }
+        fn entry(hostname: &str, mac: &str, at: Instant) -> RegisteredEntry {
+            RegisteredEntry {
+                hostname: hostname.into(),
+                mac: mac.into(),
+                last_confirmed: at,
+                next_probe_due: at,
+                ifindex: 3,
+            }
+        }
+        const MAC: &str = "02:00:00:00:00:01";
+        let now = Instant::now();
+        let registered_addr = "fd12:3456:789a::10";
+        let other_addr = "fd12:3456:789a::20";
+        let preferred_addr = "fd12:3456:789a::ff3";
+        let mut registered = HashMap::new();
+        registered.insert(
+            ("phone".into(), registered_addr.into()),
+            entry("phone", MAC, now),
+        );
+        let preferred = HashMap::new();
+
+        // A different, non-preferred ULA becoming REACHABLE is rejected every time.
+        for n in 0..10 {
+            let at = now + Duration::from_secs(n * 30);
+            assert!(!admits_new_record(
+                &neigh(other_addr, MAC, at),
+                "phone",
+                &registered,
+                &preferred,
+                1
+            ));
+            // ...and so is the registered address itself (it is not a new record).
+            assert!(!admits_new_record(
+                &neigh(registered_addr, MAC, at),
+                "phone",
+                &registered,
+                &preferred,
+                1
+            ));
+        }
+        assert_eq!(registered.len(), 1);
+
+        // The DHCPv6-preferred address replaces it exactly once.
+        let preferred = HashMap::from([(MAC.to_owned(), preferred_addr.parse().unwrap())]);
+        let at = now + Duration::from_secs(300);
+        assert!(admits_new_record(
+            &neigh(preferred_addr, MAC, at),
+            "phone",
+            &registered,
+            &preferred,
+            1
+        ));
+        registered.remove(&("phone".into(), registered_addr.into()));
+        registered.insert(
+            ("phone".into(), preferred_addr.into()),
+            entry("phone", MAC, at),
+        );
+        // After the replacement it can never swap back.
+        for n in 0..10 {
+            let later = at + Duration::from_secs(n * 30);
+            assert!(!admits_new_record(
+                &neigh(registered_addr, MAC, later),
+                "phone",
+                &registered,
+                &preferred,
+                1
+            ));
+            assert!(!admits_new_record(
+                &neigh(preferred_addr, MAC, later),
+                "phone",
+                &registered,
+                &preferred,
+                1
+            ));
+        }
+        assert_eq!(registered.len(), 1);
     }
 
     #[test]

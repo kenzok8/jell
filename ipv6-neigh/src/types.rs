@@ -45,15 +45,16 @@ pub(crate) fn parse_mac(s: &str) -> Option<[u8; 6]> {
     Some(out)
 }
 
-/// Whether a GUA neighbour is eligible for keepalive tracking.
+/// Whether a neighbour is eligible for keepalive tracking.
 ///
 /// Unlike DNS publication (REACHABLE only), keepalive tracks every NUD state in
 /// which the kernel still considers the device usable: a merely STALE/DELAY/
 /// PROBE device is alive, and dropping it would lose the unicast-NS fast path
-/// for a new-prefix GUA.  PERMANENT/NOARP entries are static admin state, while
-/// FAILED/INCOMPLETE/NONE carry no usable reachability.  FAILED notifications
-/// usually arrive without a link-layer address, hence the empty-MAC guard.
-pub(crate) fn should_track_gua(state: NeighbourState, mac: &str) -> bool {
+/// for a newly learned address.  PERMANENT/NOARP entries are static admin state,
+/// while FAILED/INCOMPLETE/NONE carry no usable reachability.  FAILED
+/// notifications usually arrive without a link-layer address, hence the
+/// empty-MAC guard.  Address-family admission is decided by the keepalive scope.
+pub(crate) fn should_track_neighbour(state: NeighbourState, mac: &str) -> bool {
     !mac.is_empty()
         && matches!(
             state,
@@ -179,31 +180,31 @@ mod tests {
     }
 
     #[test]
-    fn should_track_gua_accepts_live_states() {
+    fn should_track_neighbour_accepts_live_states() {
         for state in [
             NeighbourState::Reachable,
             NeighbourState::Stale,
             NeighbourState::Delay,
             NeighbourState::Probe,
         ] {
-            assert!(should_track_gua(state, "aa:bb:cc:dd:ee:ff"));
+            assert!(should_track_neighbour(state, "aa:bb:cc:dd:ee:ff"));
         }
     }
 
     #[test]
-    fn should_track_gua_rejects_empty_mac() {
+    fn should_track_neighbour_rejects_empty_mac() {
         for state in [
             NeighbourState::Reachable,
             NeighbourState::Stale,
             NeighbourState::Delay,
             NeighbourState::Probe,
         ] {
-            assert!(!should_track_gua(state, ""));
+            assert!(!should_track_neighbour(state, ""));
         }
     }
 
     #[test]
-    fn should_track_gua_rejects_dead_states() {
+    fn should_track_neighbour_rejects_dead_states() {
         for state in [
             NeighbourState::Failed,
             NeighbourState::Permanent,
@@ -211,7 +212,7 @@ mod tests {
             NeighbourState::Incomplete,
             NeighbourState::None,
         ] {
-            assert!(!should_track_gua(state, "aa:bb:cc:dd:ee:ff"));
+            assert!(!should_track_neighbour(state, "aa:bb:cc:dd:ee:ff"));
         }
     }
 }

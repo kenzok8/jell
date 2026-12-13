@@ -7,7 +7,7 @@ PKG_VERSION:=20251212
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
-PKG_SOURCE_URL:=https://releases.pagure.org/libosinfo/
+PKG_SOURCE_URL:=https://gitlab.com/api/v4/projects/libosinfo%2Fosinfo-db/packages/generic/release-assets/v$(PKG_VERSION)/
 PKG_HASH:=06379250c91306c98cb9726af44eae5909dfdd5449f90331e904ae1221d8d5e7
 
 PKG_MAINTAINER:=jjm2473 <jjm2473@gmail.com>
