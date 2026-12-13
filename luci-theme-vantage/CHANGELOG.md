@@ -7,6 +7,32 @@ packages are listed at
 <https://github.com/anothaDev/luci-theme-vantage/releases> and in the
 [signed repositories](https://anothadev.github.io/luci-theme-vantage/).
 
+## 1.3.7 - 2026-12-13
+
+- **Wired-only devices without wireless config** (#265,
+  [@ok8688](https://github.com/ok8688)). When OpenWrt serializes an
+  empty `ubus` table as `[]` over JSON-RPC (`luci.vantage wireless` on
+  a router with no radios, empty host hints, or an idle SSID's
+  `hostapd get_clients`), 1.3.5 rejected the array as a failed read,
+  leaving wired-only routers with `"Client list incomplete"` and a
+  Wi-Fi tab. Empty-array table replies now normalize to `{}` while
+  failed calls remain errors.
+- **Qualcomm IPQ60xx DSA WAN download rate and switch counters** (#266,
+  [@pxianghui](https://github.com/pxianghui)). `luci.vantage.ports` now
+  skips Linux's four leading DSA-core `ethtool -S` lines and recognizes
+  Qualcomm PPE's `rx_good_bytes` / `tx_bytes` hardware MIB pair. In
+  addition, a hardware-offloaded DSA uplink no longer switches its
+  statistics device to a conduit whose RX or TX byte counter is stuck
+  at zero while the DSA port itself counts traffic.
+- **Dashboard motion: lower browser CPU usage** (#263, #264,
+  [@Avinava](https://github.com/Avinava)). The network path's flow dots
+  now pause while the path is scrolled out of view and resume where they
+  stood when it returns. The status circle's ring, the Live beat and the
+  flow dots now run as native browser animations with stepped timing
+  (`steps()`, 20 steps a second) instead of being moved by a 20 Hz
+  script clock, removing thousands of main-thread style recalculations a
+  minute.
+
 ## 1.3.6 - 2026-12-12
 
 - **Radio spectrum on wide channels** (#259,
