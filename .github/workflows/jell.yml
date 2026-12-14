@@ -502,6 +502,9 @@ jobs:
           mv -f $pkg/Makefile $pkg/Makefile.k >/dev/null 2>&1 || true
         done
         sed -i 's/\r//g' luci-app-ua2f/Makefile
+        # duplicate same-name package (lean, PKG_RELEASE=16) shadows the
+        # top-level luci-app-adguardhome 1.0-r9 in feeds install; drop it
+        rm -rf other/luci-app-adguardhome
 
 
     - name: SSH connection to Actions
