@@ -1,0 +1,10 @@
+--- a/lean/polarssl/Makefile
++++ b/lean/polarssl/Makefile
+@@ -49,6 +49,7 @@ This package contains the PolarSSL library.
+ endef
+ 
+ CMAKE_OPTIONS += \
++	-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+ 	-DCMAKE_BUILD_TYPE:String="Release" \
+ 	-DUSE_SHARED_MBEDTLS_LIBRARY:Bool=ON \
+ 	-DENABLE_TESTING:Bool=OFF \

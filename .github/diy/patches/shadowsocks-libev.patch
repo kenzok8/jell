@@ -260,3 +260,14 @@
 - int get_mptcp(int enable);
 - 
 - #endif // _UTILS_H
+--- a/shadowsocks-libev/Makefile
++++ b/shadowsocks-libev/Makefile
+@@ -36,7 +36,7 @@ include $(INCLUDE_DIR)/cmake.mk
+ 
+ CMAKE_OPTIONS += \
+ 	-DWITH_STATIC=OFF \
+-	-DWITH_EMBEDDED_SRC=ON \
++	-DWITH_EMBEDDED_SRC=OFF \
+ 	-DWITH_DOC_MAN=OFF \
+ 	-DWITH_DOC_HTML=OFF \
+ 	-DCMAKE_BUILD_TYPE=Release \

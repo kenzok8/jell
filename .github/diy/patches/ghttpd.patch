@@ -1,0 +1,11 @@
+--- a/ghttpd/Makefile
++++ b/ghttpd/Makefile
+@@ -27,7 +27,7 @@ define Package/$(PKG_NAME)
+ 	CATEGORY:=Network
+ 	SUBMENU:=Web Servers/Proxies
+ 	TITLE:=ghttpd
+-	DEPENDS:=@(x86_64||aarch64||arm) +docker
++	DEPENDS:=@(x86_64||aarch64) +docker
+ 	URL:=https://github.com/Carseason/openwrt-packages
+ endef
+ 

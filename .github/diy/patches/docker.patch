@@ -1,24 +1,13 @@
 --- a/docker/Makefile
 +++ b/docker/Makefile
-@@ -1,14 +1,14 @@
- include $(TOPDIR)/rules.mk
- 
- PKG_NAME:=docker
--PKG_VERSION:=29.10.1
-+PKG_VERSION:=29.10.2
- PKG_RELEASE:=1
- 
- PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
- PKG_SOURCE_URL:=https://codeload.github.com/docker/cli/tar.gz/v$(PKG_VERSION)?
--PKG_HASH:=64701a1a4a2d3906f43809cd7b8636246e73432715d1fb279c35b18bca0e4b76
-+PKG_HASH:=484b866122bdd9a6487cba611b1dc8cd0fa1f5103555ea6fcfd313f3350b486b
+@@ -10,5 +10,5 @@
  PKG_BUILD_DIR:=$(BUILD_DIR)/cli-$(PKG_VERSION)
 -PKG_GIT_SHORT_COMMIT:=$(shell $(CURDIR)/git-short-commit.sh 'github.com/docker/cli' 'v$(PKG_VERSION)' '$(TMP_DIR)/git-short-commit/$(PKG_NAME)-$(PKG_VERSION)')
 +PKG_GIT_SHORT_COMMIT:=$(shell sh $(CURDIR)/git-short-commit.sh 'github.com/docker/cli' 'v$(PKG_VERSION)' '$(TMP_DIR)/git-short-commit/$(PKG_NAME)-$(PKG_VERSION)')
  
  PKG_MAINTAINER:=Gerard Ryan <G.M0N3Y.2503@gmail.com>
  PKG_LICENSE:=Apache-2.0
-@@ -37,6 +37,7 @@
+@@ -37,6 +37,7 @@ define Package/docker/description
  
  GO_PKG_INSTALL_EXTRA:=\
  	cli/compose/schema/data \
@@ -26,7 +15,7 @@
  	vendor/google.golang.org/protobuf/internal/editiondefaults/editions_defaults.binpb
  
  TAR_OPTIONS:=--strip-components 1 $(TAR_OPTIONS)
-@@ -48,7 +49,7 @@
+@@ -48,7 +49,7 @@ define Build/Prepare
  
  	# Verify PKG_GIT_SHORT_COMMIT
  	( \

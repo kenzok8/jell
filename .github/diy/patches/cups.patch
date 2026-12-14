@@ -1,16 +1,25 @@
 --- a/cups/Makefile
 +++ b/cups/Makefile
-@@ -165,6 +165,7 @@ define Build/Configure
- 		--without-perl \
- 		--without-python \
- 		--without-php \
-+		--without-tls \
- 		--enable-default-shared \
- 		--enable-shared \
- 		--enable-image \
---- a/cups/Makefile
-+++ b/cups/Makefile
-@@ -160,7 +160,7 @@ define Build/Configure
+@@ -17,6 +17,8 @@ PKG_MD5SUM:=524266752cf243c968921547b18ee594
+ 
+ TARGET_LDFLAGS+=-Wl,-rpath-link=$(STAGING_DIR)/usr/lib
+ 
++PKG_BUILD_DEPENDS:=libpng libjpeg-turbo
++
+ include $(INCLUDE_DIR)/package.mk
+ 
+ define Package/cups/Default
+@@ -28,7 +30,7 @@ define Package/cups
+ $(call Package/cups/Default)
+   SECTION:=net
+   CATEGORY:=Network
+-  DEPENDS:=+libcups +libcupsmime  +libcupscgi +libcupsppdc +libusb-1.0
++  DEPENDS:=+libcups +libcupsmime  +libcupscgi +libcupsppdc +libusb-1.0 +libpng +libjpeg
+   TITLE:=Common UNIX Printing System (daemon)
+ endef
+ 
+@@ -159,12 +161,13 @@ endef
+ define Build/Configure
  	$(call Build/Configure/Default, \
  		--with-cups-user="nobody" \
 -		--with-cups-group="nogroup" \
@@ -18,14 +27,18 @@
  		--with-system-groups="root" \
  		--with-pdftops="none" \
  		--without-perl \
---- a/cups/Makefile
-+++ b/cups/Makefile
-@@ -16,6 +16,8 @@
- PKG_MD5SUM:=524266752cf243c968921547b18ee594
- 
- TARGET_LDFLAGS+=-Wl,-rpath-link=$(STAGING_DIR)/usr/lib
-+
-+PKG_BUILD_DEPENDS:=libpng libjpeg-turbo
- 
- include $(INCLUDE_DIR)/package.mk
+ 		--without-python \
+ 		--without-php \
++		--without-tls \
+ 		--enable-default-shared \
+ 		--enable-shared \
+ 		--enable-image \
+@@ -184,7 +187,7 @@ define Build/Configure
+ 		--disable-gssapi \
+ 		--disable-tiff, \
+ 		UNAME="Linux" \
+-		LIBS="$(TARGET_LDFLAGS) -lz -lpng -ljpeg" \
++		LIBS="-L$(STAGING_DIR)/usr/lib $(TARGET_LDFLAGS) -lz -lpng -ljpeg" \
+ 	)
+ endef
  

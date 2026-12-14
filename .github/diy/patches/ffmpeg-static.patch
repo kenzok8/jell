@@ -1,0 +1,10 @@
+--- a/ffmpeg-static/Makefile
++++ b/ffmpeg-static/Makefile
+@@ -28,6 +28,7 @@ define Package/$(PKG_NAME)
+ 	SUBMENU:=
+ 	TITLE:=FFMPEG
+ 	URL:=https://github.com/Carseason/openwrt-packages
++	DEPENDS:=@(x86_64||aarch64)
+ endef
+ 
+ define Package/$(PKG_NAME)/description

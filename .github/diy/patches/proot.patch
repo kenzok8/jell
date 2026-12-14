@@ -1,0 +1,12 @@
+--- a/proot/Makefile
++++ b/proot/Makefile
+@@ -26,6 +26,9 @@ endef
+ define Build/Compile
+ 	$(MAKE) -C $(PKG_BUILD_DIR)/src \
+ 		CC=$(TARGET_CC) \
++		STRIP=$(TARGET_CROSS)strip \
++		OBJCOPY=$(TARGET_CROSS)objcopy \
++		OBJDUMP=$(TARGET_CROSS)objdump \
+ 		CFLAGS="$(TARGET_CFLAGS)" \
+ 		LDFLAGS="$(TARGET_LDFLAGS) -ltalloc -lpython$(PYTHON3_VERSION)" \
+ 		WITH_PYTHON=yes \

@@ -1,0 +1,11 @@
+--- a/luci-app-51ddns/Makefile
++++ b/luci-app-51ddns/Makefile
+@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
+ 
+ LUCI_TITLE:=LuCI for 51ddns
+ LUCI_DEPENDS:=+luci-base +51ddns-agent +curl +ca-bundle +flock
+-LUCI_EXTRA_DEPENDS:=51ddns-agent (>=0.6.7-1)
++LUCI_EXTRA_DEPENDS:=51ddns-agent (>=0.6.7)
+ LUCI_PKGARCH:=all
+ 
+ PKG_VERSION:=0.1.7

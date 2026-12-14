@@ -1,0 +1,15 @@
+--- a/antileech/Makefile
++++ b/antileech/Makefile
+@@ -11,7 +11,11 @@
+ PKG_SOURCE_DATE:=2021-12-05
+ PKG_SOURCE_URL:=https://github.com/persmule/amule-dlp.antiLeech.git
+ PKG_SOURCE_VERSION:=1f8cd41220523b8858be9dc79571d563a5269df7
+-PKG_MIRROR_HASH:=2864c3b05ac74d313914f62540528b8fb2ff99c31943a0cfa1f26e2adc3a88db
++ifeq ($(CONFIG_USE_APK),y)
++  PKG_MIRROR_HASH:=97628995551fcb2bb15241ff17061e2a5328ec70ae2d00aaa86fc5148aa91c08
++else
++  PKG_MIRROR_HASH:=2864c3b05ac74d313914f62540528b8fb2ff99c31943a0cfa1f26e2adc3a88db
++endif
+ 
+ PKG_FIXUP:=autoreconf
+ PKG_BUILD_DEPENDS:=libgd

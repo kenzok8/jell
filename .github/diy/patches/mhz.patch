@@ -1,0 +1,15 @@
+--- a/mhz/Makefile
++++ b/mhz/Makefile
+@@ -7,7 +7,11 @@
+ PKG_SOURCE_URL=https://github.com/wtarreau/mhz.git
+ PKG_SOURCE_DATE:=2025-07-26
+ PKG_SOURCE_VERSION:=512f63021f6f0cec8e5e13be744dba0b4704cfae
+-PKG_MIRROR_HASH:=1827af2ed7a3c6f4499f6aacafcb668c3efcb1274135dfa50fe5ffa3eca4e140
++ifeq ($(CONFIG_USE_APK),y)
++  PKG_MIRROR_HASH:=86e05738c7ec1f0f5ffef38af6bbce74637cf8592b5aea3056e6c9440cd6e235
++else
++  PKG_MIRROR_HASH:=1827af2ed7a3c6f4499f6aacafcb668c3efcb1274135dfa50fe5ffa3eca4e140
++endif
+ 
+ PKG_MAINTAINER:=Robert Marko <robimarko@gmail.com>
+ PKG_LICENSE:=MIT

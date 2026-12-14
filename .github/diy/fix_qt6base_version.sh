@@ -23,6 +23,7 @@ else
   sed -i "/^PKG_VERSION/i PKG_BUGFIX:=$BUGFIX" "$MK"
 fi
 sed -i "s/^PKG_HASH:=.*/PKG_HASH:=$HASH/" "$MK"
+sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=$(PKG_BASE).$(PKG_BUGFIX)/' "$MK"
 # 源码地址与 hash 对应的 tar.xz 镜像（codeload tar.gz 与 hash 不匹配）
 sed -i 's|^PKG_SOURCE:=.*|PKG_SOURCE:=qtbase-everywhere-src-$(PKG_VERSION).tar.xz|' "$MK"
 python3 - "$MK" <<'PYEOF'
@@ -31,7 +32,7 @@ p = sys.argv[1]
 t = open(p).read()
 url = ("PKG_SOURCE_URL:=https://mirrors.tencent.com/qt/archive/qt/$(PKG_BASE)/$(PKG_VERSION)/submodules/ \\\n"
        "\t\t  https://mirrors.aliyun.com/qt/archive/qt/$(PKG_BASE)/$(PKG_VERSION)/submodules/ \\\n"
-       "\t\t  http://download.qt-project.org/archive/qt/$(PKG_BASE)/$(PKG_VERSION)/submodules/")
+       "\t\t  https://download.qt.io/archive/qt/$(PKG_BASE)/$(PKG_VERSION)/submodules/")
 t = re.sub(r'^PKG_SOURCE_URL:=.*(?:\\\n.*)*', url, t, count=1, flags=re.M)
 open(p, 'w').write(t)
 PYEOF

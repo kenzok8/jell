@@ -1,0 +1,15 @@
+--- a/n2n/Makefile
++++ b/n2n/Makefile
+@@ -15,7 +15,11 @@
+ # (eg, the github action calculates the correct overrides for each build)
+ PKG_SOURCE_URL:=https://github.com/ntop/n2n
+ PKG_SOURCE_VERSION:=a6f94564f2d6aaad925254590329c274058a53e5
+-PKG_MIRROR_HASH:=02fbb0f6a0e98239d214449543b8ee40a20d149faaf19bea9c57bd2b5c91b992
++ifeq ($(CONFIG_USE_APK),y)
++  PKG_MIRROR_HASH:=f7e2b6f8ecb84f8b612870764f67324728825d4c3752a69fa6d66f082135625e
++else
++  PKG_MIRROR_HASH:=02fbb0f6a0e98239d214449543b8ee40a20d149faaf19bea9c57bd2b5c91b992
++endif
+ 
+ # Apply overrides from the build environment
+ ifdef N2N_PKG_SOURCE_URL
