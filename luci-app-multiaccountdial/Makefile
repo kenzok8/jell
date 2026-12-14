@@ -10,8 +10,8 @@ LUCI_TITLE:=multi account Virtual WAN config generator
 LUCI_PKGARCH:=all
 LUCI_DEPENDS:=+kmod-macvlan +luci-app-mwan3
 
-PKG_VERSION:=2.2-r2
-PKG_RELEASE:=1
+PKG_VERSION:=2.2
+PKG_RELEASE:=2
 
 define Package/luci-app-multiaccountdial/conffiles
 /etc/config/multiaccountdial

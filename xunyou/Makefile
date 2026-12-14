@@ -28,6 +28,7 @@ define Package/$(PKG_NAME)
 	CATEGORY:=Network
 	SUBMENU:=Web Servers/Proxies
 	TITLE:=xunyou
+	DEPENDS:=@(x86_64||aarch64)
 endef
 
 define Package/$(PKG_NAME)/description

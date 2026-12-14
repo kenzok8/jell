@@ -32,6 +32,8 @@ define Package/ympd/description
     MPD Web GUI - written in C, utilizing Websockets and Bootstrap/JS
 endef
 
+CMAKE_OPTIONS += -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+
 TARGET_CFLAGS += "-std=gnu99"
 TARGET_LDFLAGS += -lpthread -lmpdclient
 

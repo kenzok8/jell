@@ -2,8 +2,8 @@
 
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.0.0-r20240822
-PKG_RELEASE:=1
+PKG_VERSION:=1.0.0
+PKG_RELEASE:=20240822
 
 LUCI_TITLE:=LuCI support for Penpot
 LUCI_PKGARCH:=all

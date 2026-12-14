@@ -7,7 +7,7 @@ PKG_VERSION:=1.1.0
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
-PKG_SOURCE_URL:=https://distfiles.adelielinux.org/source/gcompat/
+PKG_SOURCE_URL:=https://sources.voidlinux.org/gcompat-$(PKG_VERSION)/ https://distfiles.adelielinux.org/source/gcompat/
 PKG_HASH:=4e8c9cbf0615f1ce5d56ce02d84ac9c0a3d38b5bed32e8e02e2105e9658c9d57
 
 PKG_MAINTAINER:=jjm2473 <jjm2473@gmail.com>

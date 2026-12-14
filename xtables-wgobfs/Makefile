@@ -44,6 +44,13 @@ CONFIGURE_ARGS+= \
 	--with-kbuild="$(LINUX_DIR)" \
 	--with-xtlibdir="/usr/lib/iptables" \
 
+define Build/Prepare
+	$(call Build/Prepare/Default)
+	if [ -f "$(LINUX_DIR)/include/linux/unaligned.h" ]; then \
+		$(SED) 's|<asm/unaligned.h>|<linux/unaligned.h>|g' $(PKG_BUILD_DIR)/src/chacha8.h; \
+	fi
+endef
+
 define Build/Compile
 	+$(MAKE) $(PKG_JOBS) -C $(PKG_BUILD_DIR) \
 		ARCH="$(LINUX_KARCH)" \

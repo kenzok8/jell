@@ -1,6 +1,7 @@
 #include "QMIThread.h"
 #include "query_pcie_mode.h"
 extern char *strndup(const char *__string, size_t __n);
+extern int get_private_gateway(char *outgateway);
 
 //2021-03-24 willa.liu@fibocom.com changed begin for support mantis 0071817
 //extern int *speed_arr;

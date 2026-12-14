@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 LUCI_TITLE:=iStoreNAS Login Page
 LUCI_DEPENDS:=+luci-theme-argon
-PKG_VERSION:=1.0.0-r1
+PKG_VERSION:=1.0.0
 PKG_RELEASE:=1
 
 include $(TOPDIR)/feeds/luci/luci.mk

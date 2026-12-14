@@ -71,6 +71,7 @@ Package/miniupnpd-nftables/conffiles = $(Package/miniupnpd/conffiles/Default)
 define Build/Prepare
 	$(call Build/Prepare/Default)
 	echo "$(VERSION_NUMBER)" | tr '() ' '_' >$(PKG_BUILD_DIR)/os.openwrt
+	$(SED) 's/arc4random_uniform(16384)/(random() \& 16383)/g' $(PKG_BUILD_DIR)/natpmp.c
 endef
 
 CONFIGURE_ARGS = \

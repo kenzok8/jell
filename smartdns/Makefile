@@ -87,6 +87,7 @@ ifneq ($(CONFIG_PACKAGE_smartdns-ui),)
 	$(eval $(Download/smartdns-webui))
 	mkdir -p $(PKG_BUILD_DIR)/smartdns-webui
 	zstdcat $(DL_DIR)/$(FILE) | tar -C $(PKG_BUILD_DIR)/smartdns-webui $(TAR_OPTIONS) --strip-components=1
+	$(SED) 's/context\.parsed\.x/(context.parsed.x ?? 0)/g' $(PKG_BUILD_DIR)/smartdns-webui/src/components/dashboard/overview/card-stream-linechart.tsx
 endif
 endef
 

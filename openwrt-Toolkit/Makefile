@@ -35,6 +35,7 @@ include $(INCLUDE_DIR)/cmake.mk
 TARGET_CFLAGS += $(FPIC)
 
 CMAKE_OPTIONS += \
+	-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 	-DPLATFORM_OPENWRT=ON
 
 # Note: GCC 4.6 and 4.8 dont have complete C++11 support

@@ -9,10 +9,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=cups
-PKG_VERSION:=2.3.3op2
+PKG_UPSTREAM_VERSION:=2.3.3op2
+PKG_VERSION:=2.3.3_p2
+PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_UPSTREAM_VERSION)
 PKG_RELEASE:=2
-PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION)-source.tar.gz
-PKG_SOURCE_URL:=https://github.com/OpenPrinting/cups/releases/download/v$(PKG_VERSION)
+PKG_SOURCE:=$(PKG_NAME)-$(PKG_UPSTREAM_VERSION)-source.tar.gz
+PKG_SOURCE_URL:=https://github.com/OpenPrinting/cups/releases/download/v$(PKG_UPSTREAM_VERSION)
 PKG_MD5SUM:=524266752cf243c968921547b18ee594
 
 TARGET_LDFLAGS+=-Wl,-rpath-link=$(STAGING_DIR)/usr/lib
@@ -30,7 +32,7 @@ define Package/cups
 $(call Package/cups/Default)
   SECTION:=net
   CATEGORY:=Network
-  DEPENDS:=+libcups +libcupsmime  +libcupscgi +libcupsppdc +libusb-1.0
+  DEPENDS:=+libcups +libcupsmime  +libcupscgi +libcupsppdc +libusb-1.0 +libpng +libjpeg
   TITLE:=Common UNIX Printing System (daemon)
 endef
 
@@ -161,7 +163,7 @@ endef
 define Build/Configure
 	$(call Build/Configure/Default, \
 		--with-cups-user="nobody" \
-		--with-cups-group="nogroup" \
+		--with-cups-group="$(shell id -gn)" \
 		--with-system-groups="root" \
 		--with-pdftops="none" \
 		--without-perl \
@@ -187,7 +189,7 @@ define Build/Configure
 		--disable-gssapi \
 		--disable-tiff, \
 		UNAME="Linux" \
-		LIBS="$(TARGET_LDFLAGS) -lz -lpng -ljpeg" \
+		LIBS="-L$(STAGING_DIR)/usr/lib $(TARGET_LDFLAGS) -lz -lpng -ljpeg" \
 	)
 endef
 

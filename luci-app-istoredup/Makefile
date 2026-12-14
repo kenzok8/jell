@@ -2,8 +2,8 @@
 
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.1.7-r20260804
-PKG_RELEASE:=1
+PKG_VERSION:=1.1.7
+PKG_RELEASE:=20260804
 
 LUCI_TITLE:=LuCI support for istoredup
 LUCI_PKGARCH:=all

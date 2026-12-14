@@ -7,7 +7,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=qBittorrent-static
-PKG_VERSION:=4.5.2_v2.0.8
+PKG_UPSTREAM_VERSION:=4.5.2_v2.0.8
+PKG_VERSION:=4.5.2.2.0.8
 PKG_RELEASE:=1
 PKG_RELEASE=1
 
@@ -29,7 +30,7 @@ ifeq ($(ARCH),arm)
 	PKG_ARCH:=armv7
 endif
 
-PKG_APK_VERSION:=$(subst _v,.,$(PKG_VERSION))-r$(PKG_RELEASE)
+PKG_APK_VERSION:=$(subst _v,.,$(PKG_UPSTREAM_VERSION))-r$(PKG_RELEASE)
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -51,7 +52,7 @@ define Package/qBittorrent-static/description
 endef
 
 define Download/qbittorrent
-  URL:=https://github.com/userdocs/qbittorrent-nox-static/releases/download/release-$(PKG_VERSION)
+  URL:=https://github.com/userdocs/qbittorrent-nox-static/releases/download/release-$(PKG_UPSTREAM_VERSION)
   URL_FILE:=$(PKG_ARCH)-qbittorrent-nox
   FILE:=qbittorrent-nox
   HASH:=skip

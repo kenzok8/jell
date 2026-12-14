@@ -19,6 +19,8 @@ PKG_BUILD_PARALLEL:=0
 
 include $(INCLUDE_DIR)/package.mk
 
+MAKE_FLAGS += EXTRACFLAGS="-D_GNU_SOURCE $(TARGET_CFLAGS)"
+
 define Package/speedtestc
 	SECTION:=net
 	CATEGORY:=Network

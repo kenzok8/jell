@@ -27,7 +27,7 @@ define Package/$(PKG_NAME)
 	CATEGORY:=Network
 	SUBMENU:=Web Servers/Proxies
 	TITLE:=ghttpd
-	DEPENDS:=@(x86_64||aarch64||arm) +docker +dockerd 
+	DEPENDS:=@(x86_64||aarch64) +docker +dockerd 
 	URL:=https://github.com/Carseason/openwrt-packages
 endef
 

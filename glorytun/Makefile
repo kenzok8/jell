@@ -42,6 +42,7 @@ define Package/$(PKG_NAME)/conffiles
 endef
 
 define Build/Configure
+	$(SED) 's/(defined(__ARM_NEON_FP) || defined(__aarch64__))/defined(__aarch64__)/g' $(PKG_BUILD_DIR)/mud/aegis256/aegis256.c
 	cd $(PKG_BUILD_DIR); \
 		$(AM_TOOL_PATHS) ./bootstrap.sh
 	$(call Build/Configure/Default)

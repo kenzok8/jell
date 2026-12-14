@@ -6,7 +6,7 @@ LUCI_TITLE:=LuCI support for 51DDNS remote access
 LUCI_URL:=https://github.com/21hkcloud/51ddns-openwrt
 LUCI_DESCRIPTION:=Configure and monitor the 51DDNS remote access agent.
 LUCI_DEPENDS:=+luci-base +51ddns-agent +curl +ca-bundle +flock
-LUCI_EXTRA_DEPENDS:=51ddns-agent (>=0.6.7-1)
+LUCI_EXTRA_DEPENDS:=51ddns-agent (>=0.6.7)
 LUCI_PKGARCH:=all
 
 PKG_VERSION:=0.1.7

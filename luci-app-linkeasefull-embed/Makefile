@@ -7,7 +7,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-linkeasefull-embed
-PKG_VERSION:=1.2.0-r3
+PKG_VERSION:=1.2.0.3
 PKG_RELEASE:=253
 
 PKG_BUILD_PARALLEL:=1

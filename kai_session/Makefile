@@ -30,7 +30,7 @@ define Package/$(PKG_NAME)
 	CATEGORY:=System
 	SUBMENU:=
 	TITLE:=KAI_SESSION
-	DEPENDS:=+libstdcpp
+	DEPENDS:=@(x86_64||aarch64) +libstdcpp
 	URL:=https://github.com/linkease/istore-ai-helper
 endef
 

@@ -5,17 +5,19 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=daed-next
-PKG_VERSION:=2023-12-02-102cb56
+PKG_UPSTREAM_VERSION:=2023-12-02-102cb56
+PKG_VERSION:=2023.12.02~102cb56
+PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_UPSTREAM_VERSION)
 CORE_VERSION:=core-$(shell date "+%Y-%m-%d")
 PKG_RELEASE:=1
 
-PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+PKG_SOURCE:=$(PKG_NAME)-$(PKG_UPSTREAM_VERSION).tar.gz
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_VERSION:=102cb562b6962b44c47f38092284d2ab2506a702
 PKG_SOURCE_URL:=https://github.com/daeuniverse/daed-revived-next.git
 PKG_MIRROR_HASH:=6a764307a04613e2b3da5a196b683d720d32f26dcd3076b1790ac8d0c9fcbe96
 
-PKG_BUILD_DIR=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)/wing
+PKG_BUILD_DIR=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_UPSTREAM_VERSION)/wing
 PKG_BUILD_DEPENDS:=golang/host bpf-headers
 PKG_BUILD_PARALLEL:=1
 PKG_USE_MIPS16:=0
@@ -26,7 +28,7 @@ GO_PKG_LDFLAGS:= \
 	-X '$(GO_PKG)/db.AppDescription=$(PKG_NAME) is a integration solution of dae, API and UI.'
 GO_PKG_LDFLAGS_X:= \
 	$(GO_PKG)/db.AppName=$(PKG_NAME) \
-	$(GO_PKG)/db.AppVersion=$(PKG_VERSION)-$(CORE_VERSION)
+	$(GO_PKG)/db.AppVersion=$(PKG_UPSTREAM_VERSION)-$(CORE_VERSION)
 GO_PKG_GCFLAGS:=-l=4
 
 include $(INCLUDE_DIR)/package.mk
@@ -60,23 +62,23 @@ define Package/daed-next/conffiles
 endef
 
 define Download/daed-next
-  URL:=https://github.com/QiuSimons/luci-app-daed-next/releases/download/daed-web-$(PKG_VERSION)/
-  URL_FILE:=daed-web-$(PKG_VERSION).squashfs
-  FILE:=daed-web-$(PKG_VERSION).squashfs
+  URL:=https://github.com/QiuSimons/luci-app-daed-next/releases/download/daed-web-$(PKG_UPSTREAM_VERSION)/
+  URL_FILE:=daed-web-$(PKG_UPSTREAM_VERSION).squashfs
+  FILE:=daed-web-$(PKG_UPSTREAM_VERSION).squashfs
   HASH:=skip
 endef
 
 define Build/Prepare
 	( \
-	$(TAR) --strip-components=1 -C $(PKG_BUILD_DIR)/../ -xzf $(DL_DIR)/$(PKG_NAME)-$(PKG_VERSION).tar.gz ; \
-	rm -rf $(PKG_BUILD_DIR) && git clone https://github.com/daeuniverse/dae-wing $(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)/wing ; \
+	$(TAR) --strip-components=1 -C $(PKG_BUILD_DIR)/../ -xzf $(DL_DIR)/$(PKG_NAME)-$(PKG_UPSTREAM_VERSION).tar.gz ; \
+	rm -rf $(PKG_BUILD_DIR) && git clone https://github.com/daeuniverse/dae-wing $(BUILD_DIR)/$(PKG_NAME)-$(PKG_UPSTREAM_VERSION)/wing ; \
 	rm -rf $(PKG_BUILD_DIR)/dae-core && git clone https://github.com/daeuniverse/dae $(PKG_BUILD_DIR)/dae-core ; \
 	rm -rf $(PKG_BUILD_DIR)/dae-core/control/kern/headers && git clone https://github.com/daeuniverse/dae_bpf_headers $(PKG_BUILD_DIR)/dae-core/control/kern/headers ; \
 	rm -rf $(PKG_BUILD_DIR)/dae-core/trace/kern/headers && git clone https://github.com/daeuniverse/dae_bpf_headers $(PKG_BUILD_DIR)/dae-core/trace/kern/headers ; \
 	pushd $(PKG_BUILD_DIR)/dae-core ; \
 	sed -i -e 's!default:"30s"!default:"600s"!g' -e 's!default:"HEAD"!default:"CONNECT"!g' -e 's!default:"dns.google.com:53,8.8.8.8,2001:4860:4860::8888"!default:"one.one.one.one:53,1.0.0.1,2606:4700:4700::1111"!g' -e 's!default:"http://cp.cloudflare.com,1.1.1.1,2606:4700:4700::1111"!default:"http://cp.cloudflare.com,1.0.0.1,2606:4700:4700::1111"!g' config/config.go ; \
 	popd ; \
-	pushd $(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)/wing ; \
+	pushd $(BUILD_DIR)/$(PKG_NAME)-$(PKG_UPSTREAM_VERSION)/wing ; \
 	wget -qO - https://github.com/daeuniverse/dae-wing/commit/ca0296173d36746335efed1923ff08c1300f7a61.patch | patch -p1 --forward || true ; \
 	popd ; \
 	)
@@ -120,7 +122,7 @@ define Package/daed-next/install
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/dae-wing $(1)/usr/bin/dae-wing
 
 	$(INSTALL_DIR) $(1)/usr/share/daed-next
-	$(INSTALL_DATA) $(DL_DIR)/daed-web-$(PKG_VERSION).squashfs $(1)/usr/share/daed-next/daed-web.squashfs
+	$(INSTALL_DATA) $(DL_DIR)/daed-web-$(PKG_UPSTREAM_VERSION).squashfs $(1)/usr/share/daed-next/daed-web.squashfs
 
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) $(CURDIR)/files/daed-next.config $(1)/etc/config/daed-next

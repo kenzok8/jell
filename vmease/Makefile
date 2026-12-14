@@ -29,6 +29,7 @@ define Package/$(PKG_NAME)
 	SUBMENU:=Web Servers/Proxies
 	TITLE:=VmEase - webvirtcloud helper
 	URL:=https://doc.linkease.com/zh/guide/istoreos/software/webvirtcloud.html
+	DEPENDS:=@(x86_64||aarch64)
 endef
 
 define Package/$(PKG_NAME)/description

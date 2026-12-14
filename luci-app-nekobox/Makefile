@@ -6,8 +6,9 @@ include $(TOPDIR)/rules.mk
 
 PKG_MAINTAINER:=Thaolga <https://github.com/Thaolga/luci-app-nekobox>
 PKG_NAME:=luci-app-nekobox
-PKG_VERSION:=2.0.9
-PKG_RELEASE:=rc14
+PKG_UPSTREAM_VERSION:=2.0.9
+PKG_VERSION:=2.0.9_rc14
+PKG_RELEASE:=1
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
 
@@ -34,7 +35,7 @@ define Build/Prepare
 	chmod 0755 $(PKG_BUILD_DIR)/root/etc/init.d/neko
 	chmod 0755 $(PKG_BUILD_DIR)/root/etc/neko/core/*
 	chmod 0755 $(PKG_BUILD_DIR)/root/etc/uci-defaults/99_neko
-	sed -i "s/0.0.0/$(PKG_VERSION)/g" $(PKG_BUILD_DIR)/root/etc/neko/core/neko
+	sed -i "s/0.0.0/$(PKG_UPSTREAM_VERSION)/g" $(PKG_BUILD_DIR)/root/etc/neko/core/neko
 endef
 
 define Build/Configure

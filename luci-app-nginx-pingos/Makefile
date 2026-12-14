@@ -25,7 +25,7 @@ define Package/$(PKG_NAME)
   TITLE:=PingOS server
   PKGARCH:=all
   URL:=https://pingos.io/
-  DEPENDS:=+libpcre +libopenssl +zlib +libpthread
+  DEPENDS:=+libopenssl +zlib +libpthread
 endef
 
 define Package/$(PKG_NAME)/conffiles
@@ -62,6 +62,7 @@ CONFIGURE_ARGS += \
 			--with-cc="$(TARGET_CC)" \
 			--with-cc-opt="$(TARGET_CPPFLAGS) $(TARGET_CFLAGS)" \
 			--with-ld-opt="$(TARGET_LDFLAGS)" \
+			--without-http_rewrite_module \
 			--without-http_upstream_zone_module
 
 define Package/$(PKG_NAME)/install

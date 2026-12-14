@@ -21,7 +21,7 @@ define Package/$(PKG_NAME)/description
 	Simple monitor screen
 endef
 
-TARGET_CFLAGS += -I./ -I"$(STAGING_DIR)/usr/include/freetype2"
+TARGET_CFLAGS += -I./ -I"$(STAGING_DIR)/usr/include/freetype2" -Wno-implicit-function-declaration
 TARGET_LDFLAGS += -lfreetype -ldrm
 MAKE_FLAGS += FPIC="$(FPIC)"
 

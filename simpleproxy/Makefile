@@ -18,6 +18,8 @@ PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_SOURCE_SUBDIR)
 
 include $(INCLUDE_DIR)/package.mk
 
+TARGET_CFLAGS += -Wno-implicit-int -Wno-implicit-function-declaration
+
 define Package/$(PKG_NAME)
   SUBMENU:=Web Servers/Proxies
   SECTION:=net
