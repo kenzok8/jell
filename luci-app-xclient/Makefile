@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-xclient
 PKG_VERSION:=2.1
-PKG_RELEASE:=3
+PKG_RELEASE:=1
 PKG_MAINTAINER:=xcode75
 	
 include $(INCLUDE_DIR)/package.mk

@@ -3,14 +3,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=filebrowser-q
-PKG_UPSTREAM_VERSION:=2.1.6-beta
 PKG_VERSION:=2.1.6_beta
 PKG_RELEASE:=1
 
-PKG_SOURCE:=$(PKG_NAME)-$(PKG_UPSTREAM_VERSION).tar.gz
-PKG_SOURCE_URL:=https://codeload.github.com/gtsteffaniak/filebrowser/tar.gz/v$(PKG_UPSTREAM_VERSION)?
+PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+PKG_SOURCE_URL:=https://codeload.github.com/gtsteffaniak/filebrowser/tar.gz/v$(PKG_VERSION)?
 PKG_HASH:=93ce1586fb3a5377352a32589a0132de26bbd213c09c6acdde0959d37de5605b
-PKG_BUILD_DIR:=$(BUILD_DIR)/filebrowser-$(PKG_UPSTREAM_VERSION)
+PKG_BUILD_DIR:=$(BUILD_DIR)/filebrowser-$(PKG_VERSION)
 
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
@@ -23,8 +22,8 @@ PKG_BUILD_FLAGS:=no-mips16
 GO_PKG:=github.com/gtsteffaniak/filebrowser/backend
 GO_PKG_BUILD_DIR:=$(PKG_BUILD_DIR)/backend
 GO_PKG_LDFLAGS_X:= \
-	$(GO_PKG)/internal/version.Version=v$(PKG_UPSTREAM_VERSION) \
-	$(GO_PKG)/internal/version.CommitSHA=v$(PKG_UPSTREAM_VERSION)
+	$(GO_PKG)/internal/version.Version=v$(PKG_VERSION) \
+	$(GO_PKG)/internal/version.CommitSHA=v$(PKG_VERSION)
 
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
@@ -65,8 +64,8 @@ define Build/Compile
 		go build \
 			-trimpath \
 			-ldflags="-w -s \
-				-X '$(GO_PKG)/internal/version.Version=v$(PKG_UPSTREAM_VERSION)' \
-				-X '$(GO_PKG)/internal/version.CommitSHA=v$(PKG_UPSTREAM_VERSION)'" \
+				-X '$(GO_PKG)/internal/version.Version=v$(PKG_VERSION)' \
+				-X '$(GO_PKG)/internal/version.CommitSHA=v$(PKG_VERSION)'" \
 			-o $(PKG_BUILD_DIR)/filebrowser . \
 	)
 endef

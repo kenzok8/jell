@@ -23,6 +23,31 @@ var DOT_STEP_MS = 50;
 function dotEasing(dur, rate) {
 	return 'steps(' + Math.max(2, Math.round(dur / rate / DOT_STEP_MS)) + ', jump-end)';
 }
+
+/* The dots of one wire (the whole trip is dur ms at speed 1) step together
+   with every other wire's: each step lasts exactly DOT_STEP_MS and starts on
+   a multiple of it on the page's clock, so the browser draws one frame for
+   all of them, twenty a second. Left at their own phases, a hundred dots
+   asked for a frame at nearly every refresh and the GPU did the work of the
+   smooth animation anyway. A wire with fewer steps than dots (the dots
+   would land on one another; not so with today's spacing) keeps its
+   phases, and a dot that is paused stays so (it is aligned when it plays). */
+function alignDots(anims, dur, rate) {
+	if (!(dur > 0) || !(rate > 0)) return;
+	var steps = Math.max(2, Math.round(dur / rate / DOT_STEP_MS)), stepMs = dur / steps;
+	var fit = steps >= anims.length, tl = typeof document !== 'undefined' ? document.timeline : null;
+	/* the grid instant just gone, not the nearest: a start in the future
+	   would leave a dot with a negative time, undrawn, until it came */
+	var now = tl && tl.currentTime != null ? Math.floor(tl.currentTime / DOT_STEP_MS) * DOT_STEP_MS : null;
+	anims.forEach(function(a) {
+		a.playbackRate = dur / (steps * DOT_STEP_MS);
+		if (a.effect && typeof a.effect.updateTiming === 'function') a.effect.updateTiming({ easing: 'steps(' + steps + ', jump-end)' });
+		if (!fit || now == null || a.playState === 'paused' || a.currentTime == null) return;
+		var at = Math.round(a.currentTime / stepMs) * stepMs;
+		a.currentTime = at;
+		a.startTime = now - at / a.playbackRate;
+	});
+}
 var icon = kit.icon;
 var svgRoot = kit.svgRoot;
 var svgPath = kit.svgPath;
@@ -973,11 +998,7 @@ var METHODS = {
 			if (g.dotsFor !== g.d) this.buildDots(g, speed);
 			else if (g.speed !== speed) {
 				/* the steps follow the speed: one every DOT_STEP_MS of wall time */
-				var rate = wires.rate(speed), easing = dotEasing(wires.trip(g.len), rate);
-				g.anims.forEach(function(a) {
-					a.playbackRate = rate;
-					if (a.effect && typeof a.effect.updateTiming === 'function') a.effect.updateTiming({ easing: easing });
-				});
+				alignDots(g.anims, wires.trip(g.len), wires.rate(speed));
 			}
 			g.speed = speed;
 		}
@@ -1008,6 +1029,7 @@ var METHODS = {
 			g.dots.push(dot);
 			g.anims.push(a);
 		}
+		alignDots(g.anims, dur, rate);
 		this.kickMotion();
 	},
 
@@ -1017,7 +1039,12 @@ var METHODS = {
 		/* stepped dots are paused for good: the clock moves them */
 		if (STEP_DOTS) return;
 		var go = this.motionOn !== false && this.pathSeen !== false, map = this.wireMap || {};
-		Object.keys(map).forEach(function(k) { map[k].anims.forEach(function(a) { if (go) a.play(); else a.pause(); }); });
+		Object.keys(map).forEach(function(k) {
+			var g = map[k];
+			g.anims.forEach(function(a) { if (go) a.play(); else a.pause(); });
+			/* playing starts from now: back onto the shared steps */
+			if (go && g.anims.length && g.len > 0) alignDots(g.anims, wires.trip(g.len), wires.rate(g.speed));
+		});
 	},
 
 	/* is the path in view (as the backdrop asks of its own box)? */

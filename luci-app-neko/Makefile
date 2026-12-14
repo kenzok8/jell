@@ -8,7 +8,7 @@ PKG_MAINTAINER:=nosignal <https://github.com/nosignals/neko>
 PKG_NAME:=luci-app-neko
 PKG_UPSTREAM_VERSION:=1.2.4-beta
 PKG_VERSION:=1.2.4_beta
-PKG_RELEASE:=850
+PKG_RELEASE:=1
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
 

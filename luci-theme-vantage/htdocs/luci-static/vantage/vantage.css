@@ -3858,3 +3858,9 @@ body[data-page="admin-system-filemanager"] .sort-button { border-color: var(--li
 	.vt-rail, .vt-flyout, .vt-topbar, .vt-tabs, .cbi-page-actions, .vt-foot, body.vt-auth .vt-shell::before { display: none !important; }
 	.vt-frame { margin: 0 !important; }
 }
+
+/* Forced colours (Windows high contrast): the system drops box-shadow and keeps one border
+   colour, so the border-and-ring focus of LuCI's fields shows nothing; an outline stays */
+@media (forced-colors: active) {
+	:is(input, select, textarea, .cbi-dropdown):focus-visible, .cbi-dropdown[open] { outline: .125rem solid CanvasText; outline-offset: .125rem; }
+}

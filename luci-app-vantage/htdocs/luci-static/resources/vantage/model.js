@@ -1805,9 +1805,44 @@ return baseclass.extend({
 			if (typeof d === 'string' && i.interface && !lans[d])
 				lans[d] = { name: String(i.interface), ipv4: arr(i['ipv4-address']).map(function(a) { return a && a.address ? a.address + '/' + a.mask : null; }).filter(Boolean) };
 		});
+		/* A bridge that does not filter by VLAN has its VLANs as 802.1q devices
+		   on it (br-lan.10), and its table gives no host a VLAN: every host
+		   was on the bridge's own network, and the addresses its hints gave
+		   it on the others were dropped as not that network's (#283). Of the
+		   networks of the bridge and of those devices, the one whose subnet
+		   holds the host's addresses, when exactly one does (kept per MAC:
+		   three places ask) */
+		var vlanLans = Object.create(null);
+		function vlanLan(h, mac) {
+			if (mac in vlanLans) return vlanLans[mac];
+			/* a device on the bridge: by the parent netifd names (a VLAN device of its own name), else by the name */
+			var family = Object.keys(lans).filter(function(k) {
+				var p = obj(devs[k]).parent, m = VLAN_DEV.exec(k);
+				return k === h.bridge || (typeof p === 'string' ? p === h.bridge : !!m && m[1] === h.bridge);
+			}), hit = null, many = false;
+			if (family.length > 1) arr(hintOf(mac).ipaddrs).forEach(function(ip) {
+				var best = -1, at = [];
+				if (!self.parseIPv4(ip)) return;
+				family.forEach(function(k) {
+					lans[k].ipv4.forEach(function(s) {
+						var p = s.split('/');
+						if (+p[1] < 8 || +p[1] < best || !self.ipv4InSubnet(ip, p[0], p[1])) return;
+						if (+p[1] > best) { best = +p[1]; at = []; }
+						if (at.indexOf(k) < 0) at.push(k);
+					});
+				});
+				if (at.length !== 1) return;
+				if (hit && hit !== at[0]) many = true;
+				hit = at[0];
+			});
+			return (vlanLans[mac] = hit && !many ? lans[hit] : null);
+		}
 		/* of a host on a network without a bridge: the network that made its device one */
-		function lanOf(h) { return h.bridge ? (h.vlan != null && lans[h.bridge + '.' + h.vlan]) || lans[h.bridge] || null : h.routed ? ownNets[h.port] || null : null; }
-		function wiredSubnets(mac) { var l = lanOf(fdb[mac]); return l && l.ipv4.length ? l.ipv4 : subnets; }
+		function lanOf(h, mac) {
+			if (!h.bridge) return h.routed ? ownNets[h.port] || null : null;
+			return (h.vlan != null && lans[h.bridge + '.' + h.vlan]) || (h.vlan == null && vlanLan(h, mac)) || lans[h.bridge] || null;
+		}
+		function wiredSubnets(mac) { var l = lanOf(fdb[mac], mac); return l && l.ipv4.length ? l.ipv4 : subnets; }
 		wiredMacs.forEach(function(mac) { everyone.push({ mac: mac, ips: self.hintAddrs(hintOf(mac), wiredSubnets(mac)) }); });
 		/* The entries the paired access points' reports add (below) are
 		   parties to the mDNS names too: every MAC they list that this
@@ -1942,7 +1977,7 @@ return baseclass.extend({
 			if (u !== n) carrier[u] = true;
 		});
 		var wired = wiredMacs.map(function(mac) {
-			var h = fdb[mac], d = devs[h.port], hint = hintOf(mac), ips = self.hintAddrs(hint, wiredSubnets(mac));
+			var h = fdb[mac], d = devs[h.port], hint = hintOf(mac), ips = self.hintAddrs(hint, wiredSubnets(mac)), lan = lanOf(h, mac);
 			/* behind a switch VLAN the port's own link is the CPU's: the
 			   host's is a switch port's, known when only one has a link */
 			var sw = self.switchOf(raw.switches, raw.switchState, h.port);
@@ -1970,7 +2005,7 @@ return baseclass.extend({
 				   VLAN on eth0, #178): the port's traffic is not its own, though
 				   it is alone there */
 				mixed: !!h.routed && !!carrier[h.port],
-				network: lanOf(h) ? lanOf(h).name : null,
+				network: lan ? lan.name : null,
 				vlan: h.vlan,
 				seen: h.seen,
 				peers: perPort[h.port],
