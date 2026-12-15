@@ -547,13 +547,14 @@ return baseclass.extend({
 		var ports = arr(sw.ports).slice(0, 64).map(obj).filter(function(p) { return finite(p.num) && p.num >= 0 && p.num < 64; }).map(function(p) {
 			var s = byNum[p.num], role = typeof p.role === 'string' && /^[a-z0-9]{1,16}$/.test(p.role) ? p.role.toUpperCase() : null;
 			var link = known ? !!(s && s.link === true) : null;
+			var boardLabel = role && finite(p.index) ? role + ' ' + p.index : null;
 			if (link) up++;
 			return {
 				num: p.num,
 				alone: p.vlans === 1,
 				/* "LAN 2" where board.json numbers the ports by role, else
 				   swconfig's own number: four "LAN" would tell them apart */
-				label: role && finite(p.index) ? role + ' ' + p.index : _('Port %d').format(p.num),
+				label: boardLabel || _('Port %d').format(p.num), boardLabel: boardLabel,
 				link: link,
 				speed: link && finite(s.speed) && s.speed > 0 ? { mbps: s.speed, duplex: s.duplex === true ? 'full' : s.duplex === false ? 'half' : null } : null
 			};
@@ -1738,7 +1739,18 @@ return baseclass.extend({
 			var mac = macOf(hop, l3);
 			return mac ? linePort(mac, l3) : null;
 		}, kernel).slice(0, MAX_LINES))) : [];
-		uplinks.forEach(function(u) { u.minus = self.lineVlans(u, devs, raw.ifaces); u.chip = self.lineChip(u, raw.switches); });
+		uplinks.forEach(function(u) {
+			u.minus = self.lineVlans(u, devs, raw.ifaces);
+			u.chip = self.lineChip(u, raw.switches);
+			var sw = self.switchOf(raw.switches, raw.switchState, u.dev) ||
+				self.switchOf(raw.switches, raw.switchState, u.statsDev);
+			if (!sw) return;
+
+			/* The VLAN inherits the CPU-facing speed. Only one known member
+			   identifies an external port, and its label must come from the board. */
+			var port = sw.ports.length === 1 ? sw.ports[0] : null;
+			u.portLink = { dev: (port && port.boardLabel) || u.dev, speed: port ? port.speed : null };
+		});
 		/* hosts on a network without a bridge (#178: `lan` set on eth0
 		   itself): the neighbours the kernel had confirmed on its device
 		   (luci.vantage wired's `neighbours`), wired hosts on that device,

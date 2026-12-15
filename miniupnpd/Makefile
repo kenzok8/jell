@@ -8,12 +8,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=miniupnpd
-PKG_VERSION:=2.3.12
+PKG_VERSION:=2.3.13
 PKG_RELEASE:=2
 
 PKG_SOURCE_URL:=https://github.com/miniupnp/miniupnp/releases/download/miniupnpd_$(subst .,_,$(PKG_VERSION))
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
-PKG_HASH:=7fefe64e8a2135230b8ec85a6dae89852de9f97265014c284bb41edadab4d895
+PKG_HASH:=59d9a9437dd2188993b40bd1c26e913930b9ff10056acd66d7293842b68250fe
 
 PKG_MAINTAINER:=
 PKG_LICENSE:=BSD-3-Clause

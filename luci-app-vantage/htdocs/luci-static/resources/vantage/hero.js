@@ -71,6 +71,37 @@ function kindIcon(name) {
 	return E('span', { 'class': 'vt-node-kind' }, [ icon(name, 'vt-ico-sm') ]);
 }
 
+/* The same label straddles every uplink wire; only the main one can have a tunnel. */
+function linkLabel(line, tunnel) {
+	line.dnVal = E('b'); line.dnUnit = E('small');
+	line.upVal = E('b'); line.upUnit = E('small');
+	line.linkMeta = E('span', { 'class': 'vt-link-meta' });
+	var below = [
+		E('span', { 'class': 'vt-link-rate vt-link-up' }, [ icon('up'), line.upVal, line.upUnit ]),
+		line.linkMeta
+	];
+	if (tunnel) below.push(tunnel);
+	return E('div', { 'class': 'vt-link-label' }, [
+		E('span', { 'class': 'vt-link-rate vt-link-down' }, [ icon('down'), line.dnVal, line.dnUnit ]),
+		E('span', { 'class': 'vt-link-below' }, below)
+	]);
+}
+
+function paintLinkLabel(label, line, rate) {
+	var down = rate ? fmt.bitsParts(rate.rx) : null, up = rate ? fmt.bitsParts(rate.tx) : null;
+	txt(label.dnVal, down ? down.v : fmt.DASH);
+	txt(label.dnUnit, down ? down.u : '');
+	txt(label.upVal, up ? up.v : fmt.DASH);
+	txt(label.upUnit, up ? up.u : '');
+	var link = line && (line.portLink || line), speed = link && link.speed, tag = '';
+	if (speed) {
+		tag = speed.mbps >= 1000 ? (speed.mbps / 1000) + 'G' : speed.mbps + 'M';
+		if (speed.duplex === 'full') tag += ' FD';
+		if (speed.duplex === 'half') tag += ' HD';
+	}
+	txt(label.linkMeta, link ? [ link.dev, tag ].filter(Boolean).join(' · ') : _('no uplink'));
+}
+
 var METHODS = {
 	/* ------------------------------------------------------------- hero */
 
@@ -251,15 +282,17 @@ var METHODS = {
 			])
 		]);
 		h.lines = extra.map(function(x) {
-			/* its rates as two items, so a narrow node wraps them rather than cut them */
-			var ln = { id: x.iface, kicker: span('vt-node-name'), title: span('vt-node-title'), dn: E('span'), up: E('span') };
+			var ln = { id: x.iface, kicker: span('vt-node-name'), title: span('vt-node-title') };
 			ln.el = E('button', { 'type': 'button', 'class': 'vt-node vt-node-gw vt-node-line', 'click': function() { self.openDrawer('uplink', ln.id); } }, [
 				E('span', { 'class': 'vt-node-ico' }, [ icon('globe') ]),
-				E('span', { 'class': 'vt-node-body' }, [ E('span', { 'class': 'vt-node-kicker' }, [ ln.kicker ]), ln.title, E('span', { 'class': 'vt-node-sub vt-node-rates vt-tn' }, [ ln.dn, ln.up ]) ])
+				E('span', { 'class': 'vt-node-body' }, [ E('span', { 'class': 'vt-node-kicker' }, [ ln.kicker ]), ln.title ])
 			]);
+			ln.link = linkLabel(ln);
 			return ln;
 		});
-		h.linesEl = extra.length ? E('div', { 'class': 'vt-lines' }, h.lines.map(function(ln) { return ln.el; })) : null;
+		var cells = [];
+		h.lines.forEach(function(ln) { cells.push(ln.el, ln.link); });
+		h.linesEl = cells.length ? E('div', { 'class': 'vt-lines' }, cells) : null;
 		/* paired access points: their branches and the rows at the ends
 		   need the room (app.css, all under vt-path-mesh: without one the
 		   path is as it was). On an access point the others are its
@@ -268,18 +301,10 @@ var METHODS = {
 		h.compact = this.pathForm === 'compact';
 		setClass(path, 'vt-path' + (extra.length ? ' vt-path-lines' : '') + (mesh ? ' vt-path-mesh' : '') + (sib ? ' vt-path-sib' : '') + (h.compact ? ' vt-path-compact' : ''));
 
-		h.dnVal = E('b'); h.dnUnit = E('small'); h.upVal = E('b'); h.upUnit = E('small'); h.linkMeta = span('vt-link-meta');
 		/* a full-tunnel VPN over the line: named on the link it runs through */
 		h.tunName = span('vt-link-tunnel-name'); h.tunProto = span('vt-link-tunnel-proto');
 		h.tunnel = E('span', { 'class': 'vt-link-tunnel', 'hidden': '' }, [ icon('lock'), h.tunName, h.tunProto ]);
-		h.link = E('div', { 'class': 'vt-link-label' }, [
-			E('span', { 'class': 'vt-link-rate vt-link-down' }, [ icon('down'), h.dnVal, h.dnUnit ]),
-			E('span', { 'class': 'vt-link-below' }, [
-				E('span', { 'class': 'vt-link-rate vt-link-up' }, [ icon('up'), h.upVal, h.upUnit ]),
-				h.linkMeta,
-				h.tunnel
-			])
-		]);
+		h.link = linkLabel(h, h.tunnel);
 
 		h.apKicker = span('vt-node-kicker'); h.apTitle = span('vt-node-title'); h.apAddr = span('vt-node-addr vt-mono'); h.apUp = span('vt-node-sub');
 		/* its other addresses: a label that counts them and opens to list
@@ -299,7 +324,7 @@ var METHODS = {
 
 		h.branches = E('div', { 'class': 'vt-branches' });
 		h.watch = [ path, h.gw, h.link, h.ap, h.branches ];
-		h.lines.forEach(function(ln) { h.watch.push(ln.el); });
+		h.lines.forEach(function(ln) { h.watch.push(ln.el, ln.link); });
 		/* a port with wired hosts: the Wired node's, or a network's own,
 		   whose traffic is the network's, on the node it hangs from */
 		function portNode(p, own) {
@@ -461,11 +486,7 @@ var METHODS = {
 		if (own && up.gateway) setTitle(h.gw, _('Gateway %s').format(up.gateway));
 		else if (h.gw.getAttribute('title') != null) h.gw.removeAttribute('title');
 
-		txt(h.dnVal, upR ? fmt.bitsParts(upR.rx).v : fmt.DASH);
-		txt(h.dnUnit, upR ? fmt.bitsParts(upR.rx).u : '');
-		txt(h.upVal, upR ? fmt.bitsParts(upR.tx).v : fmt.DASH);
-		txt(h.upUnit, upR ? fmt.bitsParts(upR.tx).u : '');
-		txt(h.linkMeta, up ? [ up.dev, up.speed ? (up.speed.mbps >= 1000 ? (up.speed.mbps / 1000) + 'G' : up.speed.mbps + 'M') + (up.speed.duplex === 'full' ? ' FD' : up.speed.duplex === 'half' ? ' HD' : '') : null ].filter(Boolean).join(' · ') : _('no uplink'));
+		paintLinkLabel(h, up, upR);
 		var tun = up && up.tunnel, tunR = tun ? st.devRates[tun.dev] : null;
 		if (h.tunnel.hidden !== !tun) h.tunnel.hidden = !tun;
 		txt(h.tunName, tun ? tun.iface : '');
@@ -491,14 +512,12 @@ var METHODS = {
 		h.lines.forEach(function(ln) {
 			var x = lines[ln.id], r = x ? model.lineRate(x, st.devRates) : null;
 			if (!x) return;
-			var addr = lineAddr(x);
-			setTitle(ln.el, [ x.iface, x.dev, x.speed ? model.speedLabel(x.speed) : null, addr && x.gateway ? _('Gateway %s').format(x.gateway) : null ].filter(Boolean).join(' · '));
+			var addr = lineAddr(x), link = x.portLink || x;
+			setTitle(ln.el, [ x.iface, link.dev, link.speed ? model.speedLabel(link.speed) : null, addr && x.gateway ? _('Gateway %s').format(x.gateway) : null ].filter(Boolean).join(' · '));
 			setClass(ln.el, 'vt-node vt-node-gw vt-node-line' + (x.carrier === false ? ' vt-node-off' : ''));
 			txt(ln.kicker, x.iface);
 			txt(ln.title, addr || x.gateway || x.l3dev);
-			var p = r && !(r.rx === 0 && r.tx === 0) ? fmt.rateParts(r.rx, r.tx) : null;
-			txt(ln.dn, p ? '↓ ' + p.dn : r ? _('idle') : fmt.DASH);
-			txt(ln.up, p ? '↑ ' + p.up + (p.unit ? ' ' + p.unit : '') : '');
+			paintLinkLabel(ln, x, r);
 			ln.active = !!(r && r.rx + r.tx > 50e3);
 			ln.rate = r ? r.rx + r.tx : 0;
 		});

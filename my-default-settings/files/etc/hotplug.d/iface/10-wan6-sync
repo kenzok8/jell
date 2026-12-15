@@ -1,0 +1,15 @@
+#!/bin/sh
+
+[ "$INTERFACE" = "wan" ] || exit 0
+[ "$ACTION" = "ifup" ] || exit 0
+[ -f /lib/network/zz_wan6_sync.sh ] || exit 0
+
+. /lib/network/zz_wan6_sync.sh
+
+prev_dis="$(uci -q get network.wan6.disabled)"
+sync_wan6_with_wan
+curr_dis="$(uci -q get network.wan6.disabled)"
+
+if [ "$prev_dis" != "$curr_dis" ]; then
+	ubus call network reload >/dev/null 2>&1 &
+fi

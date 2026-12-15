@@ -948,10 +948,13 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-path-lines > .vt-link-label { grid-area: 2 / 2; }
 .vt-app .vt-path-lines > .vt-node-ap { grid-area: 2 / 3; }
 .vt-app .vt-path-lines > .vt-branches { grid-area: 1 / 4 / -1 / 5; }
-.vt-app .vt-lines { grid-area: 3 / 1; align-self: start; display: flex; flex-direction: column; gap: .75rem; padding: .875rem 0 .375rem; min-width: 0; }
+.vt-app .vt-lines {
+	grid-area: 3 / 1 / 4 / 3; align-self: start; display: grid;
+	grid-template-columns: minmax(9.375rem, 3fr) minmax(5.625rem, 2fr);
+	grid-template-columns: subgrid;
+	row-gap: .75rem; padding: .875rem 0 .375rem; min-width: 0;
+}
 .vt-app .vt-lines > .vt-node { align-self: stretch; }
-.vt-app .vt-node-rates { flex-wrap: wrap; column-gap: .3em; row-gap: 0; }
-.vt-app .vt-node-rates > span:empty { display: none; }
 /* a line's name ellipsized; the tag goes under it when they don't fit */
 .vt-app .vt-node-kicker-tag { flex-wrap: wrap; row-gap: .125rem; }
 .vt-app .vt-node-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1065,8 +1068,9 @@ html[data-darkmode="true"] .vt-app {
 	.vt-app .vt-path-lines { grid-template-rows: none; }
 	.vt-app .vt-path-lines > .vt-node-gw, .vt-app .vt-path-lines > .vt-link-label, .vt-app .vt-path-lines > .vt-node-ap,
 	.vt-app .vt-path-lines > .vt-branches, .vt-app .vt-lines { grid-area: auto; }
-	.vt-app .vt-lines { gap: .5rem; padding: 0 0 0 2.125rem; }
-	.vt-app .vt-lines > .vt-node { align-self: flex-start; min-width: min(12.5rem, 100%); max-width: 100%; }
+	.vt-app .vt-lines { grid-template-columns: minmax(0, 1fr); gap: .5rem; padding: 0 0 0 2.125rem; }
+	.vt-app .vt-lines > .vt-node { justify-self: start; min-width: min(12.5rem, 100%); max-width: 100%; }
+	.vt-app .vt-lines > .vt-link-label { padding-inline-start: .625rem; }
 	.vt-app .vt-path-mesh .vt-branch-ssids .vt-node { max-width: none; }
 }
 
@@ -1191,15 +1195,17 @@ html[data-darkmode="true"] .vt-app {
 @container vthero (width <= 63.75rem) {
 	.vt-app .vt-path.vt-path-compact { grid-template-columns: minmax(0, 1fr); gap: .75rem; min-height: 0; }
 	.vt-app .vt-path.vt-path-compact > .vt-node-gw, .vt-app .vt-path.vt-path-compact > .vt-node-ap { justify-self: start; min-width: min(13.75rem, 100%); max-width: 100%; }
-	.vt-app .vt-path.vt-path-compact > .vt-link-label { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .625rem; justify-content: flex-start; padding: 0 0 0 2.75rem; }
-	.vt-app .vt-path.vt-path-compact > .vt-link-label > * { align-self: center; }
+	.vt-app .vt-path.vt-path-compact .vt-link-label { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .625rem; justify-content: flex-start; padding: 0 0 0 2.75rem; }
+	.vt-app .vt-path.vt-path-compact .vt-link-label > * { align-self: center; }
 	.vt-app .vt-path.vt-path-compact > .vt-branches { padding-left: 2.125rem; }
 	.vt-app .vt-path.vt-path-compact.vt-path-lines { grid-template-rows: none; }
 	.vt-app .vt-path.vt-path-compact.vt-path-lines > .vt-node-gw, .vt-app .vt-path.vt-path-compact.vt-path-lines > .vt-link-label,
 	.vt-app .vt-path.vt-path-compact.vt-path-lines > .vt-node-ap, .vt-app .vt-path.vt-path-compact.vt-path-lines > .vt-branches,
 	.vt-app .vt-path.vt-path-compact .vt-lines { grid-area: auto; }
-	.vt-app .vt-path.vt-path-compact .vt-lines { gap: .5rem; padding: 0 0 0 2.125rem; }
-	.vt-app .vt-path.vt-path-compact .vt-lines > .vt-node { align-self: flex-start; min-width: min(12.5rem, 100%); max-width: 100%; }
+	.vt-app .vt-path.vt-path-compact .vt-lines { grid-template-columns: minmax(0, 1fr); gap: .5rem; padding: 0 0 0 2.125rem; }
+	.vt-app .vt-path.vt-path-compact .vt-lines > .vt-node { justify-self: start; min-width: min(12.5rem, 100%); max-width: 100%; }
+	/* The group already adds 2.125rem, so both rates start 2.75rem in. */
+	.vt-app .vt-path.vt-path-compact .vt-lines > .vt-link-label { padding-inline-start: .625rem; }
 }
 
 /* ------------------------------------------------------------ 6. system */

@@ -73,6 +73,7 @@ if [ "$version" -lt 1 ]; then
 		set dhcp._ta.ip='203.107.6.88'
 		set dhcp._ta.comments='time.android'
 		set firewall.@defaults[0].flow_offloading='0'
+		del network.wan.norelease
 	EOF
 
 	(echo root; echo root) | passwd root >/dev/null 2>&1
@@ -124,13 +125,14 @@ if command -v nginx >/dev/null 2>&1; then
 		set nginx.default_server.access_log='off; # logd openwrt'
 	EOF
 	if [ -f /etc/nginx/conf.d/luci.locations ]; then
-		grep -q 'uwsgi_read_timeout' /etc/nginx/conf.d/luci.locations || sed -i '/include uwsgi_params;/a\\t\tuwsgi_read_timeout 300s;' /etc/nginx/conf.d/luci.locations
-		grep -q 'ubus_script_timeout' /etc/nginx/conf.d/luci.locations || sed -i '/ubus_parallel_req/a\        ubus_script_timeout 600;' /etc/nginx/conf.d/luci.locations
-	fi
+    sed -i 's/ubus_parallel_req [0-9]\+;/ubus_parallel_req 1;/' /etc/nginx/conf.d/luci.locations
+    grep -q 'uwsgi_read_timeout' /etc/nginx/conf.d/luci.locations || sed -i '/include uwsgi_params;/a\\t\tuwsgi_read_timeout 300s;' /etc/nginx/conf.d/luci.locations
+    grep -q 'ubus_script_timeout' /etc/nginx/conf.d/luci.locations || sed -i '/ubus_parallel_req/a\        ubus_script_timeout 300;' /etc/nginx/conf.d/luci.locations
+fi
 
 	if [ -f /etc/nginx/uci.conf.template ]; then
 		sed -i -e 's/128M/3072M/' -e 's/2 1k/4 512k/' /etc/nginx/uci.conf.template
-		grep -q 'client_body_buffer_size' /etc/nginx/uci.conf.template || sed -i '/large_client_header_buffers/a\\tclient_body_buffer_size 128K;' /etc/nginx/uci.conf.template
+		grep -q 'client_body_buffer_size' /etc/nginx/uci.conf.template || sed -i '/large_client_header_buffers/a\\tclient_body_buffer_size 512K;' /etc/nginx/uci.conf.template
 	fi
 fi
 
@@ -139,6 +141,9 @@ for ini in /etc/uwsgi/vassals/luci-*.ini; do
 	[ -f "$ini" ] && ! grep -q 'cgi-timeout' "$ini" && echo "cgi-timeout = 500" >> "$ini"
 done
 sed -i 's/limit-as = 1000/limit-as = 5000/g' /etc/uwsgi/vassals/luci-webui.ini 2>/dev/null
+if [ -f /etc/uwsgi/emperor.ini ] && ! grep -q '^logger =' /etc/uwsgi/emperor.ini; then
+    printf "plugin = syslog\nlogger = syslog:uwsgi-emperor\n" >> /etc/uwsgi/emperor.ini
+fi
 
 modprobe xt_FULLCONENAT >/dev/null 2>&1 || modprobe nft_fullcone >/dev/null 2>&1 || {
 	iptables -L -t nat 2>/dev/null | grep -q 'FULLCONENAT' || \
