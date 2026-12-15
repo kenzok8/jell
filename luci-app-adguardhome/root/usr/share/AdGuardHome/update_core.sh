@@ -28,11 +28,11 @@ check_already_running(){
 
 check_wgetcurl(){
 	if which curl >/dev/null 2>&1; then
-		downloader="curl -L -k --retry 2 --connect-timeout 20 -o"
+		downloader="curl -L --retry 2 --connect-timeout 20 -o"
 		return 0
 	fi
 	if which wget-ssl >/dev/null 2>&1; then
-		downloader="wget-ssl --no-check-certificate -t 2 -T 20 -O"
+		downloader="wget-ssl -t 2 -T 20 -O"
 		return 0
 	fi
 
@@ -71,31 +71,31 @@ detect_arch(){
 	Archt="$(get_arch)"
 
 	case "$Archt" in
-	i386|i686|i386|x86)
+	i386*|i686|x86)
 		Arch="386"
 		;;
 	x86_64|x86-64|amd64)
 		Arch="amd64"
 		;;
-	mipsel|mipsle)
+	mipsel*|mipsle*)
 		Arch="mipsle"
 		;;
-	mips64el|mips64le)
+	mips64el*|mips64le*)
 		Arch="mips64le"
 		;;
-	mips)
+	mips|mips_*)
 		Arch="mips"
 		;;
-	mips64)
+	mips64|mips64_*)
 		Arch="mips64"
 		;;
-	arm|armv7*|armv8*)
+	arm|arm_*|armv7*|armv8*)
 		Arch="arm"
 		;;
 	armeb)
 		Arch="armeb"
 		;;
-	aarch64|arm64)
+	aarch64*|arm64)
 		Arch="arm64"
 		;;
 	*)
@@ -196,14 +196,14 @@ fetch_upx(){
 	Archt_upx="$(get_arch)"
 
 	case "$Archt_upx" in
-	i386|i686|x86|i386)  Arch="i386";;
+	i386*|i686|x86)  Arch="i386";;
 	x86_64|x86-64|amd64) Arch="amd64";;
-	mipsel|mipsle)       Arch="mipsel";;
-	mips64el|mips64le)   Arch="mipsel";;
-	mips)                 Arch="mips";;
-	mips64)               Arch="mips";;
-	arm|armv7*|armv8*)   Arch="arm";;
-	aarch64|arm64)        Arch="arm64";;
+	mipsel*|mipsle*)       Arch="mipsel";;
+	mips64el*|mips64le*)   Arch="mipsel";;
+	mips|mips_*)          Arch="mips";;
+	mips64|mips64_*)     Arch="mips";;
+	arm|arm_*|armv7*|armv8*)   Arch="arm";;
+	aarch64*|arm64)        Arch="arm64";;
 	*)
 		echo "upx：不支持的架构 $Archt_upx"
 		return 1
@@ -229,6 +229,28 @@ fetch_upx(){
 
 	[ ! -x "/tmp/upx-${upx_ver_nov}-${Arch}_linux/upx" ] && { echo "upx 解压失败"; return 1; }
 	rm -f "$UPX_TGZ"
+}
+
+verify_checksum(){
+	# $1 = downloaded tarball path; verify against official checksums.txt
+	local file="$1" name="${1##*/}" sums expected actual
+	sums="/tmp/AdGuardHomeupdate/checksums.txt"
+	if ! $downloader "$sums" "https://github.com/AdguardTeam/AdGuardHome/releases/download/${latest_ver}/checksums.txt" >/dev/null 2>&1 || [ ! -s "$sums" ]; then
+		echo "错误：下载 checksums.txt 失败，拒绝安装未校验包"
+		return 1
+	fi
+	expected="$(grep -E "[[:space:]]\*?${name}$" "$sums" | awk '{print $1}' | head -1)"
+	if [ -z "$expected" ]; then
+		echo "错误：checksums.txt 中找不到 $name，拒绝安装"
+		return 1
+	fi
+	actual="$(sha256sum "$file" 2>/dev/null | awk '{print $1}')"
+	if [ -z "$actual" ] || [ "$actual" != "$expected" ]; then
+		echo "错误：sha256 校验失败（期望 $expected，实际 ${actual:-无}），拒绝安装"
+		return 1
+	fi
+	echo "sha256 校验通过"
+	return 0
 }
 
 update_core(){
@@ -277,6 +299,10 @@ update_core(){
 
 	if [ -z "$success" ]; then
 		echo "错误：所有下载源均失败"
+		cleanup 1
+	fi
+
+	if ! verify_checksum "$downloadbin"; then
 		cleanup 1
 	fi
 
