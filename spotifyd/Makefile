@@ -19,6 +19,7 @@ include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
 
 CARGO_PKG_VARS += BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(TOOLCHAIN_ROOT_DIR)"
+CARGO_PKG_ARGS += --no-default-features --features alsa_backend,dbus_mpris
 
 define Package/spotifyd
   SECTION:=sound

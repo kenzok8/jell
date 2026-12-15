@@ -39,6 +39,7 @@ define Package/$(PKG_NAME)
 	SECTION:=net
 	CATEGORY:=Network
 	TITLE:=fail2banop - Auto ban ip if the login is failed
+	DEPENDS:=@(x86_64||aarch64||arm)
 	PKGARCH:=all
 	URL:=https://github.com/linkease/fail2ban-openwrt
 endef

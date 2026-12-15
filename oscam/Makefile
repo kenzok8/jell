@@ -32,6 +32,7 @@ define Package/oscam/description
 endef
 
 CMAKE_OPTIONS += \
+	-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 	-DCS_CONFDIR=/etc/oscam \
 	-DUSE_LIBUSB=1 \
 	-DUSE_LIBCRYPT=1 \

@@ -28,6 +28,8 @@ GO_PKG:=github.com/ooni/probe-cli/v3
 GO_PKG_BUILD_PKG:=$(GO_PKG)/cmd/ooniprobe
 GO_PKG_TAGS:=nouserauth
 
+PKG_BUILD_FLAGS:=no-mips16
+
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
 

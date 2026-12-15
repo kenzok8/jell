@@ -1,6 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tcptraceroute
+PKG_REALVERSION:=1.5beta7
 PKG_VERSION:=1.5_beta7
 PKG_RELEASE:=1
 

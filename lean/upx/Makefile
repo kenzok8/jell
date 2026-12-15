@@ -22,6 +22,7 @@ PKG_LICENSE_FILES:=COPYING LICENSE
 HOST_BUILD_DIR:=$(BUILD_DIR_HOST)/$(PKG_NAME)-$(PKG_VERSION)-src
 
 CMAKE_BINARY_SUBDIR:=build/release
+PKG_BUILD_FLAGS:=no-mips16
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/host-build.mk

@@ -24,6 +24,8 @@ MAKE_PATH:=src
 
 include $(INCLUDE_DIR)/package.mk
 
+TARGET_CFLAGS += -Wno-incompatible-pointer-types
+
 define Package/mentohust
   SECTION:=net
   CATEGORY:=Network

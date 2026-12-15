@@ -31,6 +31,9 @@ endef
 
 define Build/Compile
 	rm -f $(PKG_BUILD_DIR)/*/usr/lib/python3.*/site-packages/gi/_gi_cairo.*.so
+	for f in $$(find $(PKG_BUILD_DIR)/$(ARCH)/usr/lib -type f -name '*.so*'); do \
+		$(STAGING_DIR_HOST)/bin/patchelf --replace-needed libc.musl-aarch64.so.1 libc.so --replace-needed libc.musl-x86_64.so.1 libc.so "$$f" 2>/dev/null || true; \
+	done
 endef
 
 define Package/python3-gobject/install

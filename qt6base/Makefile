@@ -18,8 +18,8 @@ PKG_SOURCE_URL:=https://mirrors.tencent.com/qt/archive/qt/$(PKG_BASE)/$(PKG_VERS
 		  https://download.qt.io/archive/qt/$(PKG_BASE)/$(PKG_VERSION)/submodules/
 PKG_HASH:=a951bd163c7b80fc6b8c88d7668fb56abf91c152373e13c10666763238131307
 
-HOST_BUILD_DIR:=$(BUILD_DIR_HOST)/qtbase-$(PKG_VERSION)
-PKG_BUILD_DIR:=$(BUILD_DIR)/qtbase-$(PKG_VERSION)
+HOST_BUILD_DIR:=$(BUILD_DIR_HOST)/qtbase-everywhere-src-$(PKG_VERSION)
+PKG_BUILD_DIR:=$(BUILD_DIR)/qtbase-everywhere-src-$(PKG_VERSION)
 
 PKG_BUILD_DEPENDS:=qt6base/host
 PKG_BUILD_PARALLEL:=1

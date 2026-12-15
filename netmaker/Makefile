@@ -34,6 +34,8 @@ GO_PKG_LDFLAGS:=-s -w
 # pread64/pwrite64/off64_t with _LARGEFILE64_SOURCE
 TARGET_CFLAGS += -D_LARGEFILE64_SOURCE
 
+PKG_BUILD_FLAGS:=no-mips16
+
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
 

@@ -30,8 +30,8 @@ define Build/Compile
 		OBJCOPY=$(TARGET_CROSS)objcopy \
 		OBJDUMP=$(TARGET_CROSS)objdump \
 		CFLAGS="$(TARGET_CFLAGS)" \
-		LDFLAGS="$(TARGET_LDFLAGS) -ltalloc -lpython$(PYTHON3_VERSION)" \
-		WITH_PYTHON=yes \
+		LDFLAGS="$(TARGET_LDFLAGS) -ltalloc" \
+		WITH_PYTHON=no \
 		proot
 endef
 

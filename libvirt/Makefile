@@ -37,6 +37,11 @@ define Package/libvirt/description
   Virtualization API for several hypervisor and container systems
 endef
 
+define Build/Prepare
+	$(call Build/Prepare/Default)
+	$(SED) "s/find_program(name, dirs: libvirt_sbin_path)/find_program(name, dirs: libvirt_sbin_path, required: name != 'xmllint')/" $(PKG_BUILD_DIR)/meson.build
+endef
+
 define Package/libvirt/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_DIR) $(1)/usr/bin

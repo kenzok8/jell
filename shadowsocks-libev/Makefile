@@ -36,7 +36,7 @@ include $(INCLUDE_DIR)/cmake.mk
 
 CMAKE_OPTIONS += \
 	-DWITH_STATIC=OFF \
-	-DWITH_EMBEDDED_SRC=OFF \
+	-DSS_DEPENDENCY_MODE=system \
 	-DWITH_DOC_MAN=OFF \
 	-DWITH_DOC_HTML=OFF \
 	-DCMAKE_BUILD_TYPE=Release \
@@ -49,7 +49,7 @@ define Package/shadowsocks-libev/Default
   CATEGORY:=Network
   SUBMENU:=Web Servers/Proxies
   URL:=https://github.com/shadowsocks/shadowsocks-libev
-  DEPENDS:=+libev +libmbedtls +libpthread +libsodium +libcares +libpcre2
+  DEPENDS:=+libev +libuv +libmbedtls +libpthread +libsodium +libcares +libpcre2
 endef
 
 define Package/shadowsocks-libev-ss-local

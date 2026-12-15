@@ -5,7 +5,7 @@ PKG_RELEASE:=1
 
 include $(INCLUDE_DIR)/package.mk
 
-TARGET_CFLAGS += -Wno-implicit-function-declaration -Wno-int-conversion
+TARGET_CFLAGS += -Wno-implicit-function-declaration -Wno-int-conversion -Wno-return-mismatch
 
 define Package/fibocom-dial
   SECTION:=utils

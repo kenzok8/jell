@@ -10,7 +10,7 @@ PKG_LICENSE:=MIT
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/bobbyunknown/FusionTunX.git
 PKG_SOURCE_VERSION:=dev
-PKG_HASH:=0669810af30e513a30d1c2756313e0a02460ce00c0f6320423e40bf198e66344
+PKG_HASH:=e3a134556b9ffc393d2afacae3ab965127b8c185c2555ffc8204ea83b9c532fd
 #PKG_MIRROR_HASH:=f37155115e9e96661b5c5d41f7c33d0af6babaebe66dbe9017858292d6cb4589
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
@@ -18,6 +18,8 @@ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_BUILD_DEPENDS:=node/host golang/host
 
 MIHOMO_VERSION:=v1.19.18
+
+PKG_BUILD_FLAGS:=no-mips16
 
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk

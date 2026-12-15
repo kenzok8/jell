@@ -18,6 +18,8 @@ PKG_LINCESE_FILES:=LICENSE
 PKG_MAINTAINER:=natelol <natelol@github.com>
 
 PKG_BUILD_DEPENDS:=libconfig
+TARGET_CFLAGS += -I$(STAGING_DIR)/usr/include
+TARGET_LDFLAGS += -L$(STAGING_DIR)/usr/lib
 
 define Package/luci-app-oled/conffiles
 /etc/config/oled

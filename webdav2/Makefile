@@ -22,6 +22,8 @@ GO_PKG:=github.com/hacdias/webdav
 GO_PKG_LDFLAGS_X:= \
   github.com/hacdias/webdav/cmd.version=$(PKG_VERSION)
 
+PKG_BUILD_FLAGS:=no-mips16
+
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
 

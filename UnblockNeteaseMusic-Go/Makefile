@@ -34,6 +34,8 @@ GO_PKG_LDFLAGS+= \
 	-X '$(GO_PKG)/version.BuildTime=$(COMPILE_TIME)' \
 	-X '$(GO_PKG)/version.ExGoVersionInfo=$(GO_ARM) $(GO_MIPS)$(GO_MIPS64)'
 
+PKG_BUILD_FLAGS:=no-mips16
+
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
 

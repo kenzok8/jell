@@ -13,7 +13,11 @@ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_VERSION:=102cb562b6962b44c47f38092284d2ab2506a702
 PKG_SOURCE_URL:=https://github.com/daeuniverse/daed-revived-next.git
-PKG_MIRROR_HASH:=6a764307a04613e2b3da5a196b683d720d32f26dcd3076b1790ac8d0c9fcbe96
+ifeq ($(CONFIG_USE_APK),y)
+  PKG_MIRROR_HASH:=6b76b6e49378cb838b870beb4a14209a7c88b354cef90ea203bd98c29769c643
+else
+  PKG_MIRROR_HASH:=6a764307a04613e2b3da5a196b683d720d32f26dcd3076b1790ac8d0c9fcbe96
+endif
 
 PKG_BUILD_DIR=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)/wing
 PKG_BUILD_DEPENDS:=golang/host bpf-headers
@@ -60,8 +64,8 @@ define Package/daed-next/conffiles
 endef
 
 define Download/daed-next
-  URL:=https://github.com/QiuSimons/luci-app-daed-next/releases/download/daed-web-$(PKG_VERSION)/
-  URL_FILE:=daed-web-$(PKG_VERSION).squashfs
+  URL:=https://github.com/QiuSimons/luci-app-daed-next/releases/download/daed-web-2023-12-02-102cb56/
+  URL_FILE:=daed-web-2023-12-02-102cb56.squashfs
   FILE:=daed-web-$(PKG_VERSION).squashfs
   HASH:=skip
 endef

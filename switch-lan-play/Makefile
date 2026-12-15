@@ -28,6 +28,7 @@ include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/cmake.mk
 
 CMAKE_BINARY_SUBDIR := build-openwrt
+CMAKE_OPTIONS += -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 
 define Package/$(PKG_NAME)
 	SECTION:=net

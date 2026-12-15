@@ -189,7 +189,7 @@ define Build/Configure
 		--disable-gssapi \
 		--disable-tiff, \
 		UNAME="Linux" \
-		LIBS="-L$(STAGING_DIR)/usr/lib $(TARGET_LDFLAGS) -lz -lpng -ljpeg" \
+		LIBS="-L$(STAGING_DIR)/usr/lib $(TARGET_LDFLAGS) -lz" \
 	)
 endef
 

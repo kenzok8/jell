@@ -120,7 +120,7 @@ define Build/Compile
 	( \
 		cd $(PKG_BUILD_DIR); \
 		$(GO_PKG_VARS) \
-		DOCKER_GITCOMMIT=$(PKG_GIT_SHORT_COMMIT) \
+		DOCKER_GITCOMMIT=$(if $(strip $(PKG_GIT_SHORT_COMMIT)),$(PKG_GIT_SHORT_COMMIT),v$(PKG_VERSION)) \
 		DOCKER_BUILDTAGS='$(BUILDTAGS)' \
 		VERSION=$(PKG_VERSION) \
 		./hack/make.sh binary; \

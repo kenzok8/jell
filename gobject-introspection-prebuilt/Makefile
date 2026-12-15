@@ -25,7 +25,9 @@ define Package/gobject-introspection
 endef
 
 define Build/Compile
-	true
+	for f in $$(find $(PKG_BUILD_DIR)/$(ARCH)/usr/lib -type f -name '*.so*'); do \
+		$(STAGING_DIR_HOST)/bin/patchelf --replace-needed libc.musl-aarch64.so.1 libc.so --replace-needed libc.musl-x86_64.so.1 libc.so "$$f" 2>/dev/null || true; \
+	done
 endef
 
 define Build/Configure
