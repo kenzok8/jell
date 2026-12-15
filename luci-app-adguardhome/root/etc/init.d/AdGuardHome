@@ -23,14 +23,22 @@ set_forward_dnsmasq()
 	[ $? -eq 0 ] && return
 
 	uci delete dhcp.@dnsmasq[0].server 2>/dev/null
+	uci delete "${CONFIGURATION}.${CONFIGURATION}.old_dnsmasq_server" 2>/dev/null
 	uci add_list dhcp.@dnsmasq[0].server="$addr"
 	for server in $OLD_SERVER; do
 		[ "$server" = "$addr" ] && continue
-		uci add_list dhcp.@dnsmasq[0].server="$server"
+		if [ "${server#/}" != "$server" ]; then
+			# Keep domain-scoped upstream rules (e.g. /cn/223.5.5.5)
+			uci add_list dhcp.@dnsmasq[0].server="$server"
+		else
+			# Save global upstreams for restore; leaving them active bypasses AdGuardHome
+			uci add_list "${CONFIGURATION}.${CONFIGURATION}.old_dnsmasq_server=$server"
+		fi
 	done
 	uci delete dhcp.@dnsmasq[0].resolvfile 2>/dev/null
 	uci set dhcp.@dnsmasq[0].noresolv=1
 	uci commit dhcp
+	uci commit "${CONFIGURATION}"
 	/etc/init.d/dnsmasq restart
 }
 
@@ -43,8 +51,16 @@ stop_forward_dnsmasq()
 	[ $? -ne 0 ] && return
 
 	uci del_list dhcp.@dnsmasq[0].server="$addr" 2>/dev/null
+	local saved_servers="$(uci get "${CONFIGURATION}.${CONFIGURATION}.old_dnsmasq_server" 2>/dev/null)"
+	if [ -n "$saved_servers" ]; then
+		for server in $saved_servers; do
+			uci add_list dhcp.@dnsmasq[0].server="$server"
+		done
+		uci delete "${CONFIGURATION}.${CONFIGURATION}.old_dnsmasq_server" 2>/dev/null
+		uci commit "${CONFIGURATION}"
+	fi
 	local addrlist="$(uci get dhcp.@dnsmasq[0].server 2>/dev/null)"
-	if [ -z "$addrlist" ]; then
+	if [ -z "$addrlist" ] || ! printf '%s\n' $addrlist | grep -qv '^/'; then
 		uci set dhcp.@dnsmasq[0].resolvfile=/tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null
 		uci delete dhcp.@dnsmasq[0].noresolv 2>/dev/null
 	fi

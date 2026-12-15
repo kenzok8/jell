@@ -10,6 +10,7 @@ LUCI_TITLE:=LuCI Support for cupsd
 LUCI_DEPENDS:= +cups
 PKG_VERSION:=1.4
 PKG_RELEASE:=1
+PKG_BUILD_DEPENDS:=libpng libjpeg-turbo
 
 include $(TOPDIR)/feeds/luci/luci.mk
 

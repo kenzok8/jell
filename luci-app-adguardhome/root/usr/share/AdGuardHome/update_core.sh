@@ -78,25 +78,34 @@ detect_arch(){
 		Arch="amd64"
 		;;
 	mipsel*|mipsle*)
-		Arch="mipsle"
+		Arch="mipsle_softfloat"
 		;;
 	mips64el*|mips64le*)
-		Arch="mips64le"
+		Arch="mips64le_softfloat"
 		;;
 	mips|mips_*)
-		Arch="mips"
+		Arch="mips_softfloat"
 		;;
 	mips64|mips64_*)
-		Arch="mips64"
+		Arch="mips64_softfloat"
 		;;
-	arm|arm_*|armv7*|armv8*)
-		Arch="arm"
+	arm_cortex-a*|armv7*)
+		Arch="armv7"
 		;;
-	armeb)
-		Arch="armeb"
+	arm_arm1176*|armv6*)
+		Arch="armv6"
 		;;
-	aarch64*|arm64)
+	arm|arm_*|armv5*)
+		Arch="armv5"
+		;;
+	aarch64*|arm64|armv8*)
 		Arch="arm64"
+		;;
+	riscv64*)
+		Arch="riscv64"
+		;;
+	ppc64le*)
+		Arch="ppc64le"
 		;;
 	*)
 		echo "错误：不支持的架构：$Archt"
@@ -233,13 +242,18 @@ fetch_upx(){
 
 verify_checksum(){
 	# $1 = downloaded tarball path; verify against official checksums.txt
-	local file="$1" name="${1##*/}" sums expected actual
+	local file="$1" name="${1##*/}" sums expected actual chan_dir="release"
+	[ "$release_channel" = "beta" ] && chan_dir="beta"
 	sums="/tmp/AdGuardHomeupdate/checksums.txt"
-	if ! $downloader "$sums" "https://github.com/AdguardTeam/AdGuardHome/releases/download/${latest_ver}/checksums.txt" >/dev/null 2>&1 || [ ! -s "$sums" ]; then
-		echo "错误：下载 checksums.txt 失败，拒绝安装未校验包"
-		return 1
+	rm -f "$sums"
+	if ! $downloader "$sums" "https://static.adguard.com/adguardhome/${chan_dir}/checksums.txt" >/dev/null 2>&1 || [ ! -s "$sums" ]; then
+		rm -f "$sums"
+		if [ -z "$latest_ver" ] || ! $downloader "$sums" "https://github.com/AdguardTeam/AdGuardHome/releases/download/${latest_ver}/checksums.txt" >/dev/null 2>&1 || [ ! -s "$sums" ]; then
+			echo "错误：下载 checksums.txt 失败，拒绝安装未校验包"
+			return 1
+		fi
 	fi
-	expected="$(grep -E "[[:space:]]\*?${name}$" "$sums" | awk '{print $1}' | head -1)"
+	expected="$(awk -v n="$name" '{f=$2; sub(/^(\*|\.\/)/, "", f); if (f==n){print $1; exit}}' "$sums")"
 	if [ -z "$expected" ]; then
 		echo "错误：checksums.txt 中找不到 $name，拒绝安装"
 		return 1
