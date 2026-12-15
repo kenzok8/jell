@@ -1,0 +1,11 @@
+--- a/lean/srelay/Makefile
++++ b/lean/srelay/Makefile
+@@ -17,6 +17,8 @@ PKG_MD5SUM:=8121ff3d1b741de95dd6eacc5ad5811c
+ 
+ include $(INCLUDE_DIR)/package.mk
+ 
++TARGET_CFLAGS += -Wno-int-conversion
++
+ define Package/srelay
+   SECTION:=net
+   CATEGORY:=Network

@@ -1,15 +1,11 @@
 --- a/aliyundrive-webdav/Makefile
 +++ b/aliyundrive-webdav/Makefile
-@@ -13,7 +13,11 @@
- PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
- PKG_SOURCE_URL:=https://github.com/messense/aliyundrive-webdav.git
- PKG_SOURCE_VERSION:=00caff62b55ae53327f1c8824b19b1c9532cc174
--PKG_MIRROR_HASH:=f8bfe9d7b8e003cebf1c6d6b37fe96cfb120f71487c0265cee8857696c4dca9f
-+ifeq ($(CONFIG_USE_APK),y)
-+  PKG_MIRROR_HASH:=c5c1895afffc1fd98485f2c05a397add84d71fc21dbcb57f57ccebe8fb13d418
-+else
-+  PKG_MIRROR_HASH:=f8bfe9d7b8e003cebf1c6d6b37fe96cfb120f71487c0265cee8857696c4dca9f
-+endif
+@@ -30,7 +30,7 @@ define Package/aliyundrive-webdav
+   CATEGORY:=Multimedia
+   TITLE:=WebDAV server for AliyunDrive
+   URL:=https://github.com/messense/aliyundrive-webdav
+-  DEPENDS:=$$(RUST_ARCH_DEPENDS)
++  DEPENDS:=$$(RUST_ARCH_DEPENDS) @!(mips||mipsel)
+ endef
  
- PKG_LICENSE:=MIT
- PKG_MAINTAINER:=messense <messense@icloud.com>
+ define Package/aliyundrive-webdav/description

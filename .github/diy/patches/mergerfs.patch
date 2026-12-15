@@ -1,0 +1,19 @@
+--- a/mergerfs/Makefile
++++ b/mergerfs/Makefile
+@@ -23,7 +23,7 @@ define Package/mergerfs
+ 	SUBMENU:=Filesystem
+ 	TITLE:=A featureful union filesystem
+ 	URL:=https://github.com/trapexit/mergerfs
+-	DEPENDS:=+libstdcpp
++	DEPENDS:=+libstdcpp +libatomic
+ endef
+ 
+ define Package/mergerfs/description
+@@ -51,6 +51,7 @@ define Package/mergerfs/install
+ endef
+ 
+ # Set variables used in the source's Makefile
++TARGET_LDFLAGS += -latomic
+ MAKE_FLAGS+= NDEBUG=1 USE_XATTR=0 LTO=1 PREFIX=/usr
+ 
+ $(eval $(call BuildPackage,mergerfs))

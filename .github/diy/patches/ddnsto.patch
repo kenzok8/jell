@@ -1,0 +1,11 @@
+--- a/ddnsto/Makefile
++++ b/ddnsto/Makefile
+@@ -61,7 +61,7 @@ define Package/$(PKG_NAME)
+ 	CATEGORY:=Network
+ 	SUBMENU:=Web Servers/Proxies
+ 	TITLE:=DDNS.to - the reverse proxy ($(DDNSTO_TYPE))
+-	DEPENDS:=
++	DEPENDS:=@(x86_64||aarch64||arm||mipsel)
+ 	PKGARCH:=all
+ 	URL:=https://www.ddnsto.com/
+ endef

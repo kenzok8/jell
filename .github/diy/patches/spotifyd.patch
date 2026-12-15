@@ -1,10 +1,8 @@
 --- a/spotifyd/Makefile
 +++ b/spotifyd/Makefile
-@@ -18,11 +18,13 @@ PKG_BUILD_PARALLEL:=1
- include $(INCLUDE_DIR)/package.mk
- include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
- 
+@@ -21,8 +21,11 @@
 +CARGO_PKG_VARS += BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(TOOLCHAIN_ROOT_DIR)"
++CARGO_PKG_ARGS += --no-default-features --features alsa_backend,dbus_mpris
 +
  define Package/spotifyd
    SECTION:=sound

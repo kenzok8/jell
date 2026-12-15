@@ -884,7 +884,7 @@ jobs:
           echo "$got_hash"
           return 0
         }
-        for pkg in $(ls !(luci-*|cloudflared|dnsproxy|ppp|joker|openwrt-ympd|gost|aic8800|headscale|aria2|webd|mihomo|clashoo|dae|daed|netmaker-openwrt|hickory-dns|frp|libcryptopp|toml11|chinadns-ng|ddns-go|libtorrent-rasterbar|ua2f|homebox|xtables-wgobfs|nexttrace|tuic-server|subconverter|softethervpn5|shadowsocksr-libev|mt76|sub-web|mmdvm-host|alist|curl|qBittorrent-Enhanced-Edition|libwxwidgets|wxbase|cups|cpulimit|ysf-clients|natter|fullconenat|v2raya|r8152|amule|brook|3proxy|containerd|oscam|netmaker|n2n_v2|naiveproxy|miniupnpd-nft|upx|netdata|tailscale|mosdns|coremark|mbedtls|quickjspp|accel-ppp|docker|dockerd|qt6base|gcompat|speedtestcli)/Makefile); do
+        for pkg in $(ls !(luci-*|cloudflared|dnsproxy|ppp|joker|openwrt-ympd|gost|aic8800|headscale|aria2|webd|mihomo|clashoo|dae|daed|netmaker-openwrt|hickory-dns|frp|libcryptopp|toml11|chinadns-ng|ddns-go|libtorrent-rasterbar|ua2f|homebox|xtables-wgobfs|nexttrace|tuic-server|subconverter|softethervpn5|shadowsocksr-libev|mt76|sub-web|mmdvm-host|alist|curl|qBittorrent-Enhanced-Edition|libwxwidgets|wxbase|cups|cpulimit|ysf-clients|natter|fullconenat|v2raya|r8152|amule|brook|3proxy|containerd|oscam|netmaker|n2n_v2|naiveproxy|miniupnpd-nft|upx|netdata|tailscale|mosdns|coremark|mbedtls|quickjspp|accel-ppp|docker|dockerd|qt6base|gcompat|speedtestcli|mise)/Makefile); do
           repo="$(grep ^PKG_SOURCE_URL $pkg | grep github | cut -f 4-5 -d '/' | sed -e 's/.git//' | grep -E '[0-9a-zA-Z_-]+$')" || true
           if [ "$repo" ]; then
             owner="$(echo $repo | cut -f 1 -d '/')"
@@ -1347,6 +1347,10 @@ jobs:
 
         # Normalize invalid PKG_VERSION/PKG_RELEASE for OpenWrt 25.12 apk mkpkg
         python3 .github/diy/fix_apk_versions.py . || true
+        # Apply dual-SDK (25.12 APK vs 24.10 IPK) git tarball hashes
+        python3 .github/diy/fix_git_hashes.py . || true
+        # Ensure Go packages disable MIPS16 for mips/mipsel CGO assembly
+        python3 .github/diy/fix_mips16.py . || true
 
         # Batch 3 (2026-12-05): provision ssr-plus status-page static assets.
         # Foreground (not a background subshell) so a failure fails the step:

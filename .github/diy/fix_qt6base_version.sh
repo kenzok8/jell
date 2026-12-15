@@ -26,6 +26,9 @@ sed -i "s/^PKG_HASH:=.*/PKG_HASH:=$HASH/" "$MK"
 sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=$(PKG_BASE).$(PKG_BUGFIX)/' "$MK"
 # 源码地址与 hash 对应的 tar.xz 镜像（codeload tar.gz 与 hash 不匹配）
 sed -i 's|^PKG_SOURCE:=.*|PKG_SOURCE:=qtbase-everywhere-src-$(PKG_VERSION).tar.xz|' "$MK"
+sed -i 's|^HOST_BUILD_DIR:=.*|HOST_BUILD_DIR:=$(BUILD_DIR_HOST)/qtbase-everywhere-src-$(PKG_VERSION)|' "$MK"
+sed -i 's|^PKG_BUILD_DIR:=.*|PKG_BUILD_DIR:=$(BUILD_DIR)/qtbase-everywhere-src-$(PKG_VERSION)|' "$MK"
+rm -f qt6base/patches/010-fix-gcc14-stylesheet.patch
 python3 - "$MK" <<'PYEOF'
 import re, sys
 p = sys.argv[1]

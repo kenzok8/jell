@@ -1,6 +1,6 @@
 --- a/gobject-introspection-prebuilt/Makefile
 +++ b/gobject-introspection-prebuilt/Makefile
-@@ -20,7 +20,7 @@
+@@ -20,12 +20,14 @@
    SECTION:=libs
    CATEGORY:=Libraries
    TITLE:=Introspection system for GObject-based libraries
@@ -9,3 +9,11 @@
    URL:=https://gi.readthedocs.io
  endef
  
+ define Build/Compile
+-	true
++	for f in $$(find $(PKG_BUILD_DIR)/$(ARCH)/usr/lib -type f -name '*.so*'); do \
++		$(STAGING_DIR_HOST)/bin/patchelf --replace-needed libc.musl-aarch64.so.1 libc.so --replace-needed libc.musl-x86_64.so.1 libc.so "$$f" 2>/dev/null || true; \
++	done
+ endef
+ 
+ define Build/Configure

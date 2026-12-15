@@ -1,6 +1,14 @@
 --- a/lean/polarssl/Makefile
 +++ b/lean/polarssl/Makefile
-@@ -49,6 +49,7 @@ This package contains the PolarSSL library.
+@@ -12,6 +12,7 @@ SRC_PKG_NAME:=mbedtls
+ PKG_VERSION:=1.3.16
+ PKG_RELEASE:=1
+ PKG_USE_MIPS16:=0
++PKG_BUILD_FLAGS:=no-mips16
+ 
+ PKG_SOURCE:=$(SRC_PKG_NAME)-$(PKG_VERSION)-gpl.tgz
+ PKG_SOURCE_URL:=https://polarssl.org/download/
+@@ -49,6 +50,7 @@ This package contains the PolarSSL library.
  endef
  
  CMAKE_OPTIONS += \

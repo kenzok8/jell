@@ -31,7 +31,16 @@
  	# Verify PKG_GIT_SHORT_COMMIT
  	( \
  		EXPECTED_PKG_GIT_SHORT_COMMIT=$$$$( $(CURDIR)/git-short-commit.sh '$(PKG_GIT_URL)' '$(PKG_GIT_REF)' '$(TMP_DIR)/git-short-commit/$(PKG_NAME)-$(PKG_VERSION)' ); \
-@@ -142,6 +142,9 @@
+@@ -129,7 +121,7 @@ define Build/Compile
+ 	( \
+ 		cd $(PKG_BUILD_DIR); \
+ 		$(GO_PKG_VARS) \
+-		DOCKER_GITCOMMIT=$(PKG_GIT_SHORT_COMMIT) \
++		DOCKER_GITCOMMIT=$(if $(strip $(PKG_GIT_SHORT_COMMIT)),$(PKG_GIT_SHORT_COMMIT),v$(PKG_VERSION)) \
+ 		DOCKER_BUILDTAGS='$(BUILDTAGS)' \
+ 		VERSION=$(PKG_VERSION) \
+ 		./hack/make.sh binary; \
+@@ -142,6 +134,9 @@ define Package/dockerd/install
  	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bundles/binary-daemon/dockerd $(1)/usr/bin/
  	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bundles/binary-daemon/docker-proxy $(1)/usr/bin/
  

@@ -1,0 +1,11 @@
+--- a/daed/Makefile
++++ b/daed/Makefile
+@@ -54,7 +54,7 @@ endef
+ define Package/daed
+   $(call Package/daed/Default)
+   TITLE:=A Modern Dashboard For dae
+-  DEPENDS:=$(GO_ARCH_DEPENDS) \
++  DEPENDS:=$(GO_ARCH_DEPENDS) @!(mips||mipsel) \
+     +ca-bundle +kmod-sched-core +kmod-sched-bpf \
+     +kmod-veth +v2ray-geoip +v2ray-geosite \
+     +@KERNEL_XDP_SOCKETS \

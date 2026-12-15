@@ -1,0 +1,29 @@
+--- a/libopenssl-gost/Makefile
++++ b/libopenssl-gost/Makefile
+@@ -36,7 +36,7 @@ define Package/libopenssl-gost-engine
+   CATEGORY:=Libraries
+   TITLE:=OpenSSL GOST Engine
+   URL:=https://github.com/gost-engine/engine
+-  DEPENDS:=+libopenssl
++  DEPENDS:=@USE_APK +libopenssl
+ endef
+ 
+ define Package/libopenssl-gost-engine/description
+@@ -49,7 +49,7 @@ define Package/libopenssl-gost-provider
+   CATEGORY:=Libraries
+   TITLE:=OpenSSL GOST Provider
+   URL:=https://github.com/gost-engine/engine
+-  DEPENDS:=+libopenssl
++  DEPENDS:=@USE_APK +libopenssl
+ endef
+ 
+ define Package/libopenssl-gost-provider/description
+@@ -60,7 +60,7 @@ endef
+ define Package/gost-utils
+   SECTION:=utils
+   CATEGORY:=Utilities
+-  DEPENDS:=+libopenssl
++  DEPENDS:=@USE_APK +libopenssl
+   TITLE+= GOST utilities
+ endef
+ 
