@@ -8,12 +8,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ooniprobe
-PKG_VERSION:=3.31.1
+PKG_VERSION:=3.32.0
 PKG_RELEASE:=1
 
 PKG_SOURCE:=probe-cli-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/ooni/probe-cli/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=3bea44234f620073ba2510001c06e5345e5f27ecea03e6750adbac00e9d82c88
+PKG_HASH:=cd32c17fdf543f627c7eae8b9475d1606bb18b83850206e7ee9261e11a1ad23c
 
 PKG_MAINTAINER:=Jan Pavlinec <jan.pavlinec1@gmail.com>
 PKG_LICENSE:=BSD-3-Clause
