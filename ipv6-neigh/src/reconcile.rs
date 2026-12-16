@@ -25,13 +25,15 @@ pub(crate) async fn process_new_neigh(
 
     // Guard: never publish GUA to DNS when private_subnet_v6 is set.
     if let NeighbourAddress::Inet6(addr) = &neigh.inet
-        && private_subnet_v6 && is_gua_ipv6(addr) {
-            debug!(
-                "skipping GUA DNS publish for {} (private_subnet_v6)",
-                hostname
-            );
-            return false;
-        }
+        && private_subnet_v6
+        && is_gua_ipv6(addr)
+    {
+        debug!(
+            "skipping GUA DNS publish for {} (private_subnet_v6)",
+            hostname
+        );
+        return false;
+    }
 
     let result = match &neigh.inet {
         NeighbourAddress::Inet6(addr) => updater.upsert_aaaa(hostname, *addr, DEFAULT_TTL).await,
@@ -92,6 +94,7 @@ pub(crate) async fn do_delete_dns(
 }
 
 /// Whether the host already has max (or more) ULA AAAA entries registered.
+#[must_use = "predicate result is discarded"]
 pub(crate) fn ula_at_limit(
     registered: &HashMap<(String, String), RegisteredEntry>,
     hostname: &str,
@@ -102,7 +105,8 @@ pub(crate) fn ula_at_limit(
             .keys()
             .filter(|(h, ip)| {
                 h == hostname
-                    && ip.parse::<Ipv6Addr>()
+                    && ip
+                        .parse::<Ipv6Addr>()
                         .is_ok_and(|a| if_ipv6_in_private_subnet(&a))
             })
             .count()
@@ -113,6 +117,7 @@ pub(crate) fn ula_at_limit(
 ///
 /// True only when new_addr is the DHCPv6-assigned address for this MAC and
 /// that address is not already among the host's registered ULA entries.
+#[must_use = "predicate result is discarded"]
 pub(crate) fn prefers_new_ula(
     mac: &str,
     new_addr: Ipv6Addr,
@@ -235,7 +240,7 @@ pub(crate) async fn prune_ula_for_host(
         .map(|(k, e)| (k.clone(), e.last_confirmed))
         .collect();
 
-    let initial_count = ula_keys.len();
+    let initial_count: usize = ula_keys.len();
     if initial_count < max {
         return initial_count;
     }
@@ -245,17 +250,19 @@ pub(crate) async fn prune_ula_for_host(
 
     // Remove excess (keep the newest `max - 1` so there's room for the new one).
     let to_remove = initial_count - (max.saturating_sub(1));
-    let mut actually_removed = 0;
+    let mut actually_removed: usize = 0;
     for (key, _) in ula_keys.into_iter().take(to_remove) {
+        let Ok(addr) = key.1.parse::<Ipv6Addr>() else {
+            continue;
+        };
         if let Some(entry) = registered.remove(&key) {
-            let addr: Ipv6Addr = key.1.parse().unwrap();
             let inet = NeighbourAddress::Inet6(addr);
             if do_delete_dns(&entry.hostname, &inet, updater).await {
                 info!(
                     "ULA pruning: removed oldest {} -> {} for host {}",
                     entry.hostname, key.1, host
                 );
-                actually_removed += 1;
+                actually_removed = actually_removed.saturating_add(1);
             } else {
                 // DNS delete failed — reinsert so we don't leak an orphan.
                 registered.insert(key, entry);
@@ -413,7 +420,7 @@ pub(crate) async fn reconcile_dns(
                     }
                     _ => {}
                 }
-                orphan_probe_sent += 1;
+                orphan_probe_sent = orphan_probe_sent.saturating_add(1);
                 trace!(
                     "reconcile: re-probed DNS orphan {} -> {} during grace",
                     hostname, ip_str
@@ -436,12 +443,13 @@ pub(crate) async fn reconcile_dns(
             Ok(()) => {
                 info!("reconcile: deleted orphan DNS {} -> {}", hostname, ip_str);
                 if let Ok(ip) = ip_str.parse::<IpAddr>()
-                    && let Err(e) = updater.delete_ptr(ip).await {
-                        warn!(
-                            "reconcile: PTR delete failed for orphan {} {}: {}",
-                            hostname, ip_str, e
-                        );
-                    }
+                    && let Err(e) = updater.delete_ptr(ip).await
+                {
+                    warn!(
+                        "reconcile: PTR delete failed for orphan {} {}: {}",
+                        hostname, ip_str, e
+                    );
+                }
             }
             Err(e) => warn!(
                 "reconcile: failed to delete orphan {} {}: {}",
@@ -454,8 +462,7 @@ pub(crate) async fn reconcile_dns(
     // Prune orphan_since entries whose DNS record no longer appears in AXFR
     // (e.g. deleted externally or the hostname fell out of the lease table).
     // Without this, orphan_since would leak small entries indefinitely.
-    orphan_since
-        .retain(|key, _| dns_keys.contains(key));
+    orphan_since.retain(|key, _| dns_keys.contains(key));
 
     // --- Registered orphans (in registered but not in DNS) ---
     for ((hostname, ip_str), entry) in registered.iter() {
@@ -492,12 +499,13 @@ pub(crate) async fn reconcile_dns(
             Ok(()) => {
                 info!("reconcile: re-pushed {} -> {}", hostname, ip_str);
                 if let Ok(ip) = ip_str.parse::<IpAddr>()
-                    && let Err(e) = updater.upsert_ptr(ip, hostname, DEFAULT_TTL).await {
-                        warn!(
-                            "reconcile: PTR re-push failed for {} {}: {}",
-                            hostname, ip_str, e
-                        );
-                    }
+                    && let Err(e) = updater.upsert_ptr(ip, hostname, DEFAULT_TTL).await
+                {
+                    warn!(
+                        "reconcile: PTR re-push failed for {} {}: {}",
+                        hostname, ip_str, e
+                    );
+                }
             }
             Err(e) => warn!(
                 "reconcile: failed to re-push {} {}: {}",
@@ -543,7 +551,7 @@ mod tests {
 
         let keys = renamed_keys(&registered, &leases);
         assert_eq!(keys.len(), 1);
-        assert_eq!(keys[0].0 .0, "old");
+        assert_eq!(keys[0].0.0, "old");
         assert_eq!(keys[0].1, "new");
     }
 

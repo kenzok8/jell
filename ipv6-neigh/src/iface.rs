@@ -29,6 +29,10 @@ pub(crate) fn is_addr_deprecated(msg: &AddressMessage) -> bool {
 /// Look up the interface index and collect all address messages for `iface`.
 /// Shared between `get_active_lan_prefixes` and `register_router_addresses`
 /// to avoid duplicating the link-lookup + address-enumeration boilerplate.
+///
+/// # Errors
+///
+/// Returns an error if the interface is missing or address enumeration fails.
 async fn get_iface_addresses(
     handle: Handle,
     iface: &str,
@@ -46,14 +50,27 @@ async fn get_iface_addresses(
         .set_link_index_filter(ifindex)
         .execute();
     let mut msgs = Vec::new();
-    while let Ok(Some(msg)) = addr_stream.try_next().await {
-        msgs.push(msg);
+    loop {
+        match addr_stream.try_next().await {
+            Ok(Some(msg)) => msgs.push(msg),
+            Ok(None) => break,
+            Err(error) => {
+                return Err(format!(
+                    "failed to enumerate addresses for interface {}: {}",
+                    iface, error
+                ));
+            }
+        }
     }
     Ok((ifindex, msgs))
 }
 
 /// Look up the interface index for `iface` without collecting addresses.
 /// Used to obtain a fallback ifindex for DNS-orphan probes in `reconcile_dns`.
+///
+/// # Errors
+///
+/// Returns an error if the interface does not exist or the netlink lookup fails.
 pub(crate) async fn get_iface_index(handle: Handle, iface: &str) -> Result<u32, String> {
     let mut links = handle.link().get().match_name(iface.to_owned()).execute();
     match links.try_next().await {
@@ -72,7 +89,10 @@ pub(crate) async fn get_active_lan_prefixes(
 ) -> Vec<LanPrefix> {
     let (_ifindex, msgs) = match get_iface_addresses(handle, iface).await {
         Ok(v) => v,
-        Err(_) => return vec![],
+        Err(error) => {
+            warn!("failed to enumerate LAN prefixes on {}: {}", iface, error);
+            return Vec::new();
+        }
     };
 
     let mut prefixes = Vec::new();

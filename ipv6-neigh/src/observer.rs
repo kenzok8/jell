@@ -44,6 +44,7 @@ struct State {
     connected: bool,
 }
 impl State {
+    #[must_use = "readiness result is discarded"]
     fn ready(&self, now: Instant) -> bool {
         self.connected
             && self
@@ -75,6 +76,7 @@ pub(crate) fn key(message: &NeighbourMessage) -> Option<Key> {
 }
 
 impl Observer {
+    #[must_use = "observer handle is discarded"]
     pub(crate) fn new() -> Self {
         let (changes, _) = broadcast::channel(EVENT_CAPACITY);
         Self {
@@ -84,6 +86,7 @@ impl Observer {
             dump_requests: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
+    #[must_use = "subscription handle is discarded"]
     pub(crate) fn subscribe(&self) -> Subscription {
         let receiver = self.changes.subscribe();
         let mut sub = Subscription {
@@ -95,11 +98,13 @@ impl Observer {
         sub.resync();
         sub
     }
+    #[must_use = "readiness result is discarded"]
     pub(crate) fn ready(&self) -> bool {
         self.state
             .read()
             .is_ok_and(|state| state.ready(Instant::now()))
     }
+    /// Return a complete snapshot, or `None` when the view is not synchronized.
     pub(crate) fn snapshot(&self) -> Option<Vec<Observed>> {
         let state = self.state.read().ok()?;
         state
@@ -107,6 +112,10 @@ impl Observer {
             .then(|| state.entries.values().cloned().collect())
     }
     /// Err means unknown, Ok(None) means absent in a complete usable view.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(())` when the neighbour view is not currently usable.
     pub(crate) fn lookup(&self, ifindex: u32, addr: IpAddr) -> Result<Option<Observed>, ()> {
         let state = self.state.read().map_err(|_| ())?;
         if !state.ready(Instant::now()) {
@@ -115,7 +124,11 @@ impl Observer {
         Ok(state.entries.get(&(ifindex, addr)).cloned())
     }
     fn invalidate(&self) {
-        if let Ok(mut state) = self.state.write() {
+        {
+            let mut state = match self.state.write() {
+                Ok(state) => state,
+                Err(poisoned) => poisoned.into_inner(),
+            };
             state.connected = false;
         }
         let _ = self.changes.send(Change::Unavailable);
@@ -361,17 +374,25 @@ fn neighbour_event(
 }
 fn decode_datagram(bytes: &[u8]) -> Result<Vec<NetlinkMessage<RouteNetlinkMessage>>, String> {
     let mut messages = Vec::new();
-    let mut offset = 0;
+    let mut offset: usize = 0;
     while offset < bytes.len() {
-        let rest = &bytes[offset..];
+        let Some(rest) = bytes.get(offset..) else {
+            return Err("invalid netlink message offset".into());
+        };
         if rest.len() < 16 {
             return Err("truncated netlink header".into());
         }
-        let len = u32::from_ne_bytes(rest[..4].try_into().unwrap()) as usize;
+        let len_bytes: [u8; 4] = rest
+            .get(..4)
+            .and_then(|header| header.try_into().ok())
+            .ok_or("truncated netlink header length")?;
+        let len = usize::try_from(u32::from_ne_bytes(len_bytes))
+            .map_err(|_| "netlink message length does not fit in usize".to_owned())?;
         if len < 16 || len > rest.len() {
             return Err("invalid netlink message length".into());
         }
-        messages.push(NetlinkMessage::deserialize(&rest[..len]).map_err(|e| e.to_string())?);
+        let message = rest.get(..len).ok_or("invalid netlink message length")?;
+        messages.push(NetlinkMessage::deserialize(message).map_err(|e| e.to_string())?);
         if len == rest.len() {
             break;
         }
@@ -379,7 +400,9 @@ fn decode_datagram(bytes: &[u8]) -> Result<Vec<NetlinkMessage<RouteNetlinkMessag
         if aligned > rest.len() {
             return Err("truncated netlink padding".into());
         }
-        offset += aligned;
+        offset = offset
+            .checked_add(aligned)
+            .ok_or("netlink message offset overflow")?;
     }
     if messages.is_empty() {
         return Err("empty netlink datagram".into());
@@ -429,6 +452,11 @@ impl Subscription {
                 .extend(current.into_values().map(|message| (message, None)));
         }
     }
+    /// Yield the next ordered neighbour event.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the observer subscription is closed.
     pub(crate) async fn next(
         &mut self,
     ) -> Result<(RouteNetlinkMessage, Instant, bool, bool), String> {
@@ -793,9 +821,11 @@ mod tests {
             .changed(message(1, NeighbourState::Reachable), false, now)
             .unwrap();
         let (latest, _, _, _) = subscriber.next().await.unwrap();
-        assert!(
-            matches!(latest,RouteNetlinkMessage::NewNeighbour(msg) if msg.header.state==NeighbourState::Reachable)
-        );
+        assert!(matches!(
+            latest,
+            RouteNetlinkMessage::NewNeighbour(msg)
+                if msg.header.state == NeighbourState::Reachable
+        ));
     }
     #[tokio::test]
     async fn lagged_subscriber_resyncs_memory_without_kernel_requests() {
@@ -810,9 +840,11 @@ mod tests {
                 .unwrap();
         }
         let (latest, _, _, _) = subscriber.next().await.unwrap();
-        assert!(
-            matches!(latest,RouteNetlinkMessage::NewNeighbour(msg) if msg.header.state==NeighbourState::Reachable)
-        );
+        assert!(matches!(
+            latest,
+            RouteNetlinkMessage::NewNeighbour(msg)
+                if msg.header.state == NeighbourState::Reachable
+        ));
     }
     #[tokio::test]
     async fn calibration_deletion_is_delivered_even_without_dns_probe_timer() {

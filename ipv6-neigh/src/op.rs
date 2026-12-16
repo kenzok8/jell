@@ -7,6 +7,12 @@ use log::warn;
 
 use crate::filter::if_ipv6_in_private_subnet;
 
+/// Call a ubus object method and decode its JSON response.
+///
+/// # Errors
+///
+/// Returns an error if the ubus socket cannot be opened, the call fails, or
+/// the response is not valid JSON.
 pub fn call_ubus(obj_path: &str, method: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let socket = Path::new("/var/run/ubus/ubus.sock");
     let mut connection = ubus::Connection::connect(socket)?;
@@ -194,7 +200,11 @@ fn merge_ipv6_leases(leases: &mut Leases, v6leases: &Value) {
     }
 }
 
-// get mac to hostname mapping and DHCPv6 preferred ULA mapping
+/// Get the MAC-to-hostname mapping and DHCPv6 preferred ULA mapping.
+///
+/// # Errors
+///
+/// Returns an error if both the IPv4 and IPv6 lease queries fail.
 pub fn get_lease() -> Result<Leases, String> {
     let mut leases = Leases::default();
 

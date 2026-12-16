@@ -1,28 +1,37 @@
 use netlink_packet_route::neighbour::{NeighbourAddress, NeighbourState};
 use netlink_packet_route::route::RouteType;
+use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write;
+use std::hash::{Hash, Hasher};
 use std::net::Ipv6Addr;
 use std::time::{Duration, Instant};
 
 pub(crate) const RTNLGRP_NEIGH: u32 = 3;
 pub(crate) const DEFAULT_TTL: u32 = 60;
 
+/// Convert a netlink multicast group number to the kernel bitmask.
+///
+/// # Panics
+///
+/// Panics when `group` is greater than 31; use
+/// `netlink_sys::Socket::add_membership()` for larger groups.
 pub(crate) const fn nl_mgrp(group: u32) -> u32 {
     if group > 31 {
         panic!("use netlink_sys::Socket::add_membership() for this group");
     }
-    if group == 0 { 0 } else { 1 << (group - 1) }
+    if group == 0 { 0 } else { 1u32 << (group - 1) }
 }
 
 /// Format raw MAC bytes as colon-separated hex string, e.g. "02:00:00:00:00:03".
 /// Shared across modules to avoid duplicate formatting logic.
+#[must_use = "formatted MAC address is discarded"]
 pub(crate) fn format_mac(mac: &[u8]) -> String {
     let mut s = String::with_capacity(mac.len() * 3);
     for (i, byte) in mac.iter().enumerate() {
         if i > 0 {
             s.push(':');
         }
-        write!(s, "{:02x}", byte).unwrap();
+        write!(s, "{byte:02x}").expect("writing to a String cannot fail");
     }
     s
 }
@@ -101,17 +110,20 @@ pub(crate) struct RegisteredEntry {
 ///
 /// interval_secs must be > 0; passing 0 will panic (the caller is expected to
 /// guard this via initial_next_probe_due() which returns a far-future sentinel).
+///
+/// # Panics
+///
+/// Panics when `interval_secs` is 0.
+#[must_use = "jitter offset is discarded"]
 pub(crate) fn stable_jitter_offset(mac: &str, ip: &str, interval_secs: u64) -> Duration {
     assert!(
         interval_secs > 0,
         "stable_jitter_offset: interval_secs must be > 0"
     );
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     mac.hash(&mut hasher);
     ip.hash(&mut hasher);
-    let offset_ms = hasher.finish() % interval_secs.saturating_mul(1000);
+    let offset_ms: u64 = hasher.finish() % (interval_secs.saturating_mul(1000));
     Duration::from_millis(offset_ms)
 }
 

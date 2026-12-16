@@ -36,6 +36,7 @@ pub(crate) struct DnsUpdater {
 }
 
 impl DnsUpdater {
+    /// Create a DNS UPDATE client for `zone`.
     pub fn new(server_addr: SocketAddr, zone: Name, signer: TSigner) -> Self {
         Self {
             server_addr,
@@ -50,6 +51,7 @@ impl DnsUpdater {
     /// `ipv4_subnets`: list of (network_addr, prefix_len); /8, /16, /24 boundaries supported.
     /// `ula`: if true, enables ULA PTR via `c.f.ip6.arpa` (fc00::/8) and
     /// `d.f.ip6.arpa` (fd00::/8).
+    #[must_use = "builder result is unused"]
     pub fn with_ptr_zones(mut self, ipv4_subnets: &[(Ipv4Addr, u8)], ula: bool) -> Self {
         self.ipv4_ptr_zones = ipv4_subnets
             .iter()
@@ -124,7 +126,11 @@ impl DnsUpdater {
         Ok(())
     }
 
-    /// Create or append a AAAA record.
+    /// Create or append an AAAA record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn upsert_aaaa(
         &self,
         hostname: &str,
@@ -136,6 +142,10 @@ impl DnsUpdater {
     }
 
     /// Create or append an A record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn upsert_a(
         &self,
         hostname: &str,
@@ -147,6 +157,10 @@ impl DnsUpdater {
     }
 
     /// Create or append an AAAA record at the zone apex (`<zone>.` itself).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn upsert_apex_aaaa(
         &self,
         addr: Ipv6Addr,
@@ -162,6 +176,10 @@ impl DnsUpdater {
     }
 
     /// Create or append an A record at the zone apex (`<zone>.` itself).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn upsert_apex_a(
         &self,
         addr: Ipv4Addr,
@@ -172,6 +190,10 @@ impl DnsUpdater {
     }
 
     /// Delete a specific AAAA record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn delete_aaaa(
         &self,
         hostname: &str,
@@ -182,6 +204,10 @@ impl DnsUpdater {
     }
 
     /// Delete a specific A record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn delete_a(
         &self,
         hostname: &str,
@@ -192,6 +218,10 @@ impl DnsUpdater {
     }
 
     /// Upsert a PTR record. Silently skips IPs with no configured reverse zone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the PTR update fails or the server rejects it.
     pub async fn upsert_ptr(
         &self,
         addr: IpAddr,
@@ -229,6 +259,10 @@ impl DnsUpdater {
     }
 
     /// Delete a PTR record. Silently skips IPs with no configured reverse zone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the PTR delete fails or the server rejects it.
     pub async fn delete_ptr(&self, addr: IpAddr) -> Result<(), Box<dyn std::error::Error>> {
         let (ptr_name, rev_zone) = match addr {
             IpAddr::V4(ip) => {
@@ -257,6 +291,10 @@ impl DnsUpdater {
     /// RFC 2136 delete-by-rdata removes a specific PTR target; if the reverse
     /// name now points at a different hostname (e.g. after a DHCP rename), the
     /// update is a no-op and the new target is left untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the PTR delete fails or the server rejects it.
     pub async fn delete_ptr_if_target(
         &self,
         addr: IpAddr,
@@ -330,7 +368,7 @@ impl DnsUpdater {
             stream.write_all(&len_bytes).await?;
             stream.write_all(&bytes).await?;
             stream.flush().await?;
-            let resp_len = stream.read_u16().await? as usize;
+            let resp_len = usize::from(stream.read_u16().await?);
             let mut resp_buf = vec![0u8; resp_len];
             stream.read_exact(&mut resp_buf).await?;
             Ok::<_, Box<dyn std::error::Error>>(Message::from_vec(&resp_buf)?)
@@ -357,6 +395,10 @@ impl DnsUpdater {
     /// SOA, NS, and apex records are excluded.
     ///
     /// Requires `axfr_policy = "AllowAll"` (or `"AllowSigned"`) in the server config.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the TCP connection, AXFR transfer, or message decoding fails.
     pub async fn axfr_records(&self) -> Result<Vec<(String, IpAddr)>, Box<dyn std::error::Error>> {
         const AXFR_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -379,7 +421,7 @@ impl DnsUpdater {
             let mut soa_count = 0u32;
 
             loop {
-                let resp_len = stream.read_u16().await? as usize;
+                let resp_len = usize::from(stream.read_u16().await?);
                 if resp_len == 0 {
                     break;
                 }
@@ -392,7 +434,7 @@ impl DnsUpdater {
                 for record in &response.answers {
                     match &record.data {
                         RData::SOA(_) => {
-                            soa_count += 1;
+                            soa_count = soa_count.saturating_add(1);
                         }
                         RData::A(a) => {
                             if let Some(host) = extract_hostname(&record.name, &zone) {
@@ -429,12 +471,8 @@ impl DnsUpdater {
 /// Build the PTR owner name for an IPv4 address.
 /// e.g. 192.168.3.5 -> `5.3.168.192.in-addr.arpa.`
 fn ipv4_ptr_name(addr: Ipv4Addr) -> Name {
-    let o = addr.octets();
-    Name::from_ascii(format!(
-        "{}.{}.{}.{}.in-addr.arpa.",
-        o[3], o[2], o[1], o[0]
-    ))
-    .expect("always valid")
+    let [o0, o1, o2, o3] = addr.octets();
+    Name::from_ascii(format!("{}.{}.{}.{}.in-addr.arpa.", o3, o2, o1, o0)).expect("always valid")
 }
 
 /// Build the PTR owner name for an IPv6 address (nibble-reversed).
@@ -444,8 +482,10 @@ fn ipv6_ptr_name(addr: Ipv6Addr) -> Name {
         .iter()
         .rev()
         .flat_map(|b| {
-            let lo = char::from_digit((b & 0x0f) as u32, 16).unwrap();
-            let hi = char::from_digit((b >> 4) as u32, 16).unwrap();
+            let lo = char::from_digit(u32::from(b & 0x0f), 16)
+                .expect("low nibble is a valid base-16 digit");
+            let hi = char::from_digit(u32::from(b >> 4), 16)
+                .expect("high nibble is a valid base-16 digit");
             [lo, '.', hi, '.']
         })
         .collect();
@@ -457,21 +497,18 @@ fn ipv6_ptr_name(addr: Ipv6Addr) -> Name {
 /// fc00::/7 is split across two reverse zones: `fc00::/8` reverses into
 /// `c.f.ip6.arpa` and `fd00::/8` into `d.f.ip6.arpa`.
 fn ula_reverse_zone_name(addr: Ipv6Addr) -> Name {
-    let label = if addr.octets()[0] & 0x01 == 0 {
-        "c"
-    } else {
-        "d"
-    };
+    let [first, ..] = addr.octets();
+    let label = if (first & 0x01) == 0 { "c" } else { "d" };
     Name::from_ascii(format!("{label}.f.ip6.arpa.")).expect("always valid")
 }
 
 /// Derive the reverse zone name for an IPv4 subnet (only /8, /16, /24 boundaries).
 fn ipv4_zone_name(net: Ipv4Addr, prefix_len: u8) -> Name {
-    let o = net.octets();
+    let [o0, o1, o2, _] = net.octets();
     let s = match prefix_len {
-        24..=32 => format!("{}.{}.{}.in-addr.arpa.", o[2], o[1], o[0]),
-        16..=23 => format!("{}.{}.in-addr.arpa.", o[1], o[0]),
-        8..=15 => format!("{}.in-addr.arpa.", o[0]),
+        24..=32 => format!("{o2}.{o1}.{o0}.in-addr.arpa."),
+        16..=23 => format!("{o1}.{o0}.in-addr.arpa."),
+        8..=15 => format!("{o0}.in-addr.arpa."),
         _ => "in-addr.arpa.".to_string(),
     };
     Name::from_ascii(&s).expect("always valid")

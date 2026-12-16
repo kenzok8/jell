@@ -17,26 +17,38 @@ use crate::types::{RegisteredEntry, parse_mac};
 /// Keeps the packet rate bounded while still allowing every entry to be
 /// serviced within its configured interval: an interval of N seconds with M
 /// entries needs ceil(M / N) probes per second.
+#[must_use = "probe budget is discarded"]
 fn per_tick_budget(entry_count: usize, interval_secs: u64) -> usize {
     if interval_secs == 0 || entry_count == 0 {
         return 0;
     }
-    (entry_count as u64).div_ceil(interval_secs).max(1) as usize
+    let entry_count = u64::try_from(entry_count).unwrap_or(u64::MAX);
+    let budget = entry_count.div_ceil(interval_secs).max(1);
+    usize::try_from(budget).unwrap_or(usize::MAX)
 }
 
-fn compute_icmpv4_checksum(packet: &mut [u8]) {
-    packet[2] = 0;
-    packet[3] = 0;
+fn compute_icmpv4_checksum(packet: &mut [u8; 8]) {
+    if let Some(field) = packet.get_mut(2) {
+        *field = 0;
+    }
+    if let Some(field) = packet.get_mut(3) {
+        *field = 0;
+    }
     let mut sum = 0u32;
     for chunk in packet.chunks(2) {
-        let word = u16::from_be_bytes([chunk[0], *chunk.get(1).unwrap_or(&0)]);
-        sum = sum.wrapping_add(word as u32);
+        let high = chunk.first().copied().unwrap_or(0);
+        let low = chunk.get(1).copied().unwrap_or(0);
+        let word = u16::from_be_bytes([high, low]);
+        sum = sum.wrapping_add(u32::from(word));
     }
     while (sum >> 16) > 0 {
         sum = (sum & 0xffff) + (sum >> 16);
     }
-    let checksum = !(sum as u16);
-    packet[2..4].copy_from_slice(&checksum.to_be_bytes());
+    let folded = u16::try_from(sum).expect("folded ICMP checksum fits in u16");
+    let checksum = !folded;
+    if let Some(field) = packet.get_mut(2..4) {
+        field.copy_from_slice(&checksum.to_be_bytes());
+    }
 }
 
 /// Reusable ICMP probe sockets.  Created once at startup and shared across all
@@ -61,6 +73,11 @@ pub(crate) struct Prober {
 }
 
 impl Prober {
+    /// Create the reusable ICMPv4 and ICMPv6 raw probe sockets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either raw socket cannot be created or configured.
     pub fn new() -> std::io::Result<Self> {
         let v6 = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6))?;
         v6.set_nonblocking(true)?;
@@ -72,7 +89,8 @@ impl Prober {
         v4.set_nonblocking(true)?;
         let _ = v4.set_recv_buffer_size(1024 * 1024);
 
-        let icmp_id = (std::process::id() & 0xFFFF) as u16;
+        let icmp_id = u16::try_from(std::process::id() & u32::from(u16::MAX))
+            .expect("masked process id fits in u16");
 
         Ok(Self {
             v6,
@@ -83,50 +101,40 @@ impl Prober {
     }
 
     /// Send an ICMPv6 Echo Request. Returns the sequence number used.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if binding the outgoing interface or sending fails.
     pub fn send_icmpv6_echo(&self, addr: Ipv6Addr, ifindex: u32) -> std::io::Result<u16> {
         // Re-bind outgoing interface before each send (lightweight setsockopt).
         self.v6.bind_device_by_index_v6(NonZeroU32::new(ifindex))?;
 
         let seq = self.icmp_seq.fetch_add(1, Ordering::Relaxed);
-        let id_bytes = self.icmp_id.to_be_bytes();
-        let seq_bytes = seq.to_be_bytes();
+        let [id_hi, id_lo] = self.icmp_id.to_be_bytes();
+        let [seq_hi, seq_lo] = seq.to_be_bytes();
 
         // ICMPv6 Echo Request: type=128, code=0, checksum=0 (kernel computes)
-        let packet: [u8; 8] = [
-            128,
-            0,
-            0,
-            0,
-            id_bytes[0],
-            id_bytes[1],
-            seq_bytes[0],
-            seq_bytes[1],
-        ];
+        let packet: [u8; 8] = [128, 0, 0, 0, id_hi, id_lo, seq_hi, seq_lo];
         let dest = SockAddr::from(std::net::SocketAddrV6::new(addr, 0, 0, 0));
         self.v6.send_to(&packet, &dest)?;
         Ok(seq)
     }
 
     /// Send an ICMPv4 Echo Request. Returns the sequence number used.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if binding the outgoing interface or sending fails.
     pub fn send_icmpv4_echo(&self, addr: Ipv4Addr, ifindex: u32) -> std::io::Result<u16> {
         // Re-bind outgoing interface before each send (lightweight setsockopt).
         self.v4.bind_device_by_index_v4(NonZeroU32::new(ifindex))?;
 
         let seq = self.icmp_seq.fetch_add(1, Ordering::Relaxed);
-        let id_bytes = self.icmp_id.to_be_bytes();
-        let seq_bytes = seq.to_be_bytes();
+        let [id_hi, id_lo] = self.icmp_id.to_be_bytes();
+        let [seq_hi, seq_lo] = seq.to_be_bytes();
 
         // ICMPv4 Echo Request: type=8, code=0
-        let mut packet: [u8; 8] = [
-            8,
-            0,
-            0,
-            0,
-            id_bytes[0],
-            id_bytes[1],
-            seq_bytes[0],
-            seq_bytes[1],
-        ];
+        let mut packet: [u8; 8] = [8, 0, 0, 0, id_hi, id_lo, seq_hi, seq_lo];
         compute_icmpv4_checksum(&mut packet);
         let dest = SockAddr::from(std::net::SocketAddrV4::new(addr, 0));
         self.v4.send_to(&packet, &dest)?;
@@ -173,7 +181,8 @@ fn needs_ipv6_probe(state: Option<NeighbourState>) -> bool {
 
 fn known_unicast_mac(mac: &str) -> Result<[u8; 6], String> {
     let bytes = parse_mac(mac).ok_or_else(|| format!("invalid mac {mac}"))?;
-    if bytes == [0; 6] || bytes[0] & 1 != 0 {
+    let [first, ..] = bytes;
+    if bytes == [0; 6] || (first & 1) != 0 {
         return Err(format!("not a unicast neighbour mac: {mac}"));
     }
     Ok(bytes)
@@ -217,12 +226,14 @@ impl ProbeFailures {
             Some(false) => {
                 if let Err(error) = result {
                     log::warn!(
-                        "IPv6 neighbour probe request failed for {addr}: {error}; further warnings limited to once per minute"
+                        "IPv6 neighbour probe request failed for {addr}: {error}; \
+                         further warnings limited to once per minute"
                     );
                 }
             }
             Some(true) => log::info!(
-                "IPv6 neighbour probe requests accepted again for {addr} (awaiting kernel reachability confirmation)"
+                "IPv6 neighbour probe requests accepted again for {addr} \
+                 (awaiting kernel reachability confirmation)"
             ),
             None => {}
         }
@@ -276,6 +287,7 @@ fn advance_due(due: &mut Instant, now: Instant, interval: Duration) {
 
 /// DNS-registered probes. GUA keepalive has its own task.
 /// Returned count is requests accepted/sent, not successful responses.
+#[must_use = "returns the number of probes sent"]
 pub(crate) async fn run_probe_scheduler(
     prober: &Prober,
     handle: &Handle,
@@ -309,7 +321,7 @@ pub(crate) async fn run_probe_scheduler(
     if due.is_empty() {
         return 0;
     }
-    let mut sent = 0;
+    let mut sent: usize = 0;
     for ((_hostname, ip_str), entry) in due {
         let result = match ip_str.parse::<Ipv6Addr>() {
             Ok(addr) => match observer.lookup(entry.ifindex, std::net::IpAddr::V6(addr)) {

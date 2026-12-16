@@ -16,7 +16,7 @@ use netlink_packet_route::neighbour::{
 use rtnetlink::{Handle, new_connection};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::time::{self, MissedTickBehavior};
 
@@ -61,8 +61,12 @@ struct Candidates {
 pub(crate) struct Managed(Arc<Mutex<Candidates>>);
 
 impl Managed {
+    fn lock(&self) -> MutexGuard<'_, Candidates> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn handles(&self, ifindex: u32, addr: Ipv6Addr, mac: &str) -> bool {
-        let table = self.0.lock().unwrap();
+        let table = self.lock();
         table.active
             && table.ifindex == Some(ifindex)
             && table.entries.get(&addr).is_some_and(|e| e.mac == mac)
@@ -251,9 +255,10 @@ impl Candidates {
         }
     }
     fn due(&self, now: Instant, config: &Config) -> Vec<Ipv6Addr> {
-        let budget = (self.entries.len() as u64)
-            .div_ceil(config.interval_secs)
-            .clamp(1, 16) as usize;
+        let interval_secs = usize::try_from(config.interval_secs)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        let budget: usize = self.entries.len().div_ceil(interval_secs).clamp(1, 16);
         let mut due: Vec<_> = self
             .entries
             .iter()
@@ -283,12 +288,15 @@ impl Candidates {
 fn retry_delay(interval: u64, attempts: u32) -> Duration {
     Duration::from_secs(
         interval
-            .saturating_mul(1u64 << attempts.saturating_sub(1).min(5))
+            .saturating_mul(1u64 << (attempts.saturating_sub(1).min(5)))
             .min(interval.max(60)),
     )
 }
 fn valid_mac(mac: &str) -> bool {
-    parse_mac(mac).is_some_and(|bytes| bytes != [0; 6] && bytes[0] & 1 == 0)
+    parse_mac(mac).is_some_and(|bytes| {
+        let [first, ..] = bytes;
+        bytes != [0; 6] && (first & 1) == 0
+    })
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Family {
@@ -451,7 +459,7 @@ pub(crate) async fn run(config: Config, observer: Observer, managed: Managed) {
         if let Err(error) = connected(&config, &managed, &observer, &mut failures).await {
             warn!("keepalive: {error}; reconnecting in 5s");
         }
-        managed.0.lock().unwrap().active = false;
+        managed.lock().active = false;
         time::sleep(RETRY_INTERVAL).await;
     }
 }
@@ -488,7 +496,7 @@ async fn connected(
                 )
                 .await?;
                 let now = Instant::now();
-                let mut candidates = managed.0.lock().unwrap();
+                let mut candidates = managed.lock();
                 candidates.expire(now, config);
                 apply_snapshot(&mut candidates, observer.snapshot(), &updated, now, config);
                 current_scope = Some(updated);
@@ -496,16 +504,26 @@ async fn connected(
             event = events.next() => {
                 let (message, observed_at, live_event, _) = event?;
                 let Some(scope) = current_scope.as_ref() else { continue; };
-                let mut candidates = managed.0.lock().unwrap();
+                let mut candidates = managed.lock();
                 match message {
                     RouteNetlinkMessage::NewNeighbour(message) => {
                         if let Some((addr, mac)) = observation(&message, scope) {
-                            candidates.observe(addr, &mac, message.header.state, observed_at, config);
-                            if live_event { candidates.recovery_hint(addr, &mac, message.header.state); }
+                            candidates.observe(
+                                addr,
+                                &mac,
+                                message.header.state,
+                                observed_at,
+                                config,
+                            );
+                            if live_event {
+                                candidates.recovery_hint(addr, &mac, message.header.state);
+                            }
                         }
                     }
                     RouteNetlinkMessage::DelNeighbour(message) => {
-                        if let Some((addr, mac)) = observation(&message, scope) { candidates.missing(addr, &mac); }
+                        if let Some((addr, mac)) = observation(&message, scope) {
+                            candidates.missing(addr, &mac);
+                        }
                     }
                     _ => {}
                 }
@@ -513,7 +531,7 @@ async fn connected(
             _ = tick.tick() => {
                 let now = Instant::now();
                 let due = {
-                    let mut candidates = managed.0.lock().unwrap();
+                    let mut candidates = managed.lock();
                     candidates.expire(now, config);
                     candidates.due(now, config)
                 };
@@ -522,14 +540,20 @@ async fn connected(
                 for addr in due {
                     if !scope.permits(scope.ifindex, addr) { continue; }
                     let (mac, state) = {
-                        let mut candidates = managed.0.lock().unwrap();
+                        let mut candidates = managed.lock();
                         // Only a key lookup, no dump or whole-cache clone on scheduler ticks.
                         match observer.lookup(scope.ifindex, IpAddr::V6(addr)) {
                             Err(()) => break,
                             Ok(None) => candidates.missing(addr, ""),
                             Ok(Some(entry)) => {
                                 if let Some((addr, mac)) = observation(&entry.message, scope) {
-                                    candidates.observe(addr, &mac, entry.message.header.state, entry.observed_at, config);
+                                    candidates.observe(
+                                        addr,
+                                        &mac,
+                                        entry.message.header.state,
+                                        entry.observed_at,
+                                        config,
+                                    );
                                 } else {
                                     candidates.entries.remove(&addr);
                                 }
@@ -540,10 +564,15 @@ async fn connected(
                     };
                     let result = probe_known_ipv6(&handle, scope.ifindex, addr, &mac, state).await;
                     failures.report(addr, &result);
-                    managed.0.lock().unwrap().attempted(addr, Instant::now(), config, !matches!(result, Ok(false)));
+                    managed.lock().attempted(
+                        addr,
+                        Instant::now(),
+                        config,
+                        !matches!(result, Ok(false)),
+                    );
                 }
                 if !observer.ready() { continue; }
-                let recovery = managed.0.lock().unwrap().recovery_due(Instant::now());
+                let recovery = managed.lock().recovery_due(Instant::now());
                 if let Some((addr, mac)) = recovery
                     && scope.permits(scope.ifindex, addr) {
                     // Recheck ownership/active NUD rather than replaying a stale recovery hint.
@@ -551,7 +580,9 @@ async fn connected(
                         Err(()) => continue,
                         Ok(None) => None,
                         Ok(Some(entry)) => {
-                            let Some((_, owner)) = observation(&entry.message, scope) else { continue; };
+                            let Some((_, owner)) = observation(&entry.message, scope) else {
+                                continue;
+                            };
                             if !owner.is_empty() && owner != mac { continue; }
                             Some(entry.message.header.state)
                         }
@@ -679,7 +710,7 @@ mod tests {
             track_ula: false,
         };
         {
-            let mut table = managed.0.lock().unwrap();
+            let mut table = managed.lock();
             apply_snapshot(&mut table, None, &scope, now, &cfg);
             table.observe(addr(1), MAC, NeighbourState::Reachable, now, &cfg);
             table.observe(addr(2), MAC, NeighbourState::Reachable, now, &cfg);
@@ -688,7 +719,7 @@ mod tests {
         assert!(!managed.handles(7, addr(2), MAC));
         assert!(!managed.handles(8, addr(1), MAC));
         scope.prefixes[0].addr = "2001:db8:abcd::1".parse().unwrap();
-        apply_snapshot(&mut managed.0.lock().unwrap(), None, &scope, now, &cfg);
+        apply_snapshot(&mut managed.lock(), None, &scope, now, &cfg);
         assert!(!managed.handles(7, addr(1), MAC));
     }
     #[test]
@@ -967,7 +998,7 @@ mod tests {
             track_ula: true,
         };
         {
-            let mut table = managed.0.lock().unwrap();
+            let mut table = managed.lock();
             apply_snapshot(&mut table, None, &scope, now, &config());
             table.observe(ula, MAC, NeighbourState::Reachable, now, &config());
         }
@@ -979,13 +1010,7 @@ mod tests {
             ..scope
         };
         assert!(!disabled.permits(7, ula));
-        apply_snapshot(
-            &mut managed.0.lock().unwrap(),
-            None,
-            &disabled,
-            now,
-            &config(),
-        );
+        apply_snapshot(&mut managed.lock(), None, &disabled, now, &config());
         assert!(!managed.handles(7, ula, MAC));
     }
     #[test]
