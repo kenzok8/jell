@@ -39,27 +39,63 @@ generate_tsig_key() {
     chmod 400 "$TSIG_KEY" 2>/dev/null || true
 }
 
+# Mask an IPv4 address to its network address for the given prefix length.
+ipv4_network() {
+    local addr="$1" prefix="$2" rest octet bits mask net i
+
+    rest="$addr"
+    net=
+    i=0
+    while [ "$i" -lt 4 ]; do
+        octet=${rest%%.*}
+        rest=${rest#*.}
+        bits=$((prefix - i * 8))
+        if [ "$bits" -ge 8 ]; then
+            mask=255
+        elif [ "$bits" -le 0 ]; then
+            mask=0
+        else
+            mask=$(( (255 << (8 - bits)) & 255 ))
+        fi
+        if [ -z "$net" ]; then
+            net=$((octet & mask))
+        else
+            net="$net.$((octet & mask))"
+        fi
+        i=$((i + 1))
+    done
+    echo "$net"
+}
+
 # Reverse zone name and network CIDR for an IPv4 address/prefix.
-# Only /8, /16 and /24 boundaries are supported, matching what the
-# ipv6-neigh updater can derive a zone name for.
+# The CIDR uses the prefix-masked network address; the zone name rounds up
+# to the enclosing /8, /16 or /24 boundary, matching what the ipv6-neigh
+# updater can derive a zone name for.
 ipv4_rev() {
-    local addr="$1" prefix="$2" o1 o2 o3 rest
+    local addr="$1" prefix="$2" o1 o2 o3 rest net
 
     case "$addr" in
         *.*.*.*) ;;
         *) return 1 ;;
     esac
 
-    o1=${addr%%.*}
-    rest=${addr#*.}
+    case "$prefix" in
+        [89]|1[0-9]|2[0-9]|3[0-2]) ;;
+        *) return 1 ;;
+    esac
+
+    net=$(ipv4_network "$addr" "$prefix") || return 1
+
+    o1=${net%%.*}
+    rest=${net#*.}
     o2=${rest%%.*}
     rest=${rest#*.}
     o3=${rest%%.*}
 
     case "$prefix" in
-        2[4-9]|3[0-2]) echo "$o3.$o2.$o1.in-addr.arpa $o1.$o2.$o3.0/$prefix" ;;
-        1[6-9]|2[0-3]) echo "$o2.$o1.in-addr.arpa $o1.$o2.0.0/$prefix" ;;
-        [8-9]|1[0-5])  echo "$o1.in-addr.arpa $o1.0.0.0/$prefix" ;;
+        2[4-9]|3[0-2]) echo "$o3.$o2.$o1.in-addr.arpa $net/$prefix" ;;
+        1[6-9]|2[0-3]) echo "$o2.$o1.in-addr.arpa $net/$prefix" ;;
+        [8-9]|1[0-5])  echo "$o1.in-addr.arpa $net/$prefix" ;;
     esac
 }
 

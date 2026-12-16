@@ -93,18 +93,21 @@ pub(crate) async fn do_delete_dns(
     }
 }
 
-/// Whether the host already has max (or more) ULA AAAA entries registered.
+/// Whether the device with `mac` already has max (or more) ULA AAAA entries registered.
+///
+/// The ULA quota is per device (MAC), not per hostname: several clients can
+/// share a sanitized DHCP name without competing for the same limit.
 #[must_use = "predicate result is discarded"]
 pub(crate) fn ula_at_limit(
     registered: &HashMap<(String, String), RegisteredEntry>,
-    hostname: &str,
+    mac: &str,
     max: usize,
 ) -> bool {
     max > 0
         && registered
-            .keys()
-            .filter(|(h, ip)| {
-                h == hostname
+            .iter()
+            .filter(|((_, ip), entry)| {
+                entry.mac == mac
                     && ip
                         .parse::<Ipv6Addr>()
                         .is_ok_and(|a| if_ipv6_in_private_subnet(&a))
@@ -219,20 +222,21 @@ pub(crate) async fn prune_renamed(
     }
 }
 
-/// Enforce the per-host ULA AAAA limit.  If `host` already has `max` or more ULA AAAA
-/// records in `registered`, remove the oldest (by `last_confirmed`) and delete from DNS.
-/// Returns the number of existing ULA AAAA records for this host (after pruning).
+/// Enforce the per-device ULA AAAA limit.  If the device with `mac` already has
+/// `max` or more ULA AAAA records in `registered`, remove the oldest (by
+/// `last_confirmed`) and delete from DNS.
+/// Returns the number of existing ULA AAAA records for this device (after pruning).
 pub(crate) async fn prune_ula_for_host(
-    host: &str,
+    mac: &str,
     max: usize,
     registered: &mut HashMap<(String, String), RegisteredEntry>,
     updater: &DnsUpdater,
 ) -> usize {
-    // Collect existing ULA AAAA keys for this host.
+    // Collect existing ULA AAAA keys for this device.
     let mut ula_keys: Vec<((String, String), Instant)> = registered
         .iter()
-        .filter(|((h, ip_str), _)| {
-            h == host
+        .filter(|((_, ip_str), entry)| {
+            entry.mac == mac
                 && ip_str
                     .parse::<Ipv6Addr>()
                     .is_ok_and(|a| if_ipv6_in_private_subnet(&a))
@@ -259,8 +263,8 @@ pub(crate) async fn prune_ula_for_host(
             let inet = NeighbourAddress::Inet6(addr);
             if do_delete_dns(&entry.hostname, &inet, updater).await {
                 info!(
-                    "ULA pruning: removed oldest {} -> {} for host {}",
-                    entry.hostname, key.1, host
+                    "ULA pruning: removed oldest {} -> {} for mac {}",
+                    entry.hostname, key.1, mac
                 );
                 actually_removed = actually_removed.saturating_add(1);
             } else {
@@ -596,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn ula_at_limit_counts_only_ula_for_host() {
+    fn ula_at_limit_counts_only_ula_for_mac() {
         let mut registered = HashMap::new();
         registered.insert(
             ("h".to_string(), "fd12:3456:789a::1".to_string()),
@@ -606,10 +610,16 @@ mod tests {
             ("h".to_string(), "10.0.0.5".to_string()),
             entry("h", "aa:aa:aa:aa:aa:aa"),
         );
+        registered.insert(
+            ("h".to_string(), "fd12:3456:789a::2".to_string()),
+            entry("h", "bb:bb:bb:bb:bb:bb"),
+        );
 
-        assert!(ula_at_limit(&registered, "h", 1));
-        assert!(!ula_at_limit(&registered, "h", 2));
-        assert!(!ula_at_limit(&registered, "other", 1));
-        assert!(!ula_at_limit(&registered, "h", 0));
+        assert!(ula_at_limit(&registered, "aa:aa:aa:aa:aa:aa", 1));
+        assert!(!ula_at_limit(&registered, "aa:aa:aa:aa:aa:aa", 2));
+        assert!(ula_at_limit(&registered, "bb:bb:bb:bb:bb:bb", 1));
+        assert!(!ula_at_limit(&registered, "bb:bb:bb:bb:bb:bb", 2));
+        assert!(!ula_at_limit(&registered, "cc:cc:cc:cc:cc:cc", 1));
+        assert!(!ula_at_limit(&registered, "aa:aa:aa:aa:aa:aa", 0));
     }
 }

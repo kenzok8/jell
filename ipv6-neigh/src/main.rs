@@ -113,7 +113,7 @@ struct Cli {
     #[clap(long, default_value = "1800", value_parser = clap::value_parser!(u64).range(1..=604800))]
     keepalive_retention: u64,
 
-    /// Maximum number of ULA AAAA records to publish per host (oldest pruned first)
+    /// Maximum number of ULA AAAA records to publish per device/MAC (oldest pruned first)
     #[clap(long, default_value = "1")]
     max_ula_per_host: usize,
 
@@ -307,17 +307,17 @@ async fn load_initial_leases() -> op::Leases {
 
 /// Whether a newly REACHABLE address may be published to DNS.
 ///
-/// Only ULA is capped.  At `max_ula_per_host` the already-registered ULA is kept
-/// unless the new address is the DHCPv6-preferred one for this MAC.  This is what
-/// stops two live addresses from swapping on every NUD refresh; more frequent
-/// REACHABLE observations (for example from keepalive probing ULA) therefore
-/// cannot cause DNS churn for the same host.
+/// Only ULA is capped.  At `max_ula_per_host` the already-registered ULA for
+/// this device is kept unless the new address is the DHCPv6-preferred one for
+/// this MAC.  This is what stops two live addresses from swapping on every NUD
+/// refresh; more frequent REACHABLE observations (for example from keepalive
+/// probing ULA) therefore cannot cause DNS churn for the same device.
 ///
 /// `max_ula_per_host == 0` disables ULA publishing, but that is enforced by
 /// `try_register_neigh`; this gate never has to special-case it.
 fn admits_new_record(
     neigh: &Neigh,
-    hostname: &str,
+    _hostname: &str,
     registered: &HashMap<(String, String), RegisteredEntry>,
     preferred_v6: &HashMap<String, Ipv6Addr>,
     max_ula_per_host: usize,
@@ -328,7 +328,7 @@ fn admits_new_record(
     if !if_ipv6_in_private_subnet(addr) {
         return true;
     }
-    !ula_at_limit(registered, hostname, max_ula_per_host)
+    !ula_at_limit(registered, &neigh.mac, max_ula_per_host)
         || prefers_new_ula(&neigh.mac, *addr, registered, preferred_v6)
 }
 
@@ -359,11 +359,11 @@ async fn try_register_neigh(
         return;
     }
 
-    // Enforce per-host ULA limit before adding.
+    // Enforce the per-device ULA limit before adding.
     if let NeighbourAddress::Inet6(addr) = &neigh.inet
         && if_ipv6_in_private_subnet(addr)
     {
-        prune_ula_for_host(hostname, max_ula_per_host, registered, updater).await;
+        prune_ula_for_host(&neigh.mac, max_ula_per_host, registered, updater).await;
     }
     if process_new_neigh(neigh, updater, leases, private_subnet_v6).await {
         let now = Instant::now();
