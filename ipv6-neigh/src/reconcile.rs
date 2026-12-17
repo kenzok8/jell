@@ -4,13 +4,17 @@ use std::time::{Duration, Instant};
 
 use log::{debug, error, info, trace, warn};
 use netlink_packet_route::neighbour::NeighbourAddress;
+use rtnetlink::Handle;
 
 use crate::db::DnsUpdater;
 use crate::filter::{
     if_ipv4_in_private_subnet, if_ipv6_in_private_subnet, ipv6_in_prefix, is_gua_ipv6,
 };
-use crate::probe::Prober;
-use crate::types::{DEFAULT_TTL, LanPrefix, Neigh, RegisteredEntry};
+use crate::observer::Observer;
+use crate::probe::{
+    ProbeFailures, Prober, known_unicast_mac, link_layer_mac, probe_known_neighbour,
+};
+use crate::types::{DEFAULT_TTL, LanPrefix, Neigh, RegisteredEntry, format_mac};
 
 pub(crate) async fn process_new_neigh(
     neigh: &Neigh,
@@ -278,6 +282,34 @@ pub(crate) async fn prune_ula_for_host(
     initial_count - actually_removed
 }
 
+/// Probe a DNS orphan through the unicast NUD path when the cached kernel
+/// entry still carries a valid unicast MAC; otherwise retain the raw ICMP
+/// Echo fallback for entries the kernel no longer knows.
+async fn probe_orphan(
+    handle: &Handle,
+    observer: &Observer,
+    prober: &mut Prober,
+    failures: &mut ProbeFailures,
+    router_ifindex: u32,
+    ip: IpAddr,
+) -> Result<bool, String> {
+    if router_ifindex != 0
+        && let Ok(Some(observed)) = observer.lookup(router_ifindex, ip)
+        && let Some(mac) = link_layer_mac(&observed.message).map(format_mac)
+        && known_unicast_mac(&mac).is_ok()
+    {
+        let state = Some(observed.message.header.state);
+        let result = probe_known_neighbour(handle, router_ifindex, ip, &mac, state).await;
+        failures.report(ip, &result);
+        return result;
+    }
+    let result = match ip {
+        IpAddr::V6(addr) => prober.send_icmpv6_echo(addr, router_ifindex),
+        IpAddr::V4(addr) => prober.send_icmpv4_echo(addr, router_ifindex),
+    };
+    result.map(|_| true).map_err(|error| error.to_string())
+}
+
 /// Reconcile the in-memory `registered` map against the live DNS zone obtained via AXFR.
 ///
 /// Corrections are made on each call:
@@ -297,7 +329,10 @@ pub(crate) async fn reconcile_dns(
     active_prefixes: &[LanPrefix],
     private_subnet_v4: bool,
     private_subnet_v6: bool,
-    prober: &Prober,
+    prober: &mut Prober,
+    handle: &Handle,
+    observer: &Observer,
+    failures: &mut ProbeFailures,
     router_ifindex: u32,
     orphan_since: &mut HashMap<(String, String), Instant>,
     grace_period: Duration,
@@ -395,14 +430,15 @@ pub(crate) async fn reconcile_dns(
             None => {
                 // First time seeing this orphan — probe, don't delete yet.
                 info!("reconcile: DNS orphan {} -> {}, probing", hostname, ip_str);
-                match ip_str.parse::<IpAddr>() {
-                    Ok(IpAddr::V6(addr)) => {
-                        let _ = prober.send_icmpv6_echo(addr, router_ifindex);
-                    }
-                    Ok(IpAddr::V4(addr)) => {
-                        let _ = prober.send_icmpv4_echo(addr, router_ifindex);
-                    }
-                    _ => {}
+                if let Ok(ip) = ip_str.parse::<IpAddr>()
+                    && let Err(error) =
+                        probe_orphan(handle, observer, &mut *prober, failures, router_ifindex, ip)
+                            .await
+                {
+                    trace!(
+                        "reconcile: DNS orphan probe failed for {} -> {}: {}",
+                        hostname, ip_str, error
+                    );
                 }
                 let ts = Instant::now();
                 orphan_since.insert(key, ts);
@@ -415,14 +451,15 @@ pub(crate) async fn reconcile_dns(
             // Within grace: re-probe a limited number of tracked orphans per run
             // so a single lost probe doesn't cause spurious deletion.
             if orphan_probe_sent < MAX_ORPHAN_PROBES_PER_RECONCILE && router_ifindex != 0 {
-                match ip_str.parse::<IpAddr>() {
-                    Ok(IpAddr::V6(addr)) => {
-                        let _ = prober.send_icmpv6_echo(addr, router_ifindex);
-                    }
-                    Ok(IpAddr::V4(addr)) => {
-                        let _ = prober.send_icmpv4_echo(addr, router_ifindex);
-                    }
-                    _ => {}
+                if let Ok(ip) = ip_str.parse::<IpAddr>()
+                    && let Err(error) =
+                        probe_orphan(handle, observer, &mut *prober, failures, router_ifindex, ip)
+                            .await
+                {
+                    trace!(
+                        "reconcile: DNS orphan probe failed for {} -> {}: {}",
+                        hostname, ip_str, error
+                    );
                 }
                 orphan_probe_sent = orphan_probe_sent.saturating_add(1);
                 trace!(

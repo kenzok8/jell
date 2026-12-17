@@ -2,7 +2,7 @@
 use crate::filter::{if_ipv6_in_private_subnet, ipv6_in_prefix, is_gua_ipv6};
 use crate::iface::is_addr_deprecated;
 use crate::observer::{CALIBRATION_INTERVAL, Observed, Observer};
-use crate::probe::{ProbeFailures, probe_known_ipv6};
+use crate::probe::{ProbeFailures, probe_known_neighbour};
 use crate::types::{
     LanPrefix, format_mac, parse_mac, should_track_neighbour, stable_jitter_offset,
 };
@@ -60,6 +60,23 @@ struct Candidates {
 #[derive(Clone, Default)]
 pub(crate) struct Managed(Arc<Mutex<Candidates>>);
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CandidateSnapshot {
+    pub(crate) ip: Ipv6Addr,
+    pub(crate) mac: String,
+    pub(crate) state: Option<NeighbourState>,
+    pub(crate) last_confirmed_ago_secs: Option<u64>,
+    pub(crate) attempts: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    pub(crate) active: bool,
+    pub(crate) ifindex: Option<u32>,
+    pub(crate) candidates: Vec<CandidateSnapshot>,
+    pub(crate) tombstones_count: usize,
+}
+
 impl Managed {
     fn lock(&self) -> MutexGuard<'_, Candidates> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -70,6 +87,32 @@ impl Managed {
         table.active
             && table.ifindex == Some(ifindex)
             && table.entries.get(&addr).is_some_and(|e| e.mac == mac)
+    }
+
+    /// Capture a read-only view of the current candidate and tombstone tables.
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        let table = self.lock();
+        let now = Instant::now();
+        let mut candidates: Vec<_> = table
+            .entries
+            .iter()
+            .map(|(addr, entry)| CandidateSnapshot {
+                ip: *addr,
+                mac: entry.mac.clone(),
+                state: entry.state,
+                last_confirmed_ago_secs: entry
+                    .last_confirmed
+                    .map(|at| now.saturating_duration_since(at).as_secs()),
+                attempts: entry.attempts,
+            })
+            .collect();
+        candidates.sort_by_key(|candidate| candidate.ip);
+        Snapshot {
+            active: table.active,
+            ifindex: table.ifindex,
+            candidates,
+            tombstones_count: table.tombstones.len(),
+        }
     }
 }
 impl Candidates {
@@ -496,9 +539,11 @@ async fn connected(
                 )
                 .await?;
                 let now = Instant::now();
+                // Snapshot the observer before locking managed to keep a single lock order.
+                let snapshot = observer.snapshot();
                 let mut candidates = managed.lock();
                 candidates.expire(now, config);
-                apply_snapshot(&mut candidates, observer.snapshot(), &updated, now, config);
+                apply_snapshot(&mut candidates, snapshot, &updated, now, config);
                 current_scope = Some(updated);
             }
             event = events.next() => {
@@ -539,13 +584,17 @@ async fn connected(
                 if scope.prefixes.is_empty() || !observer.ready() { continue; }
                 for addr in due {
                     if !scope.permits(scope.ifindex, addr) { continue; }
+                    // Only a key lookup, no dump or whole-cache clone on scheduler ticks.
+                    // Query the observer before locking managed to keep a single lock order.
+                    let looked_up = match observer.lookup(scope.ifindex, IpAddr::V6(addr)) {
+                        Err(()) => break,
+                        Ok(entry) => entry,
+                    };
                     let (mac, state) = {
                         let mut candidates = managed.lock();
-                        // Only a key lookup, no dump or whole-cache clone on scheduler ticks.
-                        match observer.lookup(scope.ifindex, IpAddr::V6(addr)) {
-                            Err(()) => break,
-                            Ok(None) => candidates.missing(addr, ""),
-                            Ok(Some(entry)) => {
+                        match looked_up {
+                            None => candidates.missing(addr, ""),
+                            Some(entry) => {
                                 if let Some((addr, mac)) = observation(&entry.message, scope) {
                                     candidates.observe(
                                         addr,
@@ -562,8 +611,15 @@ async fn connected(
                         let Some(entry) = candidates.entries.get(&addr) else { continue; };
                         (entry.mac.clone(), entry.state)
                     };
-                    let result = probe_known_ipv6(&handle, scope.ifindex, addr, &mac, state).await;
-                    failures.report(addr, &result);
+                    let result = probe_known_neighbour(
+                        &handle,
+                        scope.ifindex,
+                        IpAddr::V6(addr),
+                        &mac,
+                        state,
+                    )
+                    .await;
+                    failures.report(IpAddr::V6(addr), &result);
                     managed.lock().attempted(
                         addr,
                         Instant::now(),
@@ -587,8 +643,15 @@ async fn connected(
                             Some(entry.message.header.state)
                         }
                     };
-                    let result = probe_known_ipv6(&handle, scope.ifindex, addr, &mac, state).await;
-                    failures.report(addr, &result);
+                    let result = probe_known_neighbour(
+                        &handle,
+                        scope.ifindex,
+                        IpAddr::V6(addr),
+                        &mac,
+                        state,
+                    )
+                    .await;
+                    failures.report(IpAddr::V6(addr), &result);
                 }
             }
         }
@@ -1053,5 +1116,60 @@ mod tests {
             }
             .permits(7, addr(2))
         );
+    }
+
+    #[test]
+    fn status_snapshot_reports_candidates_and_tombstones() {
+        let managed = Managed::default();
+        let config = config();
+        let now = Instant::now();
+        {
+            let mut table = managed.lock();
+            table.ifindex = Some(7);
+            table.active = true;
+            table.observe(
+                addr(1),
+                MAC,
+                NeighbourState::Reachable,
+                now - Duration::from_secs(10),
+                &config,
+            );
+            table.attempted(addr(1), now, &config, true);
+            table.observe(addr(2), MAC, NeighbourState::Probe, now, &config);
+            table.tombstones.insert(
+                (addr(3), MAC.to_owned()),
+                Retired {
+                    until: now + Duration::from_secs(60),
+                    next_retry: now,
+                    pending: false,
+                },
+            );
+        }
+        let snapshot = managed.snapshot();
+        assert!(snapshot.active);
+        assert_eq!(snapshot.ifindex, Some(7));
+        assert_eq!(snapshot.candidates.len(), 2);
+        assert_eq!(snapshot.tombstones_count, 1);
+        let confirmed = snapshot
+            .candidates
+            .iter()
+            .find(|candidate| candidate.ip == addr(1))
+            .expect("confirmed candidate is present");
+        assert_eq!(confirmed.mac, MAC);
+        assert_eq!(confirmed.state, Some(NeighbourState::Reachable));
+        assert_eq!(confirmed.attempts, 1);
+        assert!(
+            confirmed
+                .last_confirmed_ago_secs
+                .is_some_and(|secs| secs >= 10)
+        );
+        let probing = snapshot
+            .candidates
+            .iter()
+            .find(|candidate| candidate.ip == addr(2))
+            .expect("probing candidate is present");
+        assert_eq!(probing.state, Some(NeighbourState::Probe));
+        assert_eq!(probing.attempts, 0);
+        assert_eq!(probing.last_confirmed_ago_secs, None);
     }
 }

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr as StdSocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr as StdSocketAddr};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -9,6 +9,7 @@ use netlink_packet_route::neighbour::NeighbourMessage;
 use netlink_packet_route::neighbour::{NeighbourAddress, NeighbourAttribute, NeighbourState};
 use netlink_packet_route::route::RouteType;
 use rtnetlink::new_connection;
+use tokio::sync::mpsc;
 use tokio::time;
 
 use clap::Parser;
@@ -25,6 +26,7 @@ mod observer;
 mod op;
 mod probe;
 mod reconcile;
+mod status;
 mod types;
 
 use filter::{
@@ -124,6 +126,18 @@ struct Cli {
     /// Enable PTR reverse DNS for ULA IPv6 addresses (fc00::/7) via d.f.ip6.arpa
     #[clap(long)]
     ptr_ula: bool,
+
+    /// Query a running daemon's runtime status as JSON and exit
+    #[clap(long)]
+    status: bool,
+
+    /// Unix socket path used by the daemon status server and CLI client
+    #[clap(
+        long,
+        value_name = "PATH",
+        default_value = "/var/run/hickory-dns/ipv6-neigh.sock"
+    )]
+    status_socket: std::path::PathBuf,
 }
 
 #[must_use = "predicate result is discarded"]
@@ -250,6 +264,44 @@ async fn option_tick(timer: &mut Option<time::Interval>) {
             t.tick().await;
         }
         None => std::future::pending().await,
+    }
+}
+
+/// Wait for an optional task; when absent, await forever (branch disabled).
+async fn option_join<T>(
+    task: &mut Option<tokio::task::JoinHandle<T>>,
+) -> Result<T, tokio::task::JoinError> {
+    match task {
+        Some(task) => task.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Maximum time to wait for a DHCP lease refresh before logging a warning; the
+/// in-flight ubus call is still awaited so only one refresh is ever active.
+const LEASE_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Refresh the DHCP lease table via ubus in a blocking task.
+///
+/// # Errors
+///
+/// Returns the ubus error string, or a message if the blocking task failed.
+async fn refresh_leases() -> Result<op::Leases, String> {
+    let mut task = tokio::task::spawn_blocking(op::get_lease);
+    match tokio::time::timeout(LEASE_REFRESH_TIMEOUT, &mut task).await {
+        Ok(Ok(Ok(leases))) => Ok(leases),
+        Ok(Ok(Err(error))) => Err(error),
+        Ok(Err(error)) => Err(format!("DHCP lease refresh task failed: {error}")),
+        Err(_) => {
+            warn!("DHCP lease refresh timed out after 5s; waiting for the in-flight ubus call");
+            match task.await {
+                Ok(Ok(leases)) => Ok(leases),
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(format!(
+                    "DHCP lease refresh task failed after timeout: {error}"
+                )),
+            }
+        }
     }
 }
 
@@ -470,6 +522,103 @@ fn cached_neighbours(observer: &Observer, private_subnet_v4: bool) -> Option<Vec
     )
 }
 
+fn status_registered(
+    registered: &HashMap<(String, String), RegisteredEntry>,
+    now: Instant,
+    probe_interval: u64,
+) -> serde_json::Value {
+    let mut rows: Vec<(&str, &str, &RegisteredEntry)> = registered
+        .iter()
+        .map(|((hostname, ip), entry)| (hostname.as_str(), ip.as_str(), entry))
+        .collect();
+    rows.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    let entries: Vec<_> = rows
+        .into_iter()
+        .map(|(hostname, ip, entry)| {
+            // A zero probe interval disables probing, so no next probe is scheduled.
+            let next_probe_in_secs = (probe_interval > 0).then(|| {
+                entry
+                    .next_probe_due
+                    .saturating_duration_since(now)
+                    .as_secs()
+            });
+            serde_json::json!({
+                "hostname": hostname,
+                "ip": ip,
+                "mac": entry.mac,
+                "ifindex": entry.ifindex,
+                "last_confirmed_ago_secs": now
+                    .saturating_duration_since(entry.last_confirmed)
+                    .as_secs(),
+                "next_probe_in_secs": next_probe_in_secs,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "count": entries.len(),
+        "entries": entries,
+    })
+}
+
+fn status_leases(
+    leases: &HashMap<String, String>,
+    preferred_v6: &HashMap<String, Ipv6Addr>,
+) -> serde_json::Value {
+    let mut hostnames: Vec<_> = leases.iter().collect();
+    hostnames.sort();
+    let hostname_entries: Vec<_> = hostnames
+        .into_iter()
+        .map(|(mac, hostname)| {
+            serde_json::json!({
+                "mac": mac,
+                "hostname": hostname,
+            })
+        })
+        .collect();
+    let mut preferred: Vec<_> = preferred_v6.iter().collect();
+    preferred.sort();
+    let preferred_entries: Vec<_> = preferred
+        .into_iter()
+        .map(|(mac, addr)| {
+            serde_json::json!({
+                "mac": mac,
+                "addr": addr.to_string(),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "hostnames_count": hostname_entries.len(),
+        "hostnames": hostname_entries,
+        "preferred_v6_count": preferred_entries.len(),
+        "preferred_v6": preferred_entries,
+    })
+}
+
+fn status_keepalive(enabled: bool, managed: &keepalive::Managed) -> serde_json::Value {
+    let snapshot = managed.snapshot();
+    let candidates: Vec<_> = snapshot
+        .candidates
+        .into_iter()
+        .map(|candidate| {
+            serde_json::json!({
+                "ip": candidate.ip.to_string(),
+                "mac": candidate.mac,
+                "state": candidate.state.map(|state| state.to_string()),
+                "last_confirmed_ago_secs": candidate.last_confirmed_ago_secs,
+                "attempts": candidate.attempts,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "enabled": enabled,
+        "active": snapshot.active,
+        "ifindex": snapshot.ifindex,
+        "candidates_count": candidates.len(),
+        "candidates": candidates,
+        "tombstones_count": snapshot.tombstones_count,
+    })
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     let args = Cli::parse();
@@ -481,6 +630,13 @@ async fn main() -> anyhow::Result<()> {
         .filter_module("netlink_packet_route", log::LevelFilter::Error)
         .format_timestamp_secs()
         .init();
+
+    if args.status {
+        let snapshot = status::query(&args.status_socket).await?;
+        println!("{}", serde_json::to_string_pretty(&snapshot)?);
+        return Ok(());
+    }
+    let started_at = Instant::now();
 
     let observer = Observer::new();
     let mut observer_task = tokio::spawn(observer.clone().run());
@@ -528,7 +684,7 @@ async fn main() -> anyhow::Result<()> {
         .with_ptr_zones(&ipv4_ptr_subnets, args.ptr_ula);
 
     // Create reusable ICMP probe sockets once at startup.
-    let prober = Prober::new()?;
+    let mut prober = Prober::new()?;
     let mut probe_failures = ProbeFailures::default();
 
     // Wait for the DNS server to become available before sending any updates.
@@ -605,6 +761,23 @@ async fn main() -> anyhow::Result<()> {
 
     // Initial registration uses the same subscription replay as live events.
 
+    let (status_sender, mut status_requests) =
+        mpsc::channel::<status::StatusRequest>(status::REQUEST_QUEUE_CAPACITY);
+    let mut status_listener =
+        match status::start_listener(&args.status_socket, status_sender.clone()).await {
+            Ok(listener) => Some(listener),
+            Err(error) => {
+                warn!(
+                    "status socket {} unavailable: {error}",
+                    args.status_socket.display()
+                );
+                None
+            }
+        };
+    // Retain a sender so a failed bind leaves the select branch idle instead of
+    // spinning on a closed channel.
+    let _status_sender = status_sender;
+
     // ---- timers ----
 
     // 1-second scheduler tick for per-IP stable-jitter probes + socket drain.
@@ -622,18 +795,14 @@ async fn main() -> anyhow::Result<()> {
 
     let mut lease_refresh_timer = time::interval(Duration::from_secs(60));
     lease_refresh_timer.tick().await;
+    let mut lease_refresh_task: Option<tokio::task::JoinHandle<Result<op::Leases, String>>> = None;
 
     loop {
         tokio::select! {
             result = &mut observer_task => {
                 return Err(anyhow::anyhow!("neighbour observer stopped: {result:?}"));
             }
-            result = async {
-                match &mut keepalive_task {
-                    Some(task) => task.await,
-                    None => std::future::pending().await,
-                }
-            } => {
+            result = option_join(&mut keepalive_task) => {
                 return Err(anyhow::anyhow!("GUA keepalive task stopped: {result:?}"));
             }
             event = neighbour_events.next() => {
@@ -690,19 +859,32 @@ async fn main() -> anyhow::Result<()> {
                             }
 
                             // Probe once on first delivery, including startup replay.
-                            // Repeated calibration does not send additional Echoes.
+                            // Repeated calibration does not send additional probes.
                             if first_seen && needs_discovery_probe(neigh.state) {
-                                let result = match &neigh.inet {
+                                match &neigh.inet {
                                     NeighbourAddress::Inet6(addr) => {
-                                        prober.send_icmpv6_echo(*addr, neigh.ifindex)
+                                        if let Err(error) =
+                                            prober.send_icmpv6_echo(*addr, neigh.ifindex)
+                                        {
+                                            warn!(
+                                                "discovery probe failed for {}: {}",
+                                                ip_str, error
+                                            );
+                                        }
                                     }
                                     NeighbourAddress::Inet(addr) => {
-                                        prober.send_icmpv4_echo(*addr, neigh.ifindex)
+                                        let ip = IpAddr::V4(*addr);
+                                        let result = probe::probe_known_neighbour(
+                                            &handle,
+                                            neigh.ifindex,
+                                            ip,
+                                            &neigh.mac,
+                                            Some(neigh.state),
+                                        )
+                                        .await;
+                                        probe_failures.report(ip, &result);
                                     }
                                     _ => continue,
-                                };
-                                if let Err(error) = result {
-                                    warn!("discovery probe failed for {}: {}", ip_str, error);
                                 }
                             }
 
@@ -824,7 +1006,6 @@ async fn main() -> anyhow::Result<()> {
             _ = scheduler_tick.tick() => {
                 prober.drain_replies(128);
                 let sent = run_probe_scheduler(
-                    &prober,
                     &handle,
                     &mut registered,
                     probe_interval,
@@ -857,7 +1038,10 @@ async fn main() -> anyhow::Result<()> {
                     &active_prefixes,
                     private_subnet_v4,
                     private_subnet_v6,
-                    &prober,
+                    &mut prober,
+                    &handle,
+                    &observer,
+                    &mut probe_failures,
                     router_ifindex,
                     &mut dns_orphan_since,
                     grace_period,
@@ -989,7 +1173,15 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             _ = lease_refresh_timer.tick() => {
-                match tokio::task::spawn_blocking(op::get_lease).await {
+                if lease_refresh_task.is_some() {
+                    warn!("DHCP lease refresh still running; skipping this tick");
+                } else {
+                    lease_refresh_task = Some(tokio::spawn(refresh_leases()));
+                }
+            }
+            result = option_join(&mut lease_refresh_task) => {
+                lease_refresh_task = None;
+                match result {
                     Ok(Ok(new)) => {
                         let new_leases = new.hostnames;
                         if !new.preferred_v6.is_empty() {
@@ -1029,6 +1221,44 @@ async fn main() -> anyhow::Result<()> {
                     Ok(Err(e)) => warn!("failed to refresh DHCP leases from ubus: {}", e),
                     Err(e) => warn!("DHCP lease refresh task panicked: {}", e),
                 }
+            }
+            request = status_requests.recv() => {
+                let Some(responder) = request else {
+                    continue;
+                };
+                let now = Instant::now();
+                let active_prefix_cidrs: Vec<String> = active_prefixes
+                    .iter()
+                    .map(|prefix| format!("{}/{}", prefix.addr, prefix.prefix_len))
+                    .collect();
+                let snapshot = serde_json::json!({
+                    "daemon": {
+                        "uptime_secs": started_at.elapsed().as_secs(),
+                        "observer_ready": observer.ready(),
+                        "zone": args.zone,
+                        "router_iface": args.router_iface,
+                        "probe_interval": probe_interval,
+                        "private_subnet_v4": private_subnet_v4,
+                        "private_subnet_v6": private_subnet_v6,
+                        "max_ula_per_host": max_ula_per_host,
+                        "keepalive_gua": args.keepalive_gua,
+                        "keepalive_ula": args.keepalive_ula,
+                    },
+                    "active_prefixes": active_prefix_cidrs,
+                    "registered": status_registered(&registered, now, probe_interval),
+                    "leases": status_leases(&leases, &preferred_v6),
+                    "keepalive": status_keepalive(keepalive_enabled, &managed),
+                });
+                let _ = responder.send(snapshot);
+            }
+            result = async {
+                match status_listener.as_mut() {
+                    Some(listener) => listener.wait().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                warn!("status socket listener stopped: {result:?}");
+                status_listener = None;
             }
         }
     }
@@ -1224,5 +1454,58 @@ mod tests {
             Some(("old".to_string(), "10.0.0.5".to_string()))
         );
         assert_eq!(registered_key_for(&only_old, &leases, "", "10.0.0.6"), None);
+    }
+
+    #[test]
+    fn status_cli_parses_default_and_overridden_socket_paths() {
+        use clap::Parser;
+        let daemon = Cli::try_parse_from(["ipv6-neigh"]).unwrap();
+        assert!(!daemon.status);
+        assert_eq!(
+            daemon.status_socket,
+            std::path::PathBuf::from("/var/run/hickory-dns/ipv6-neigh.sock")
+        );
+        let client = Cli::try_parse_from([
+            "ipv6-neigh",
+            "--status",
+            "--status-socket",
+            "/tmp/custom-status.sock",
+        ])
+        .unwrap();
+        assert!(client.status);
+        assert_eq!(
+            client.status_socket,
+            std::path::PathBuf::from("/tmp/custom-status.sock")
+        );
+    }
+
+    #[test]
+    fn status_registered_reports_null_next_probe_when_probing_is_disabled() {
+        let now = Instant::now();
+        let mut registered = HashMap::new();
+        registered.insert(
+            ("phone".to_owned(), "192.0.2.20".to_owned()),
+            RegisteredEntry {
+                hostname: "phone".to_owned(),
+                mac: "02:00:00:00:00:01".to_owned(),
+                ifindex: 3,
+                next_probe_due: now + Duration::from_secs(45),
+                last_confirmed: now,
+            },
+        );
+
+        let disabled = status_registered(&registered, now, 0);
+        let disabled_entries = disabled["entries"].as_array().unwrap();
+        assert_eq!(disabled_entries.len(), 1);
+        assert_eq!(
+            disabled_entries[0]["next_probe_in_secs"],
+            serde_json::Value::Null
+        );
+
+        let enabled = status_registered(&registered, now, 30);
+        let enabled_entries = enabled["entries"].as_array().unwrap();
+        assert_eq!(enabled_entries.len(), 1);
+        let next_probe_in_secs = enabled_entries[0]["next_probe_in_secs"].as_u64().unwrap();
+        assert!((44..=45).contains(&next_probe_in_secs));
     }
 }

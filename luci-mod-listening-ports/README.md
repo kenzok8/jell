@@ -1,19 +1,25 @@
-# LuCI App for Network Ports Status
+# LuCI Listening Ports
 
-This mini-app shows the IP addresses and ports that the router is listening on. 
+`luci-mod-listening-ports` adds a status page to LuCI that shows the network sockets currently listening on the router. It separates IPv4 and IPv6 entries and sorts each table by port number.
 
-# Install
+## What it shows
 
-```bash
-apk add --allow-untrusted luci-mod-listening-ports-1.0-r4.apk
-apk add --allow-untrusted luci-i18n-listening-ports-ru-1.0-r4.apk
-```
-or
-```bash
-opkg install luci-mod-listening-ports-1.0-r4.apk
-opkg install luci-i18n-listening-ports-ru-1.0-r4.apk
-```
-## Screenshots
+The page runs `netstat -peanut` and displays entries in the `LISTEN` state. Each table includes the protocol, local address, foreign address, state, and PID/program name. The page is available at **Status → Listening Ports** (`admin/status/ports`).
 
-### Status Tab
-![Status Tab](https://github.com/xptsp/luci-mod-network-ports/blob/main/.github/images/screenshot.png?raw=true)
+![Listening Ports page](.github/images/screenshot.png)
+
+## Requirements
+
+- OpenWrt with LuCI (`luci-base`)
+- `bash`
+- `netstat` available at `/bin/netstat`
+
+The package declares `luci-base` and `bash` as dependencies. The LuCI ACL installed by the package grants the page permission to execute the `netstat -peanut` command.
+
+## Install
+
+Build and install this package through an OpenWrt package feed. For example, add this repository as a feed, update the feed, select `luci-mod-listening-ports` in the OpenWrt build configuration, then build and install the package on the router. After installation, refresh LuCI or sign in again if the menu entry does not appear.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
