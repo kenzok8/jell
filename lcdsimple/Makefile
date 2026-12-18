@@ -14,14 +14,14 @@ define Package/$(PKG_NAME)
 	SECTION:=utils
 	CATEGORY:=Utilities
 	TITLE:=Simple monitor screen
-	DEPENDS:=+libfreetype +libdrm
+	DEPENDS:=+libfreetype
 endef
 
 define Package/$(PKG_NAME)/description
 	Simple monitor screen
 endef
 
-TARGET_CFLAGS += -I./ -I"$(STAGING_DIR)/usr/include/freetype2" -Wno-implicit-function-declaration -Wno-incompatible-pointer-types
+TARGET_CFLAGS += -I./ -I"$(STAGING_DIR)/usr/include/freetype2"
 TARGET_LDFLAGS += -lfreetype -ldrm
 MAKE_FLAGS += FPIC="$(FPIC)"
 
