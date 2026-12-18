@@ -231,3 +231,9 @@ msgstr "存储"
 
 msgid "RAM"
 msgstr "内存"
+
+msgid "Connected"
+msgstr "已连接"
+
+msgid "Disconnected"
+msgstr "未连接"
