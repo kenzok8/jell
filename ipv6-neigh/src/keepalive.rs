@@ -15,6 +15,7 @@ use netlink_packet_route::neighbour::{
 };
 use rtnetlink::{Handle, new_connection};
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -24,6 +25,7 @@ const MAX_CANDIDATES: usize = 4096;
 const MAX_TOMBSTONES: usize = 4096;
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const NETLINK_TIMEOUT: Duration = Duration::from_secs(3);
+const TICK_WORK_BUDGET: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub(crate) struct Config {
@@ -298,6 +300,11 @@ impl Candidates {
         }
     }
     fn due(&self, now: Instant, config: &Config) -> Vec<Ipv6Addr> {
+        // The 1s tick services at most 16 candidates, so the sweep rate is
+        // capped at a fixed 16 probes/s regardless of entry count.  At the
+        // default 30s interval more than roughly 480 candidates can no longer
+        // be serviced within the configured interval, and the actual sweep
+        // period exceeds it.
         let interval_secs = usize::try_from(config.interval_secs)
             .unwrap_or(usize::MAX)
             .max(1);
@@ -512,6 +519,44 @@ impl Drop for ConnectionGuard {
         self.0.abort();
     }
 }
+
+/// Remaining work time before this tick must yield, or `None` when the
+/// deadline has already passed.
+fn remaining_tick_budget(deadline: Instant) -> Option<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    (!remaining.is_zero()).then_some(remaining)
+}
+
+/// Await `probe` under the remaining tick budget.
+///
+/// A timeout is converted into a probe error so the caller can report it and
+/// back the target off.  When no budget remains the probe is not polled and
+/// this returns `None`, leaving an unstarted target due for a later tick.
+async fn probe_within_budget<F>(deadline: Instant, probe: F) -> Option<Result<bool, String>>
+where
+    F: Future<Output = Result<bool, String>>,
+{
+    let remaining = remaining_tick_budget(deadline)?;
+    let result = match time::timeout(remaining, probe).await {
+        Ok(result) => result,
+        Err(_) => Err("keepalive probe exceeded tick work budget".to_owned()),
+    };
+    Some(result)
+}
+
+/// Select a pending recovery probe only while tick budget remains; without
+/// budget the tombstone's pending hint is left for a later tick.
+fn recovery_due_within_budget(
+    candidates: &mut Candidates,
+    deadline: Instant,
+    now: Instant,
+) -> Option<(Ipv6Addr, String)> {
+    if deadline.saturating_duration_since(now).is_zero() {
+        return None;
+    }
+    candidates.recovery_due(now)
+}
+
 async fn connected(
     config: &Config,
     managed: &Managed,
@@ -575,6 +620,9 @@ async fn connected(
             }
             _ = tick.tick() => {
                 let now = Instant::now();
+                // Bound all probe awaits started by this tick so a hung probe
+                // cannot stall neighbour event handling.
+                let tick_deadline = now + TICK_WORK_BUDGET;
                 let due = {
                     let mut candidates = managed.lock();
                     candidates.expire(now, config);
@@ -583,6 +631,9 @@ async fn connected(
                 let Some(scope) = current_scope.as_ref() else { continue; };
                 if scope.prefixes.is_empty() || !observer.ready() { continue; }
                 for addr in due {
+                    if remaining_tick_budget(tick_deadline).is_none() {
+                        break;
+                    }
                     if !scope.permits(scope.ifindex, addr) { continue; }
                     // Only a key lookup, no dump or whole-cache clone on scheduler ticks.
                     // Query the observer before locking managed to keep a single lock order.
@@ -611,24 +662,33 @@ async fn connected(
                         let Some(entry) = candidates.entries.get(&addr) else { continue; };
                         (entry.mac.clone(), entry.state)
                     };
-                    let result = probe_known_neighbour(
-                        &handle,
-                        scope.ifindex,
-                        IpAddr::V6(addr),
-                        &mac,
-                        state,
+                    let Some(result) = probe_within_budget(
+                        tick_deadline,
+                        probe_known_neighbour(
+                            &handle,
+                            scope.ifindex,
+                            IpAddr::V6(addr),
+                            &mac,
+                            state,
+                        ),
                     )
-                    .await;
+                    .await
+                    else {
+                        break;
+                    };
                     failures.report(IpAddr::V6(addr), &result);
                     managed.lock().attempted(
                         addr,
                         Instant::now(),
                         config,
-                        !matches!(result, Ok(false)),
+                        !matches!(&result, Ok(false)),
                     );
                 }
                 if !observer.ready() { continue; }
-                let recovery = managed.lock().recovery_due(Instant::now());
+                let recovery = {
+                    let mut candidates = managed.lock();
+                    recovery_due_within_budget(&mut candidates, tick_deadline, Instant::now())
+                };
                 if let Some((addr, mac)) = recovery
                     && scope.permits(scope.ifindex, addr) {
                     // Recheck ownership/active NUD rather than replaying a stale recovery hint.
@@ -643,14 +703,20 @@ async fn connected(
                             Some(entry.message.header.state)
                         }
                     };
-                    let result = probe_known_neighbour(
-                        &handle,
-                        scope.ifindex,
-                        IpAddr::V6(addr),
-                        &mac,
-                        state,
+                    let Some(result) = probe_within_budget(
+                        tick_deadline,
+                        probe_known_neighbour(
+                            &handle,
+                            scope.ifindex,
+                            IpAddr::V6(addr),
+                            &mac,
+                            state,
+                        ),
                     )
-                    .await;
+                    .await
+                    else {
+                        continue;
+                    };
                     failures.report(IpAddr::V6(addr), &result);
                 }
             }
@@ -1171,5 +1237,95 @@ mod tests {
         assert_eq!(probing.state, Some(NeighbourState::Probe));
         assert_eq!(probing.attempts, 0);
         assert_eq!(probing.last_confirmed_ago_secs, None);
+    }
+
+    #[tokio::test]
+    async fn tick_budget_bounds_probe_work_and_leaves_unstarted_entries_due() {
+        use std::cell::Cell;
+
+        let mut config = config();
+        config.interval_secs = 1;
+        let mut table = Candidates::default();
+        let start = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Reachable, start, &config);
+        table.observe(addr(2), MAC, NeighbourState::Reachable, start, &config);
+        for entry in table.entries.values_mut() {
+            entry.next_due = start;
+        }
+        let due = table.due(start, &config);
+        assert_eq!(due, vec![addr(1), addr(2)]);
+
+        let probe_starts = Cell::new(0usize);
+        let mut results = Vec::new();
+        let budget_started = Instant::now();
+        let deadline = budget_started + Duration::from_millis(100);
+        for addr in due {
+            let Some(result) = probe_within_budget(deadline, async {
+                probe_starts.set(probe_starts.get() + 1);
+                std::future::pending::<Result<bool, String>>().await
+            })
+            .await
+            else {
+                break;
+            };
+            table.attempted(addr, Instant::now(), &config, !matches!(&result, Ok(false)));
+            results.push((addr, result));
+        }
+        assert!(
+            budget_started.elapsed() < Duration::from_secs(2),
+            "tick work exceeded its budget"
+        );
+        assert_eq!(probe_starts.get(), 1);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0, addr(1));
+        assert!(results[0].1.is_err());
+        let now = Instant::now();
+        assert_eq!(table.entries[&addr(1)].attempts, 1);
+        assert!(table.entries[&addr(1)].next_due > now);
+        assert_eq!(table.entries[&addr(2)].attempts, 0);
+        assert!(table.entries[&addr(2)].next_due <= now);
+    }
+
+    #[tokio::test]
+    async fn exhausted_tick_budget_does_not_start_or_record_a_probe() {
+        let deadline = Instant::now() - Duration::from_millis(1);
+        let result =
+            probe_within_budget(deadline, std::future::ready(Ok::<bool, String>(true))).await;
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn exhausted_tick_budget_keeps_pending_recovery_hint() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Stale, now, &config);
+        let expired = now + Duration::from_secs(1800);
+        table.expire(expired, &config);
+        table.recovery_hint(addr(1), MAC, NeighbourState::Stale);
+        let key = (addr(1), MAC.to_owned());
+        assert!(
+            table
+                .tombstones
+                .get(&key)
+                .is_some_and(|retired| retired.pending)
+        );
+        assert!(
+            recovery_due_within_budget(&mut table, expired - Duration::from_millis(1), expired,)
+                .is_none()
+        );
+        assert!(
+            table
+                .tombstones
+                .get(&key)
+                .is_some_and(|retired| retired.pending)
+        );
+        let available = expired + Duration::from_secs(1);
+        assert_eq!(
+            recovery_due_within_budget(&mut table, available, expired),
+            Some((addr(1), MAC.to_owned()))
+        );
+        assert!(!table.tombstones[&key].pending);
+        assert!(recovery_due_within_budget(&mut table, available, expired).is_none());
     }
 }

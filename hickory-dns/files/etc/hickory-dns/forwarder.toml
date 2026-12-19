@@ -144,7 +144,7 @@ file = "/etc/hickory-dns/empty.zone"
 
 [[zones]]
 zone = "lan"
-axfr_policy = "AllowAll"
+axfr_policy = "AllowSigned"
 
 [zones.stores]
 type = "sqlite"
@@ -160,7 +160,7 @@ fudge = 300
 
 [[zones]]
 zone = "c.f.ip6.arpa"
-axfr_policy = "AllowAll"
+axfr_policy = "AllowSigned"
 
 [zones.stores]
 type = "sqlite"
@@ -176,7 +176,7 @@ fudge = 300
 
 [[zones]]
 zone = "d.f.ip6.arpa"
-axfr_policy = "AllowAll"
+axfr_policy = "AllowSigned"
 
 [zones.stores]
 type = "sqlite"

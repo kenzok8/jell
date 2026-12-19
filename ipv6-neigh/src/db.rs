@@ -1,16 +1,26 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hickory_proto::op::{Message, Query, ResponseCode, update_message};
+use hickory_proto::op::{
+    Message, MessageType, OpCode, Query, ResponseCode, UpdateMessage, update_message,
+};
 use hickory_proto::rr::rdata::PTR as PtrRData;
 use hickory_proto::rr::{Name, RData, Record, RecordSet, RecordType, TSigner};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::filter::if_ipv6_in_private_subnet;
 
 const TCP_TIMEOUT: Duration = Duration::from_secs(5);
+const AXFR_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum number of response messages accepted in one AXFR transfer.
+const AXFR_MAX_MESSAGES: usize = 1024;
+/// Maximum number of answer records accepted across one AXFR transfer.
+const AXFR_MAX_ANSWERS: usize = 16_384;
+/// Maximum cumulative response message bytes accepted for one AXFR transfer,
+/// excluding the two-byte TCP length prefix of each frame.
+const AXFR_MAX_WIRE_BYTES: usize = 4 * 1024 * 1024;
 
 fn check_response(response: &Message) -> Result<(), Box<dyn std::error::Error>> {
     let code = response.metadata.response_code;
@@ -18,6 +28,221 @@ fn check_response(response: &Message) -> Result<(), Box<dyn std::error::Error>> 
         Ok(())
     } else {
         Err(format!("DNS server returned {code:?}").into())
+    }
+}
+
+/// Reject response metadata that does not match the request before trusting its
+/// response code.
+fn validate_response_header(
+    response: &Message,
+    request_id: u16,
+    request_op_code: OpCode,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if response.metadata.message_type != MessageType::Response {
+        return Err(format!(
+            "DNS response has unexpected message type {:?}",
+            response.metadata.message_type
+        )
+        .into());
+    }
+    if response.metadata.op_code != request_op_code {
+        return Err(format!(
+            "DNS response opcode mismatch: expected {request_op_code:?}, got {:?}",
+            response.metadata.op_code
+        )
+        .into());
+    }
+    if response.metadata.id != request_id {
+        return Err(format!(
+            "DNS response ID mismatch: expected {request_id}, got {}",
+            response.metadata.id
+        )
+        .into());
+    }
+    if response.metadata.truncation {
+        return Err("DNS response is truncated (TC set)".into());
+    }
+    Ok(())
+}
+
+/// Build an RFC 2136 UPDATE that unconditionally adds one record value to an
+/// RRset, creating the RRset when it does not already exist.
+fn append_record_update(
+    name: Name,
+    rtype: RecordType,
+    rdata: RData,
+    ttl: u32,
+    zone: &Name,
+) -> Message {
+    let mut rrset = RecordSet::with_ttl(name, rtype, ttl);
+    rrset.add_rdata(rdata);
+    update_message::append(rrset, zone.clone(), false, false)
+}
+
+/// Build one RFC 2136 UPDATE that deletes the PTR RRset and then adds `target`.
+///
+/// The delete update precedes the add update inside the same message, so a
+/// server processing updates in order replaces the existing PTR target.
+fn ptr_upsert_update(ptr_name: Name, rev_zone: Name, target: Name, ttl: u32) -> Message {
+    let delete_record = Record::update0(ptr_name.clone(), 0, RecordType::PTR);
+    let mut message = update_message::delete_rrset(delete_record, rev_zone, false);
+    let add_record = Record::from_rdata(ptr_name, ttl, RData::PTR(PtrRData(target)));
+    message.add_update(add_record);
+    message
+}
+
+/// Read one length-prefixed DNS-over-TCP message.
+///
+/// Returns the raw message bytes (without the two-byte length prefix) and the
+/// parsed message. A zero-length frame is rejected: every DNS message needs at
+/// least a header.
+async fn read_tcp_message<R>(
+    reader: &mut R,
+) -> Result<(Vec<u8>, Message), Box<dyn std::error::Error>>
+where
+    R: AsyncRead + Unpin,
+{
+    let len: usize = usize::from(reader.read_u16().await?);
+    if len == 0 {
+        return Err("DNS-over-TCP peer sent a zero-length message".into());
+    }
+    let mut buf = vec![0u8; len];
+    reader.read_exact(&mut buf).await?;
+    let message = Message::from_vec(&buf)?;
+    Ok((buf, message))
+}
+
+/// Whether `record` is an SOA owned by the zone apex.
+fn is_apex_soa(record: &Record, zone: &Name) -> bool {
+    (&record.name == zone) && matches!(&record.data, RData::SOA(_))
+}
+
+/// State machine that validates AXFR response framing while collecting A/AAAA records.
+struct AxfrCollector {
+    zone: Name,
+    request_id: u16,
+    opening_soa: Option<RData>,
+    records: Vec<(String, IpAddr)>,
+    message_count: usize,
+    answer_count: usize,
+    wire_bytes: usize,
+    complete: bool,
+}
+
+impl AxfrCollector {
+    fn new(zone: Name, request_id: u16) -> Self {
+        Self {
+            zone,
+            request_id,
+            opening_soa: None,
+            records: Vec::new(),
+            message_count: 0,
+            answer_count: 0,
+            wire_bytes: 0,
+            complete: false,
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Validate and consume one verified AXFR response message.
+    fn push_response(
+        &mut self,
+        response: &Message,
+        wire_len: usize,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if self.complete {
+            return Err("AXFR response received after the closing SOA".into());
+        }
+
+        let Some(message_count) = self.message_count.checked_add(1) else {
+            return Err("AXFR message count overflow".into());
+        };
+        if message_count > AXFR_MAX_MESSAGES {
+            return Err(format!("AXFR exceeded {AXFR_MAX_MESSAGES} messages").into());
+        }
+        let Some(answer_count) = self.answer_count.checked_add(response.answers.len()) else {
+            return Err("AXFR answer count overflow".into());
+        };
+        if answer_count > AXFR_MAX_ANSWERS {
+            return Err(format!("AXFR exceeded {AXFR_MAX_ANSWERS} answers").into());
+        }
+        let Some(wire_bytes) = self.wire_bytes.checked_add(wire_len) else {
+            return Err("AXFR wire byte count overflow".into());
+        };
+        if wire_bytes > AXFR_MAX_WIRE_BYTES {
+            return Err(format!("AXFR exceeded {AXFR_MAX_WIRE_BYTES} wire bytes").into());
+        }
+
+        validate_response_header(response, self.request_id, OpCode::Query)?;
+        if response.metadata.response_code != ResponseCode::NoError {
+            return Err(format!("AXFR error: {:?}", response.metadata.response_code).into());
+        }
+        if response.answers.is_empty() {
+            return Err("AXFR response contained no answers".into());
+        }
+
+        self.message_count = message_count;
+        self.answer_count = answer_count;
+        self.wire_bytes = wire_bytes;
+
+        for (index, record) in response.answers.iter().enumerate() {
+            let is_last = (index + 1) == response.answers.len();
+            if self.opening_soa.is_none() {
+                if !is_apex_soa(record, &self.zone) {
+                    return Err(format!(
+                        "AXFR first answer {} is not the zone apex SOA",
+                        record.name
+                    )
+                    .into());
+                }
+                self.opening_soa = Some(record.data.clone());
+                continue;
+            }
+
+            if matches!(&record.data, RData::SOA(_)) {
+                if !is_apex_soa(record, &self.zone) {
+                    return Err(
+                        format!("AXFR SOA answer {} is not at the zone apex", record.name).into(),
+                    );
+                }
+                if Some(&record.data) != self.opening_soa.as_ref() {
+                    return Err("AXFR closing SOA does not match the opening SOA".into());
+                }
+                if !is_last {
+                    return Err("AXFR closing SOA must be the final answer of its message".into());
+                }
+                self.complete = true;
+                continue;
+            }
+
+            match &record.data {
+                RData::A(a) => {
+                    if let Some(hostname) = extract_hostname(&record.name, &self.zone) {
+                        self.records.push((hostname, IpAddr::V4(a.0)));
+                    }
+                }
+                RData::AAAA(aaaa) => {
+                    if let Some(hostname) = extract_hostname(&record.name, &self.zone) {
+                        self.records.push((hostname, IpAddr::V6(aaaa.0)));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Return the collected records only when the closing SOA was seen.
+    fn into_records(self) -> Result<Vec<(String, IpAddr)>, Box<dyn std::error::Error>> {
+        if self.complete {
+            Ok(self.records)
+        } else {
+            Err("AXFR transfer ended before the closing SOA".into())
+        }
     }
 }
 
@@ -71,8 +296,8 @@ impl DnsUpdater {
 
     // -- generic helpers (eliminates upsert_a/upsert_aaaa and delete_a/delete_aaaa duplication) --
 
-    /// Create-or-append a record (A or AAAA).  Tries CREATE first; on YXRRSet
-    /// (name already exists) falls back to APPEND so multiple addresses per host work.
+    /// Add a record (A or AAAA), appending to any existing RRset so multiple
+    /// addresses per host work.
     async fn upsert_record(
         &self,
         hostname: &str,
@@ -84,7 +309,8 @@ impl DnsUpdater {
         self.upsert_record_at(name, rtype, rdata, ttl).await
     }
 
-    /// Create-or-append a record at an already-qualified owner name.
+    /// Add a record at an already-qualified owner name, appending to any
+    /// existing RRset so multiple addresses per host work.
     ///
     /// Used for the zone apex, which cannot be expressed as a hostname label.
     async fn upsert_record_at(
@@ -94,19 +320,9 @@ impl DnsUpdater {
         rdata: RData,
         ttl: u32,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut rrset = RecordSet::with_ttl(name.clone(), rtype, ttl);
-        rrset.add_rdata(rdata.clone());
-        let msg = update_message::create(rrset, self.zone.clone(), false);
+        let msg = append_record_update(name, rtype, rdata, ttl, &self.zone);
         let response = self.send_tcp(msg).await?;
-        if response.metadata.response_code == ResponseCode::YXRRSet {
-            let mut rrset = RecordSet::with_ttl(name, rtype, ttl);
-            rrset.add_rdata(rdata);
-            let msg = update_message::append(rrset, self.zone.clone(), false, false);
-            let response = self.send_tcp(msg).await?;
-            check_response(&response)?;
-        } else {
-            check_response(&response)?;
-        }
+        check_response(&response)?;
         Ok(())
     }
 
@@ -217,7 +433,8 @@ impl DnsUpdater {
             .await
     }
 
-    /// Upsert a PTR record. Silently skips IPs with no configured reverse zone.
+    /// Upsert a PTR record, replacing any existing PTR RRset in one UPDATE.
+    /// Silently skips IPs with no configured reverse zone.
     ///
     /// # Errors
     ///
@@ -228,59 +445,11 @@ impl DnsUpdater {
         hostname: &str,
         ttl: u32,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (ptr_name, rev_zone) = match addr {
-            IpAddr::V4(ip) => {
-                let Some(zone) = self.find_ipv4_ptr_zone(ip).cloned() else {
-                    return Ok(());
-                };
-                (ipv4_ptr_name(ip), zone)
-            }
-            IpAddr::V6(ip) if if_ipv6_in_private_subnet(&ip) => {
-                let Some(zone) = self.ula_reverse_zone(ip) else {
-                    return Ok(());
-                };
-                (ipv6_ptr_name(ip), zone)
-            }
-            _ => return Ok(()),
+        let Some((ptr_name, rev_zone)) = self.ptr_location(addr) else {
+            return Ok(());
         };
-        let target = Name::from_ascii(hostname)?.append_domain(&self.zone)?;
-        // Delete any existing PTR rrset first (replace semantics: one PTR per IP).
-        let del_record = Record::update0(ptr_name.clone(), 0, RecordType::PTR);
-        let del_msg = update_message::delete_rrset(del_record, rev_zone.clone(), false);
-        let del_resp = self.send_tcp(del_msg).await?;
-        check_response(&del_resp)?;
-        // Add the new PTR.
-        let mut rrset = RecordSet::with_ttl(ptr_name, RecordType::PTR, ttl);
-        rrset.add_rdata(RData::PTR(PtrRData(target)));
-        let msg = update_message::append(rrset, rev_zone, false, false);
-        let response = self.send_tcp(msg).await?;
-        check_response(&response)?;
-        Ok(())
-    }
-
-    /// Delete a PTR record. Silently skips IPs with no configured reverse zone.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the PTR delete fails or the server rejects it.
-    pub async fn delete_ptr(&self, addr: IpAddr) -> Result<(), Box<dyn std::error::Error>> {
-        let (ptr_name, rev_zone) = match addr {
-            IpAddr::V4(ip) => {
-                let Some(zone) = self.find_ipv4_ptr_zone(ip).cloned() else {
-                    return Ok(());
-                };
-                (ipv4_ptr_name(ip), zone)
-            }
-            IpAddr::V6(ip) if if_ipv6_in_private_subnet(&ip) => {
-                let Some(zone) = self.ula_reverse_zone(ip) else {
-                    return Ok(());
-                };
-                (ipv6_ptr_name(ip), zone)
-            }
-            _ => return Ok(()),
-        };
-        let record = Record::update0(ptr_name, 0, RecordType::PTR);
-        let msg = update_message::delete_rrset(record, rev_zone, false);
+        let target = self.ptr_target(hostname)?;
+        let msg = ptr_upsert_update(ptr_name, rev_zone, target, ttl);
         let response = self.send_tcp(msg).await?;
         check_response(&response)?;
         Ok(())
@@ -300,28 +469,39 @@ impl DnsUpdater {
         addr: IpAddr,
         hostname: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (ptr_name, rev_zone) = match addr {
-            IpAddr::V4(ip) => {
-                let Some(zone) = self.find_ipv4_ptr_zone(ip).cloned() else {
-                    return Ok(());
-                };
-                (ipv4_ptr_name(ip), zone)
-            }
-            IpAddr::V6(ip) if if_ipv6_in_private_subnet(&ip) => {
-                let Some(zone) = self.ula_reverse_zone(ip) else {
-                    return Ok(());
-                };
-                (ipv6_ptr_name(ip), zone)
-            }
-            _ => return Ok(()),
+        let Some((ptr_name, rev_zone)) = self.ptr_location(addr) else {
+            return Ok(());
         };
-        let target = Name::from_ascii(hostname)?.append_domain(&self.zone)?;
+        let target = self.ptr_target(hostname)?;
         let mut rrset = RecordSet::new(ptr_name, RecordType::PTR, 0);
         rrset.add_rdata(RData::PTR(PtrRData(target)));
         let msg = update_message::delete_by_rdata(rrset, rev_zone, false);
         let response = self.send_tcp(msg).await?;
         check_response(&response)?;
         Ok(())
+    }
+
+    /// Resolve the PTR owner name and reverse zone for `addr`.
+    ///
+    /// Returns `None` when no reverse zone is configured for the address or
+    /// when ULA PTR publishing is disabled.
+    fn ptr_location(&self, addr: IpAddr) -> Option<(Name, Name)> {
+        match addr {
+            IpAddr::V4(ip) => {
+                let zone = self.find_ipv4_ptr_zone(ip).cloned()?;
+                Some((ipv4_ptr_name(ip), zone))
+            }
+            IpAddr::V6(ip) if if_ipv6_in_private_subnet(&ip) => {
+                let zone = self.ula_reverse_zone(ip)?;
+                Some((ipv6_ptr_name(ip), zone))
+            }
+            _ => None,
+        }
+    }
+
+    /// Build the fully qualified PTR target name for a bare hostname.
+    fn ptr_target(&self, hostname: &str) -> Result<Name, Box<dyn std::error::Error>> {
+        Ok(Name::from_ascii(hostname)?.append_domain(&self.zone)?)
     }
 
     fn find_ipv4_ptr_zone(&self, addr: Ipv4Addr) -> Option<&Name> {
@@ -344,12 +524,16 @@ impl DnsUpdater {
         self.ula_ptr_enabled.then(|| ula_reverse_zone_name(addr))
     }
 
-    /// Send a DNS message over TCP and read the response.
+    /// Send a DNS UPDATE over TCP and authenticate the TSIG-signed response.
     /// Opens a fresh connection per call — simpler and avoids CLOSE_WAIT
     /// leaks caused by server-side idle-timeout disconnects.
     async fn send_tcp(&self, mut msg: Message) -> Result<Message, Box<dyn std::error::Error>> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        msg.finalize(&self.signer, now)?;
+        let Some(mut verifier) = msg.finalize(&self.signer, now)? else {
+            return Err("DNS UPDATE request was not signed".into());
+        };
+        let request_id = msg.metadata.id;
+        let request_op_code = msg.metadata.op_code;
         let bytes = msg.to_vec()?;
         let len_bytes = u16::try_from(bytes.len())?.to_be_bytes();
 
@@ -368,10 +552,11 @@ impl DnsUpdater {
             stream.write_all(&len_bytes).await?;
             stream.write_all(&bytes).await?;
             stream.flush().await?;
-            let resp_len = usize::from(stream.read_u16().await?);
-            let mut resp_buf = vec![0u8; resp_len];
-            stream.read_exact(&mut resp_buf).await?;
-            Ok::<_, Box<dyn std::error::Error>>(Message::from_vec(&resp_buf)?)
+            let (response_bytes, _) = read_tcp_message(&mut stream).await?;
+            let response = verifier.verify(&response_bytes)?.into_message();
+            validate_response_header(&response, request_id, request_op_code)?;
+            check_response(&response)?;
+            Ok::<_, Box<dyn std::error::Error>>(response)
         })
         .await
         .map_err(|_| -> Box<dyn std::error::Error> {
@@ -388,23 +573,33 @@ impl DnsUpdater {
 
     // -- AXFR (uses its own connection -- streaming protocol) --
 
-    /// Fetch all A and AAAA records in the zone via AXFR (RFC 5936).
+    /// Fetch all A and AAAA records in the zone via a signed AXFR (RFC 5936).
     ///
-    /// Returns a list of `(hostname_label, IpAddr)` pairs -- only records whose owner
-    /// name is directly under the zone apex (e.g. `foo.lan.` -> `"foo"`).
-    /// SOA, NS, and apex records are excluded.
+    /// Returns `(hostname, IpAddr)` pairs where `hostname` is the lowercased
+    /// relative descendant name under the zone apex (e.g. `foo.lan.` and
+    /// `a.b.lan.` in zone `lan.` yield `"foo"` and `"a.b"`). Apex records have
+    /// no relative name and are excluded, as are records other than A and AAAA.
     ///
-    /// Requires `axfr_policy = "AllowAll"` (or `"AllowSigned"`) in the server config.
+    /// The AXFR query and every response frame are authenticated with TSIG, and
+    /// only a complete transfer framed by matching zone-apex SOA records is
+    /// returned.
+    ///
+    /// Requires `axfr_policy = "AllowSigned"` in the server config.
     ///
     /// # Errors
     ///
-    /// Returns an error if the TCP connection, AXFR transfer, or message decoding fails.
+    /// Returns an error if the TCP connection, TSIG authentication, AXFR
+    /// framing, transfer completeness checks, or message decoding fails, or if
+    /// the transfer exceeds the message, answer, or wire-size limits.
     pub async fn axfr_records(&self) -> Result<Vec<(String, IpAddr)>, Box<dyn std::error::Error>> {
-        const AXFR_TIMEOUT: Duration = Duration::from_secs(10);
-
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let query = Query::new(self.zone.clone(), RecordType::AXFR);
         let mut msg = Message::query();
         msg.add_query(query);
+        let Some(mut verifier) = msg.finalize(&self.signer, now)? else {
+            return Err("AXFR request was not signed".into());
+        };
+        let request_id = msg.metadata.id;
         let bytes = msg.to_vec()?;
         let len = u16::try_from(bytes.len())?;
 
@@ -417,48 +612,26 @@ impl DnsUpdater {
             stream.write_all(&bytes).await?;
             stream.flush().await?;
 
-            let mut records: Vec<(String, IpAddr)> = Vec::new();
-            let mut soa_count = 0u32;
-
-            loop {
-                let resp_len = usize::from(stream.read_u16().await?);
-                if resp_len == 0 {
-                    break;
-                }
-                let mut buf = vec![0u8; resp_len];
-                stream.read_exact(&mut buf).await?;
-                let response = Message::from_vec(&buf)?;
-                if response.metadata.response_code != ResponseCode::NoError {
-                    return Err(format!("AXFR error: {:?}", response.metadata.response_code).into());
-                }
-                for record in &response.answers {
-                    match &record.data {
-                        RData::SOA(_) => {
-                            soa_count = soa_count.saturating_add(1);
-                        }
-                        RData::A(a) => {
-                            if let Some(host) = extract_hostname(&record.name, &zone) {
-                                records.push((host, IpAddr::V4(a.0)));
-                            }
-                        }
-                        RData::AAAA(aaaa) => {
-                            if let Some(host) = extract_hostname(&record.name, &zone) {
-                                records.push((host, IpAddr::V6(aaaa.0)));
-                            }
-                        }
-                        _ => {}
+            let mut collector = AxfrCollector::new(zone, request_id);
+            while !collector.is_complete() {
+                let (response_bytes, _) = match read_tcp_message(&mut stream).await {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        return Err(format!(
+                            "AXFR transfer incomplete before closing SOA: {error}"
+                        )
+                        .into());
                     }
-                }
-                if soa_count >= 2 {
-                    break;
-                }
+                };
+                let response = verifier.verify(&response_bytes)?.into_message();
+                collector.push_response(&response, response_bytes.len())?;
             }
-            Ok::<_, Box<dyn std::error::Error>>(records)
+            collector.into_records()
         })
         .await
         .map_err(|_| -> Box<dyn std::error::Error> {
             format!(
-                "AXFR timeout after {}s connecting to {}",
+                "AXFR timeout after {}s to {}",
                 AXFR_TIMEOUT.as_secs(),
                 self.server_addr
             )
@@ -514,10 +687,11 @@ fn ipv4_zone_name(net: Ipv4Addr, prefix_len: u8) -> Name {
     Name::from_ascii(&s).expect("always valid")
 }
 
-/// Extract the single label that precedes the zone apex from a fully-qualified record name.
+/// Extract the lowercased relative descendant name under the zone apex.
 ///
-/// e.g. `"foo.lan."` with zone `"lan."` -> `Some("foo")`.
-/// Returns `None` for the apex itself or for names not directly under the zone.
+/// e.g. `"foo.lan."` with zone `"lan."` -> `Some("foo")` and `"a.b.lan."` with
+/// zone `"lan."` -> `Some("a.b")`. Returns `None` for the apex itself or for
+/// names outside the zone.
 fn extract_hostname(name: &Name, zone: &Name) -> Option<String> {
     let n = name.to_ascii().to_lowercase();
     let z = zone.to_ascii().to_lowercase();
@@ -532,7 +706,92 @@ fn extract_hostname(name: &Name, zone: &Name) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use hickory_proto::rr::rdata::SOA;
+    use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
+    use hickory_proto::rr::{DNSClass, TSigResponseContext};
+    use tokio::net::TcpListener;
+
     use super::*;
+
+    const AXFR_TEST_ID: u16 = 0x1234;
+
+    fn test_zone() -> Name {
+        Name::from_ascii("lan.").unwrap()
+    }
+
+    fn test_signer() -> TSigner {
+        TSigner::new(
+            b"test-update-key".to_vec(),
+            TsigAlgorithm::HmacSha256,
+            Name::from_ascii("update-key.").unwrap(),
+            300,
+        )
+        .expect("test TSIG signer is valid")
+    }
+
+    fn test_updater(addr: SocketAddr) -> DnsUpdater {
+        DnsUpdater::new(addr, test_zone(), test_signer())
+    }
+
+    fn soa_record(owner: &str, serial: u32) -> Record {
+        Record::from_rdata(
+            Name::from_ascii(owner).unwrap(),
+            300,
+            RData::SOA(SOA::new(
+                Name::from_ascii("ns.lan.").unwrap(),
+                Name::from_ascii("hostmaster.lan.").unwrap(),
+                serial,
+                3600,
+                600,
+                86400,
+                300,
+            )),
+        )
+    }
+
+    fn a_record(owner: &str, addr: Ipv4Addr) -> Record {
+        Record::from_rdata(Name::from_ascii(owner).unwrap(), 300, RData::A(addr.into()))
+    }
+
+    fn aaaa_record(owner: &str, addr: Ipv6Addr) -> Record {
+        Record::from_rdata(
+            Name::from_ascii(owner).unwrap(),
+            300,
+            RData::AAAA(addr.into()),
+        )
+    }
+
+    fn axfr_frame(answers: Vec<Record>) -> Message {
+        let mut message = Message::response(AXFR_TEST_ID, OpCode::Query);
+        message.answers = answers;
+        message
+    }
+
+    fn sign_response(mut response: Message, signer: &TSigner, request: &Message) -> Message {
+        let request_tsig = request
+            .signature()
+            .expect("test request is TSIG-signed")
+            .data
+            .clone();
+        let unsigned = response.to_vec().expect("encode unsigned test response");
+        let context = TSigResponseContext::new(
+            request.metadata.id,
+            request_tsig.time,
+            signer.clone(),
+            request_tsig.mac,
+            None,
+        );
+        let signature = context.sign(&unsigned).expect("sign test response");
+        response.set_signature(signature);
+        response
+    }
+
+    async fn send_frame(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+        let len = u16::try_from(bytes.len()).expect("test response fits in a u16");
+        stream.write_all(&len.to_be_bytes()).await?;
+        stream.write_all(bytes).await?;
+        stream.flush().await
+    }
 
     #[test]
     fn ipv4_ptr_name_is_reversed_octets() {
@@ -578,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_hostname_requires_direct_child() {
+    fn extract_hostname_returns_lowercased_relative_descendant() {
         let zone = Name::from_ascii("lan.").unwrap();
         assert_eq!(
             extract_hostname(&Name::from_ascii("foo.lan.").unwrap(), &zone).as_deref(),
@@ -589,6 +848,10 @@ mod tests {
             Some("a.b")
         );
         assert_eq!(
+            extract_hostname(&Name::from_ascii("A.B.LAN.").unwrap(), &zone).as_deref(),
+            Some("a.b")
+        );
+        assert_eq!(
             extract_hostname(&Name::from_ascii("lan.").unwrap(), &zone),
             None
         );
@@ -596,5 +859,497 @@ mod tests {
             extract_hostname(&Name::from_ascii("foo.example.").unwrap(), &zone),
             None
         );
+    }
+
+    #[test]
+    fn ptr_upsert_update_deletes_then_adds_ptr() {
+        let ptr_name = ipv4_ptr_name(Ipv4Addr::new(192, 168, 1, 42));
+        let rev_zone = ipv4_zone_name(Ipv4Addr::new(192, 168, 1, 0), 24);
+        let target = Name::from_ascii("host.lan.").unwrap();
+        let message = ptr_upsert_update(ptr_name.clone(), rev_zone.clone(), target.clone(), 300);
+
+        assert_eq!(message.metadata.op_code, OpCode::Update);
+        assert_eq!(message.queries.len(), 1);
+        let zone = message.queries.first().expect("one zone section");
+        assert_eq!(zone.name, rev_zone);
+        assert_eq!(zone.query_type, RecordType::SOA);
+        assert_eq!(zone.query_class, DNSClass::IN);
+        assert!(message.prerequisites().is_empty());
+
+        let updates = message.updates();
+        assert_eq!(updates.len(), 2);
+        let delete = updates.first().expect("delete update");
+        assert_eq!(delete.name, ptr_name);
+        assert_eq!(delete.dns_class, DNSClass::ANY);
+        assert_eq!(delete.ttl, 0);
+        assert_eq!(delete.data, RData::Update0(RecordType::PTR));
+        assert_eq!(delete.record_type(), RecordType::PTR);
+
+        let add = updates.get(1).expect("add update");
+        assert_eq!(add.name, ptr_name);
+        assert_eq!(add.dns_class, DNSClass::IN);
+        assert_eq!(add.ttl, 300);
+        assert_eq!(add.data, RData::PTR(PtrRData(target)));
+    }
+
+    #[test]
+    fn append_record_update_has_no_prerequisites_and_one_update() {
+        let zone = test_zone();
+        let name = Name::from_ascii("host.lan.").unwrap();
+        let addr = Ipv4Addr::new(192, 168, 1, 77);
+        let message = append_record_update(
+            name.clone(),
+            RecordType::A,
+            RData::A(addr.into()),
+            600,
+            &zone,
+        );
+
+        assert_eq!(message.metadata.op_code, OpCode::Update);
+        assert_eq!(message.queries.len(), 1);
+        let query = message.queries.first().expect("one zone section");
+        assert_eq!(query.name, zone);
+        assert_eq!(query.query_type, RecordType::SOA);
+        assert!(message.prerequisites().is_empty());
+
+        let updates = message.updates();
+        assert_eq!(updates.len(), 1);
+        let update = updates.first().expect("one update");
+        assert_eq!(update.name, name);
+        assert_eq!(update.dns_class, DNSClass::IN);
+        assert_eq!(update.ttl, 600);
+        assert_eq!(update.data, RData::A(addr.into()));
+    }
+
+    #[test]
+    fn axfr_collector_accepts_valid_transfer() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        collector
+            .push_response(
+                &axfr_frame(vec![
+                    soa_record("lan.", 7),
+                    a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10)),
+                    aaaa_record("bar.lan.", "fd00::1".parse().unwrap()),
+                ]),
+                100,
+            )
+            .unwrap();
+        assert!(!collector.is_complete());
+
+        collector
+            .push_response(
+                &axfr_frame(vec![
+                    a_record("a.b.lan.", Ipv4Addr::new(192, 168, 1, 11)),
+                    soa_record("lan.", 7),
+                ]),
+                100,
+            )
+            .unwrap();
+        assert!(collector.is_complete());
+        assert_eq!(
+            collector.into_records().unwrap(),
+            vec![
+                (
+                    "foo".to_string(),
+                    IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))
+                ),
+                ("bar".to_string(), IpAddr::V6("fd00::1".parse().unwrap())),
+                (
+                    "a.b".to_string(),
+                    IpAddr::V4(Ipv4Addr::new(192, 168, 1, 11))
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn axfr_collector_rejects_incomplete_transfer() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        collector
+            .push_response(&axfr_frame(vec![soa_record("lan.", 1)]), 10)
+            .unwrap();
+        assert!(!collector.is_complete());
+        assert!(collector.into_records().is_err());
+    }
+
+    #[test]
+    fn axfr_collector_rejects_empty_response() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        assert!(
+            collector
+                .push_response(&axfr_frame(Vec::new()), 10)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn axfr_collector_rejects_missing_closing_soa() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        collector
+            .push_response(
+                &axfr_frame(vec![
+                    soa_record("lan.", 1),
+                    a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10)),
+                ]),
+                10,
+            )
+            .unwrap();
+        collector
+            .push_response(
+                &axfr_frame(vec![a_record("bar.lan.", Ipv4Addr::new(192, 168, 1, 11))]),
+                10,
+            )
+            .unwrap();
+        assert!(!collector.is_complete());
+        assert!(collector.into_records().is_err());
+    }
+
+    #[test]
+    fn axfr_collector_rejects_mismatched_closing_soa() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        collector
+            .push_response(&axfr_frame(vec![soa_record("lan.", 1)]), 10)
+            .unwrap();
+        let err = collector
+            .push_response(&axfr_frame(vec![soa_record("lan.", 2)]), 10)
+            .unwrap_err();
+        assert!(err.to_string().contains("does not match"), "{err}");
+    }
+
+    #[test]
+    fn axfr_collector_rejects_non_apex_opening_soa() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        assert!(
+            collector
+                .push_response(&axfr_frame(vec![soa_record("child.lan.", 1)]), 10)
+                .is_err()
+        );
+
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        assert!(
+            collector
+                .push_response(
+                    &axfr_frame(vec![a_record("lan.", Ipv4Addr::new(192, 168, 1, 1))]),
+                    10,
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn axfr_collector_rejects_child_soa() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        collector
+            .push_response(&axfr_frame(vec![soa_record("lan.", 1)]), 10)
+            .unwrap();
+        let err = collector
+            .push_response(&axfr_frame(vec![soa_record("child.lan.", 1)]), 10)
+            .unwrap_err();
+        assert!(err.to_string().contains("zone apex"), "{err}");
+    }
+
+    #[test]
+    fn axfr_collector_rejects_answer_after_closing_soa() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let err = collector
+            .push_response(
+                &axfr_frame(vec![
+                    soa_record("lan.", 1),
+                    soa_record("lan.", 1),
+                    a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10)),
+                ]),
+                10,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("final answer"), "{err}");
+    }
+
+    #[test]
+    fn axfr_collector_rejects_response_after_closing_soa() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        collector
+            .push_response(
+                &axfr_frame(vec![soa_record("lan.", 1), soa_record("lan.", 1)]),
+                10,
+            )
+            .unwrap();
+        assert!(collector.is_complete());
+        let err = collector
+            .push_response(
+                &axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10))]),
+                10,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("after the closing SOA"), "{err}");
+    }
+
+    #[test]
+    fn axfr_collector_rejects_wrong_message_id() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut frame = axfr_frame(vec![soa_record("lan.", 1)]);
+        frame.metadata.id = AXFR_TEST_ID.wrapping_add(1);
+        let err = collector.push_response(&frame, 10).unwrap_err();
+        assert!(err.to_string().contains("ID mismatch"), "{err}");
+    }
+
+    #[test]
+    fn axfr_collector_rejects_truncated_response() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut frame = axfr_frame(vec![soa_record("lan.", 1)]);
+        frame.metadata.truncation = true;
+        let err = collector.push_response(&frame, 10).unwrap_err();
+        assert!(err.to_string().contains("truncated"), "{err}");
+    }
+
+    #[test]
+    fn axfr_collector_rejects_wrong_metadata_and_rcode() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut frame = axfr_frame(vec![soa_record("lan.", 1)]);
+        frame.metadata.op_code = OpCode::Update;
+        assert!(collector.push_response(&frame, 10).is_err());
+
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut frame = axfr_frame(vec![soa_record("lan.", 1)]);
+        frame.metadata.response_code = ResponseCode::Refused;
+        assert!(collector.push_response(&frame, 10).is_err());
+
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut frame = axfr_frame(vec![soa_record("lan.", 1)]);
+        frame.metadata.message_type = MessageType::Query;
+        assert!(collector.push_response(&frame, 10).is_err());
+    }
+
+    #[test]
+    fn axfr_collector_enforces_message_limit() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        collector
+            .push_response(&axfr_frame(vec![soa_record("lan.", 1)]), 1)
+            .unwrap();
+        for _ in 1..AXFR_MAX_MESSAGES {
+            collector
+                .push_response(
+                    &axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::LOCALHOST)]),
+                    1,
+                )
+                .unwrap();
+        }
+        let err = collector
+            .push_response(
+                &axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::LOCALHOST)]),
+                1,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("messages"), "{err}");
+    }
+
+    #[test]
+    fn axfr_collector_enforces_answer_limit() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut answers = Vec::with_capacity(AXFR_MAX_ANSWERS);
+        answers.push(soa_record("lan.", 1));
+        for _ in 1..AXFR_MAX_ANSWERS {
+            answers.push(a_record("foo.lan.", Ipv4Addr::LOCALHOST));
+        }
+        collector.push_response(&axfr_frame(answers), 10).unwrap();
+        let err = collector
+            .push_response(&axfr_frame(vec![soa_record("lan.", 1)]), 10)
+            .unwrap_err();
+        assert!(err.to_string().contains("answers"), "{err}");
+    }
+
+    #[test]
+    fn axfr_collector_enforces_wire_byte_limit() {
+        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        collector
+            .push_response(
+                &axfr_frame(vec![soa_record("lan.", 1)]),
+                AXFR_MAX_WIRE_BYTES,
+            )
+            .unwrap();
+        let err = collector
+            .push_response(
+                &axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::LOCALHOST)]),
+                1,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("wire bytes"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn tcp_message_reader_rejects_zero_length_frame() {
+        let mut input: &[u8] = &[0, 0];
+        let err = read_tcp_message(&mut input).await.unwrap_err();
+        assert!(err.to_string().contains("zero-length"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn signed_update_response_is_accepted() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let signer = test_signer();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (_, request) = read_tcp_message(&mut stream).await.unwrap();
+            let response = Message::response(request.metadata.id, request.metadata.op_code);
+            let signed = sign_response(response, &signer, &request);
+            send_frame(&mut stream, &signed.to_vec().unwrap())
+                .await
+                .unwrap();
+            request
+        });
+
+        let updater = test_updater(addr);
+        updater
+            .upsert_a("host", Ipv4Addr::new(192, 168, 1, 20), 300)
+            .await
+            .unwrap();
+        let request = server.await.unwrap();
+        assert!(request.signature().is_some());
+        assert_eq!(request.metadata.op_code, OpCode::Update);
+    }
+
+    #[tokio::test]
+    async fn unsigned_update_response_is_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (_, request) = read_tcp_message(&mut stream).await.unwrap();
+            let response = Message::response(request.metadata.id, request.metadata.op_code);
+            send_frame(&mut stream, &response.to_vec().unwrap())
+                .await
+                .unwrap();
+        });
+
+        let updater = test_updater(addr);
+        let err = updater
+            .upsert_a("host", Ipv4Addr::new(192, 168, 1, 21), 300)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().to_lowercase().contains("tsig"),
+            "unexpected error: {err}"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wrong_id_update_response_is_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let signer = test_signer();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (_, request) = read_tcp_message(&mut stream).await.unwrap();
+            let response = Message::response(request.metadata.id, request.metadata.op_code);
+            let mut signed = sign_response(response, &signer, &request);
+            signed.metadata.id = request.metadata.id.wrapping_add(1);
+            send_frame(&mut stream, &signed.to_vec().unwrap())
+                .await
+                .unwrap();
+        });
+
+        let updater = test_updater(addr);
+        let err = updater
+            .upsert_a("host", Ipv4Addr::new(192, 168, 1, 22), 300)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("ID mismatch"),
+            "unexpected error: {err}"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn signed_axfr_request_has_tsig_and_axfr_query() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let signer = test_signer();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (_, request) = read_tcp_message(&mut stream).await.unwrap();
+            let opening = soa_record("lan.", 7);
+            let mut response = Message::response(request.metadata.id, OpCode::Query);
+            response.add_answer(opening.clone());
+            response.add_answer(a_record("host.lan.", Ipv4Addr::new(192, 168, 1, 30)));
+            response.add_answer(opening);
+            let signed = sign_response(response, &signer, &request);
+            send_frame(&mut stream, &signed.to_vec().unwrap())
+                .await
+                .unwrap();
+            request
+        });
+
+        let updater = test_updater(addr);
+        let records = updater.axfr_records().await.unwrap();
+        let request = server.await.unwrap();
+        assert!(request.signature().is_some());
+        assert_eq!(request.metadata.op_code, OpCode::Query);
+        assert_eq!(request.queries.len(), 1);
+        let query = request.queries.first().expect("one AXFR query");
+        assert_eq!(query.name, test_zone());
+        assert_eq!(query.query_type, RecordType::AXFR);
+        assert_eq!(
+            records,
+            vec![(
+                "host".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 30)),
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn unsigned_axfr_response_is_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (_, request) = read_tcp_message(&mut stream).await.unwrap();
+            let opening = soa_record("lan.", 7);
+            let mut response = Message::response(request.metadata.id, OpCode::Query);
+            response.add_answer(opening.clone());
+            response.add_answer(opening);
+            send_frame(&mut stream, &response.to_vec().unwrap())
+                .await
+                .unwrap();
+        });
+
+        let updater = test_updater(addr);
+        let err = updater.axfr_records().await.unwrap_err();
+        assert!(
+            err.to_string().to_lowercase().contains("tsig"),
+            "unexpected error: {err}"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tampered_axfr_response_is_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let signer = test_signer();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (_, request) = read_tcp_message(&mut stream).await.unwrap();
+            let opening = soa_record("lan.", 7);
+            let mut response = Message::response(request.metadata.id, OpCode::Query);
+            response.add_answer(opening.clone());
+            response.add_answer(a_record("host.lan.", Ipv4Addr::new(192, 168, 1, 30)));
+            response.add_answer(opening);
+            let mut signed = sign_response(response, &signer, &request);
+            let answer = signed
+                .answers
+                .get_mut(1)
+                .expect("test response has an A answer at index 1");
+            answer.data = RData::A(Ipv4Addr::new(192, 168, 1, 99).into());
+            send_frame(&mut stream, &signed.to_vec().unwrap())
+                .await
+                .unwrap();
+        });
+
+        let updater = test_updater(addr);
+        assert!(updater.axfr_records().await.is_err());
+        server.await.unwrap();
     }
 }

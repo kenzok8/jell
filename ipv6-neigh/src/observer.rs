@@ -211,7 +211,9 @@ impl Observer {
             tokio::select! {
                 _ = calibration.tick() => {
                     sequence = sequence.wrapping_add(1).max(1);
-                    self.invalidate();
+                    // Keep the last committed view usable until this dump commits. Routine
+                    // calibration must not publish Change::Unavailable; dump and commit
+                    // failures return from `connected()`, and `run()` still invalidates them.
                     let view = time::timeout(DUMP_TIMEOUT, self.dump(&socket, sequence))
                         .await.map_err(|_| "neighbour dump timed out")??;
                     debug!("neighbour observer: calibrated {} entries", view.entries.len());
@@ -289,6 +291,7 @@ struct DumpView {
     stale_owners: HashMap<Key, [u8; 6]>,
 }
 impl DumpView {
+    /// Fold one decoded message into the view and return whether the dump is complete.
     fn apply(
         &mut self,
         packet: NetlinkMessage<RouteNetlinkMessage>,
@@ -296,11 +299,15 @@ impl DumpView {
         now: Instant,
     ) -> Result<bool, String> {
         let (message, deleted) = if reply {
-            self.started = true;
-            let Some(message) = dump_item(packet)? else {
-                return Ok(true);
-            };
-            (message, false)
+            match dump_item(packet)? {
+                DumpItem::Neighbour(message) => {
+                    self.started = true;
+                    (message, false)
+                }
+                DumpItem::Done => return Ok(true),
+                // A NOOP carries no row, so it neither starts nor ends the dump.
+                DumpItem::Ignore => return Ok(false),
+            }
         } else {
             let Some(event) = neighbour_event(packet)? else {
                 return Ok(false);
@@ -417,19 +424,28 @@ fn consume_budget(remaining: &mut usize) -> Result<(), String> {
     Ok(())
 }
 
-fn dump_item(
-    response: NetlinkMessage<RouteNetlinkMessage>,
-) -> Result<Option<NeighbourMessage>, String> {
+/// One item decoded from a neighbour dump reply.
+enum DumpItem {
+    /// A neighbour row to fold into the dump view.
+    Neighbour(NeighbourMessage),
+    /// The dump completed successfully.
+    Done,
+    /// A no-op reply carrying no row or completion.
+    Ignore,
+}
+fn dump_item(response: NetlinkMessage<RouteNetlinkMessage>) -> Result<DumpItem, String> {
     if response.header.flags & NLM_F_DUMP_INTR != 0 {
         return Err("neighbour dump interrupted".into());
     }
     match response.payload {
         NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewNeighbour(message)) => {
-            Ok(Some(message))
+            Ok(DumpItem::Neighbour(message))
         }
-        NetlinkPayload::Done(done) if done.code == 0 => Ok(None),
+        NetlinkPayload::Done(done) if done.code == 0 => Ok(DumpItem::Done),
+        NetlinkPayload::Noop => Ok(DumpItem::Ignore),
         NetlinkPayload::Done(done) => Err(format!("dump completion error {}", done.code)),
         NetlinkPayload::Error(error) => Err(format!("neighbour dump error: {error:?}")),
+        NetlinkPayload::Overrun(_) => Err("neighbour dump overrun".into()),
         _ => Err("unexpected neighbour dump payload".into()),
     }
 }
@@ -689,13 +705,47 @@ mod tests {
         )));
         response.header.flags = NLM_F_DUMP_INTR;
         assert!(dump_item(response).is_err());
-        let mut done = netlink_packet_core::DoneMessage::default();
-        done.code = -4;
-        let response = NetlinkMessage::new(Default::default(), NetlinkPayload::Done(done));
-        assert!(dump_item(response).is_err());
-        let response =
-            NetlinkMessage::new(Default::default(), NetlinkPayload::Done(Default::default()));
-        assert!(dump_item(response).unwrap().is_none());
+        assert!(dump_item(done_packet(-4)).is_err());
+        assert!(matches!(dump_item(done_packet(0)).unwrap(), DumpItem::Done));
+    }
+    #[test]
+    fn dump_item_distinguishes_noop_rows_done_and_errors() {
+        assert!(matches!(
+            dump_item(noop_packet()).unwrap(),
+            DumpItem::Ignore
+        ));
+        let row = message(1, NeighbourState::Reachable);
+        assert!(matches!(
+            dump_item(packet(row.clone(), false)).unwrap(),
+            DumpItem::Neighbour(_)
+        ));
+        assert!(matches!(dump_item(done_packet(0)).unwrap(), DumpItem::Done));
+        assert!(dump_item(packet(row, true)).is_err());
+        let error = NetlinkMessage::<RouteNetlinkMessage>::new(
+            Default::default(),
+            NetlinkPayload::Error(Default::default()),
+        );
+        assert!(dump_item(error).is_err());
+        let overrun = NetlinkMessage::<RouteNetlinkMessage>::new(
+            Default::default(),
+            NetlinkPayload::Overrun(vec![0]),
+        );
+        assert!(dump_item(overrun).is_err());
+    }
+    #[test]
+    fn noop_reply_is_ignored_without_starting_or_finishing_dump() {
+        let now = Instant::now();
+        let mut view = DumpView::default();
+        assert!(!view.apply(noop_packet(), true, now).unwrap());
+        assert!(!view.started);
+        let queued = message(2, NeighbourState::Reachable);
+        view.apply(packet(queued, false), false, now).unwrap();
+        assert!(view.entries.is_empty());
+        let row = message(1, NeighbourState::Reachable);
+        assert!(!view.apply(packet(row.clone(), false), true, now).unwrap());
+        assert!(view.started);
+        assert!(view.apply(done_packet(0), true, now).unwrap());
+        assert_eq!(view.entries[&key(&row).unwrap()].message, row);
     }
     #[tokio::test]
     async fn calibration_replay_is_not_a_new_stale_recovery_signal() {
@@ -748,6 +798,14 @@ mod tests {
         );
     }
 
+    fn done_packet(code: i32) -> NetlinkMessage<RouteNetlinkMessage> {
+        let mut done = netlink_packet_core::DoneMessage::default();
+        done.code = code;
+        NetlinkMessage::new(Default::default(), NetlinkPayload::Done(done))
+    }
+    fn noop_packet() -> NetlinkMessage<RouteNetlinkMessage> {
+        NetlinkMessage::new(Default::default(), NetlinkPayload::Noop)
+    }
     fn message(n: u8, state: NeighbourState) -> NeighbourMessage {
         let mut msg = NeighbourMessage::default();
         msg.header.family = netlink_packet_route::AddressFamily::Inet6;
@@ -797,6 +855,49 @@ mod tests {
         assert!(observer.lookup(k.0, k.1).is_err());
         assert!(observer.snapshot().is_none());
         assert_eq!(observer.state.read().unwrap().entries.len(), 1);
+    }
+    // `connected()` needs a real NETLINK_ROUTE socket, so its calibration branch has no
+    // unit-test seam. This pins the contract that branch relies on: a successful commit
+    // keeps the view usable and publishes only Resynced, never Unavailable. Real failures
+    // still reach `run()`, which invalidates as covered by the test above.
+    #[test]
+    fn successful_calibration_commit_keeps_view_usable_without_unavailable() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        let previous = message(1, NeighbourState::Reachable);
+        let replacement = message(2, NeighbourState::Reachable);
+        let previous_key = key(&previous).unwrap();
+        let replacement_key = key(&replacement).unwrap();
+        ready(&observer, previous, now);
+        let mut changes = observer.changes.subscribe();
+        assert!(
+            observer
+                .lookup(previous_key.0, previous_key.1)
+                .unwrap()
+                .is_some()
+        );
+        let entries = HashMap::from([(
+            replacement_key,
+            Observed {
+                message: replacement.clone(),
+                observed_at: now,
+            },
+        )]);
+        observer.commit(entries, now).unwrap();
+        assert!(matches!(changes.try_recv(), Ok(Change::Resynced)));
+        assert!(changes.try_recv().is_err());
+        assert!(
+            observer
+                .lookup(previous_key.0, previous_key.1)
+                .unwrap()
+                .is_none()
+        );
+        let observed = observer
+            .lookup(replacement_key.0, replacement_key.1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.message, replacement);
+        assert!(observer.snapshot().is_some());
     }
     #[test]
     fn stale_calibration_disables_missing_entry_restoration() {

@@ -8,7 +8,7 @@ use rtnetlink::Handle;
 
 use crate::db::DnsUpdater;
 use crate::filter::{
-    if_ipv4_in_private_subnet, if_ipv6_in_private_subnet, ipv6_in_prefix, is_gua_ipv6,
+    if_ipv4_in_private_subnet, if_ipv6_in_private_subnet, ipv6_passes_active_prefix, is_gua_ipv6,
 };
 use crate::observer::Observer;
 use crate::probe::{
@@ -85,7 +85,7 @@ pub(crate) async fn do_delete_dns(
                 NeighbourAddress::Inet(addr) => IpAddr::V4(*addr),
                 _ => return true,
             };
-            if let Err(e) = updater.delete_ptr(ip).await {
+            if let Err(e) = updater.delete_ptr_if_target(ip, hostname).await {
                 warn!("PTR delete failed for {} ({}): {}", hostname, ip, e);
             }
             true
@@ -226,17 +226,16 @@ pub(crate) async fn prune_renamed(
     }
 }
 
-/// Enforce the per-device ULA AAAA limit.  If the device with `mac` already has
-/// `max` or more ULA AAAA records in `registered`, remove the oldest (by
-/// `last_confirmed`) and delete from DNS.
-/// Returns the number of existing ULA AAAA records for this device (after pruning).
-pub(crate) async fn prune_ula_for_host(
+/// Select ULA AAAA keys to prune for the device `mac` so at most `max` remain.
+///
+/// Oldest entries (by `last_confirmed`) are selected first, and `protected`
+/// (the just-registered key) is never selected even when it is the oldest.
+fn ula_prune_keys(
+    registered: &HashMap<(String, String), RegisteredEntry>,
     mac: &str,
     max: usize,
-    registered: &mut HashMap<(String, String), RegisteredEntry>,
-    updater: &DnsUpdater,
-) -> usize {
-    // Collect existing ULA AAAA keys for this device.
+    protected: Option<&(String, String)>,
+) -> Vec<(String, String)> {
     let mut ula_keys: Vec<((String, String), Instant)> = registered
         .iter()
         .filter(|((_, ip_str), entry)| {
@@ -245,46 +244,65 @@ pub(crate) async fn prune_ula_for_host(
                     .parse::<Ipv6Addr>()
                     .is_ok_and(|a| if_ipv6_in_private_subnet(&a))
         })
-        .map(|(k, e)| (k.clone(), e.last_confirmed))
+        .map(|(key, entry)| (key.clone(), entry.last_confirmed))
         .collect();
 
-    let initial_count: usize = ula_keys.len();
-    if initial_count < max {
-        return initial_count;
+    let excess = ula_keys.len().saturating_sub(max);
+    if excess == 0 {
+        return Vec::new();
     }
 
     // Sort oldest first (by last_confirmed asc).
-    ula_keys.sort_by_key(|(_, ts)| *ts);
+    ula_keys.sort_by_key(|(_, last_confirmed)| *last_confirmed);
+    ula_keys
+        .into_iter()
+        .filter(|(key, _)| protected != Some(key))
+        .take(excess)
+        .map(|(key, _)| key)
+        .collect()
+}
 
-    // Remove excess (keep the newest `max - 1` so there's room for the new one).
-    let to_remove = initial_count - (max.saturating_sub(1));
-    let mut actually_removed: usize = 0;
-    for (key, _) in ula_keys.into_iter().take(to_remove) {
+/// Enforce the per-device ULA AAAA limit after the new record is registered.
+///
+/// Prunes entries for `mac` down to `max`, oldest (`last_confirmed`) first,
+/// while never selecting `protected`.  Records are deleted from DNS with
+/// `do_delete_dns`; a failed delete is reinserted into `registered` so a
+/// transient DNS failure leaves only a temporary excess, never a gap.
+pub(crate) async fn prune_ula_for_host(
+    mac: &str,
+    max: usize,
+    protected: &(String, String),
+    registered: &mut HashMap<(String, String), RegisteredEntry>,
+    updater: &DnsUpdater,
+) {
+    for key in ula_prune_keys(registered, mac, max, Some(protected)) {
         let Ok(addr) = key.1.parse::<Ipv6Addr>() else {
             continue;
         };
-        if let Some(entry) = registered.remove(&key) {
-            let inet = NeighbourAddress::Inet6(addr);
-            if do_delete_dns(&entry.hostname, &inet, updater).await {
-                info!(
-                    "ULA pruning: removed oldest {} -> {} for mac {}",
-                    entry.hostname, key.1, mac
-                );
-                actually_removed = actually_removed.saturating_add(1);
-            } else {
-                // DNS delete failed — reinsert so we don't leak an orphan.
-                registered.insert(key, entry);
-            }
+        let Some(entry) = registered.remove(&key) else {
+            continue;
+        };
+        let inet = NeighbourAddress::Inet6(addr);
+        if do_delete_dns(&entry.hostname, &inet, updater).await {
+            info!(
+                "ULA pruning: removed oldest {} -> {} for mac {}",
+                entry.hostname, key.1, mac
+            );
+        } else {
+            // DNS delete failed — reinsert so we don't leak an orphan.
+            registered.insert(key, entry);
         }
     }
-
-    // Return count after pruning (computed, no second scan needed).
-    initial_count - actually_removed
 }
 
 /// Probe a DNS orphan through the unicast NUD path when the cached kernel
 /// entry still carries a valid unicast MAC; otherwise retain the raw ICMP
 /// Echo fallback for entries the kernel no longer knows.
+///
+/// # Errors
+///
+/// Returns an error when the router interface index is unavailable or the
+/// fallback ICMP Echo send fails.
 async fn probe_orphan(
     handle: &Handle,
     observer: &Observer,
@@ -293,8 +311,10 @@ async fn probe_orphan(
     router_ifindex: u32,
     ip: IpAddr,
 ) -> Result<bool, String> {
-    if router_ifindex != 0
-        && let Ok(Some(observed)) = observer.lookup(router_ifindex, ip)
+    if router_ifindex == 0 {
+        return Err("router interface index unavailable (0)".to_owned());
+    }
+    if let Ok(Some(observed)) = observer.lookup(router_ifindex, ip)
         && let Some(mac) = link_layer_mac(&observed.message).map(format_mac)
         && known_unicast_mac(&mac).is_ok()
     {
@@ -337,7 +357,7 @@ pub(crate) async fn reconcile_dns(
     orphan_since: &mut HashMap<(String, String), Instant>,
     grace_period: Duration,
     last_axfr_hostnames: &mut HashSet<String>,
-    reachable_ips: Option<&HashSet<String>>,
+    reachable_entries: Option<&HashSet<(u32, String)>>,
 ) {
     // Drop DNS records for hostnames that changed while keeping the new name.
     prune_renamed(registered, leases, updater).await;
@@ -374,8 +394,7 @@ pub(crate) async fn reconcile_dns(
         let passes = match ip {
             IpAddr::V6(addr) => {
                 let subnet_ok = !private_subnet_v6 || if_ipv6_in_private_subnet(addr);
-                let prefix_ok = active_prefixes.is_empty()
-                    || active_prefixes.iter().any(|p| ipv6_in_prefix(*addr, p));
+                let prefix_ok = ipv6_passes_active_prefix(*addr, active_prefixes);
                 subnet_ok && prefix_ok
             }
             IpAddr::V4(addr) => !private_subnet_v4 || if_ipv4_in_private_subnet(addr),
@@ -392,7 +411,7 @@ pub(crate) async fn reconcile_dns(
             match result {
                 Ok(()) => {
                     info!("reconcile: deleted stale DNS {} -> {}", hostname, ip);
-                    if let Err(e) = updater.delete_ptr(*ip).await {
+                    if let Err(e) = updater.delete_ptr_if_target(*ip, hostname).await {
                         warn!(
                             "reconcile: PTR delete failed for stale {} {}: {}",
                             hostname, ip, e
@@ -450,7 +469,7 @@ pub(crate) async fn reconcile_dns(
         if now.duration_since(first_seen) < grace_period {
             // Within grace: re-probe a limited number of tracked orphans per run
             // so a single lost probe doesn't cause spurious deletion.
-            if orphan_probe_sent < MAX_ORPHAN_PROBES_PER_RECONCILE && router_ifindex != 0 {
+            if orphan_probe_sent < MAX_ORPHAN_PROBES_PER_RECONCILE {
                 if let Ok(ip) = ip_str.parse::<IpAddr>()
                     && let Err(error) =
                         probe_orphan(handle, observer, &mut *prober, failures, router_ifindex, ip)
@@ -484,7 +503,7 @@ pub(crate) async fn reconcile_dns(
             Ok(()) => {
                 info!("reconcile: deleted orphan DNS {} -> {}", hostname, ip_str);
                 if let Ok(ip) = ip_str.parse::<IpAddr>()
-                    && let Err(e) = updater.delete_ptr(ip).await
+                    && let Err(e) = updater.delete_ptr_if_target(ip, hostname).await
                 {
                     warn!(
                         "reconcile: PTR delete failed for orphan {} {}: {}",
@@ -516,8 +535,8 @@ pub(crate) async fn reconcile_dns(
         {
             continue;
         }
-        if let Some(reachable) = reachable_ips
-            && !reachable.contains(ip_str)
+        if let Some(reachable) = reachable_entries
+            && !reachable.contains(&(entry.ifindex, ip_str.clone()))
         {
             trace!(
                 "reconcile: skip re-push {} -> {} (not currently Reachable)",
@@ -566,6 +585,16 @@ mod tests {
             mac: mac.to_owned(),
             last_confirmed: Instant::now(),
             next_probe_due: Instant::now(),
+            ifindex: 1,
+        }
+    }
+
+    fn entry_at(hostname: &str, mac: &str, last_confirmed: Instant) -> RegisteredEntry {
+        RegisteredEntry {
+            hostname: hostname.to_owned(),
+            mac: mac.to_owned(),
+            last_confirmed,
+            next_probe_due: last_confirmed,
             ifindex: 1,
         }
     }
@@ -658,5 +687,83 @@ mod tests {
         assert!(!ula_at_limit(&registered, "bb:bb:bb:bb:bb:bb", 2));
         assert!(!ula_at_limit(&registered, "cc:cc:cc:cc:cc:cc", 1));
         assert!(!ula_at_limit(&registered, "aa:aa:aa:aa:aa:aa", 0));
+    }
+
+    #[test]
+    fn ula_prune_keys_protects_oldest_entry() {
+        let mac = "aa:aa:aa:aa:aa:aa";
+        let now = Instant::now();
+        let protected = ("new".to_string(), "fd12:3456:789a::3".to_string());
+        let other = ("mid".to_string(), "fd12:3456:789a::2".to_string());
+        let mut registered = HashMap::new();
+        registered.insert(protected.clone(), entry_at("new", mac, now));
+        registered.insert(
+            other.clone(),
+            entry_at("mid", mac, now + Duration::from_secs(1)),
+        );
+        registered.insert(
+            ("newest".to_string(), "fd12:3456:789a::4".to_string()),
+            entry_at("newest", mac, now + Duration::from_secs(2)),
+        );
+
+        // The protected key is the oldest, but the next-oldest key is pruned
+        // instead so the newly registered address always survives.
+        assert_eq!(
+            ula_prune_keys(&registered, mac, 2, Some(&protected)),
+            vec![other]
+        );
+    }
+
+    #[test]
+    fn ula_prune_keys_selects_nothing_at_exact_max() {
+        let mac = "aa:aa:aa:aa:aa:aa";
+        let now = Instant::now();
+        let protected = ("h1".to_string(), "fd12:3456:789a::1".to_string());
+        let mut registered = HashMap::new();
+        registered.insert(protected.clone(), entry_at("h1", mac, now));
+        registered.insert(
+            ("h2".to_string(), "fd12:3456:789a::2".to_string()),
+            entry_at("h2", mac, now + Duration::from_secs(1)),
+        );
+
+        assert!(ula_prune_keys(&registered, mac, 2, Some(&protected)).is_empty());
+    }
+
+    #[test]
+    fn ula_prune_keys_selects_oldest_first_for_excess() {
+        let mac = "aa:aa:aa:aa:aa:aa";
+        let other_mac = "bb:bb:bb:bb:bb:bb";
+        let now = Instant::now();
+        let mut registered = HashMap::new();
+        // IPv4 and other-device entries are never candidates.
+        registered.insert(
+            ("v4".to_string(), "10.0.0.5".to_string()),
+            entry_at("v4", mac, now),
+        );
+        registered.insert(
+            ("foreign".to_string(), "fd12:3456:789a::9".to_string()),
+            entry_at("foreign", other_mac, now),
+        );
+        registered.insert(
+            ("old".to_string(), "fd12:3456:789a::1".to_string()),
+            entry_at("old", mac, now + Duration::from_secs(1)),
+        );
+        registered.insert(
+            ("mid".to_string(), "fd12:3456:789a::2".to_string()),
+            entry_at("mid", mac, now + Duration::from_secs(2)),
+        );
+        registered.insert(
+            ("newest".to_string(), "fd12:3456:789a::3".to_string()),
+            entry_at("newest", mac, now + Duration::from_secs(3)),
+        );
+
+        // Three ULA records for this MAC, max 1 -> excess 2, oldest first.
+        assert_eq!(
+            ula_prune_keys(&registered, mac, 1, None),
+            vec![
+                ("old".to_string(), "fd12:3456:789a::1".to_string()),
+                ("mid".to_string(), "fd12:3456:789a::2".to_string()),
+            ]
+        );
     }
 }

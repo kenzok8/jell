@@ -12,17 +12,7 @@ PKG_BUILD_PARALLEL:=1
 RUST_PKG_LOCKED:=0
 
 include $(INCLUDE_DIR)/package.mk
-# 25.12+ SDK 把 rust-package.mk 移入 core include/；24.10 SDK 没有该文件，
-# rust 支持在 packages feed 的 lang/rust/ 下。旧版没有 RUST_PKG_DEPENDS，
-# 也不自动加 PKG_BUILD_DEPENDS，分别用 RUST_ARCH_DEPENDS 与 rust/host
-# 补齐（同 tuic-server/dufs 等旧式 rust 包的写法）。
-ifneq ($(wildcard $(INCLUDE_DIR)/rust-package.mk),)
 include $(INCLUDE_DIR)/rust-package.mk
-else
-include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
-PKG_BUILD_DEPENDS+=rust/host
-RUST_PKG_DEPENDS:=$(RUST_ARCH_DEPENDS)
-endif
 
 # Sources are copied from this feed and not vendored; let cargo fetch
 # crates online instead of forcing --offline like the core defaults do.
@@ -39,11 +29,6 @@ _cpu_feats:=$(subst $(_space),$(_comma),$(addprefix +,$(wordlist 2,99,$(_mcpu_pa
 # rustc does not know GCC's "+crypto"; LLVM defines it as AES+PMULL plus SHA1+SHA256.
 _cpu_feats:=$(subst +crypto,+aes$(_comma)+sha2,$(_cpu_feats))
 PKG_RUST_CPU_FLAGS:=$(if $(_cpu_base),-Ctarget-cpu=$(_cpu_base)$(if $(_cpu_feats), -Ctarget-feature=$(_cpu_feats)))
-# ring 0.17 在 x86 上强制要求 SSE2；OpenWrt i586 rust target 默认没开，
-# 而 i386_pentium4 (Pentium 4) 实际支持 SSE2，显式打开以通过 ring 的编译期断言
-ifeq ($(ARCH_PACKAGES),i386_pentium4)
-  PKG_RUST_CPU_FLAGS+= -Ctarget-feature=+sse,+sse2
-endif
 
 define Package/ipv6-neigh
   SECTION:=net

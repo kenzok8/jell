@@ -26,6 +26,20 @@ fn per_tick_budget(entry_count: usize, interval_secs: u64) -> usize {
     usize::try_from(budget).unwrap_or(usize::MAX)
 }
 
+/// Validate an interface index before binding it to a probe socket.
+///
+/// `socket2` treats `None` as "unbind the device", so passing the result of
+/// `NonZeroU32::new(0)` would silently send frames through the kernel's
+/// default route instead of the selected interface.  Reject zero explicitly.
+fn checked_ifindex(ifindex: u32) -> std::io::Result<NonZeroU32> {
+    NonZeroU32::new(ifindex).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "interface index must not be zero",
+        )
+    })
+}
+
 fn compute_icmpv4_checksum(packet: &mut [u8; 8]) {
     if let Some(field) = packet.get_mut(2) {
         *field = 0;
@@ -105,7 +119,8 @@ impl Prober {
     /// Returns an error if binding the outgoing interface or sending fails.
     pub fn send_icmpv6_echo(&mut self, addr: Ipv6Addr, ifindex: u32) -> std::io::Result<u16> {
         // Re-bind outgoing interface before each send (lightweight setsockopt).
-        self.v6.bind_device_by_index_v6(NonZeroU32::new(ifindex))?;
+        let ifindex = checked_ifindex(ifindex)?;
+        self.v6.bind_device_by_index_v6(Some(ifindex))?;
 
         let seq = self.icmp_seq;
         self.icmp_seq = self.icmp_seq.wrapping_add(1);
@@ -126,7 +141,8 @@ impl Prober {
     /// Returns an error if binding the outgoing interface or sending fails.
     pub fn send_icmpv4_echo(&mut self, addr: Ipv4Addr, ifindex: u32) -> std::io::Result<u16> {
         // Re-bind outgoing interface before each send (lightweight setsockopt).
-        self.v4.bind_device_by_index_v4(NonZeroU32::new(ifindex))?;
+        let ifindex = checked_ifindex(ifindex)?;
+        self.v4.bind_device_by_index_v4(Some(ifindex))?;
 
         let seq = self.icmp_seq;
         self.icmp_seq = self.icmp_seq.wrapping_add(1);
@@ -442,6 +458,16 @@ mod tests {
         assert_eq!(per_tick_budget(30, 15), 2);
         assert_eq!(per_tick_budget(100, 15), 7);
         assert_eq!(per_tick_budget(1, 3600), 1);
+    }
+    #[test]
+    fn interface_index_zero_is_rejected_and_nonzero_is_preserved() {
+        let error = checked_ifindex(0).expect_err("zero ifindex must be rejected");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(checked_ifindex(1).expect("nonzero ifindex").get(), 1);
+        assert_eq!(
+            checked_ifindex(u32::MAX).expect("max ifindex").get(),
+            u32::MAX
+        );
     }
     #[test]
     fn icmpv4_checksum_known_vector() {

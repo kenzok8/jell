@@ -201,7 +201,7 @@ render_config() {
 
 [[zones]]
 zone = "$zone"
-axfr_policy = "AllowAll"
+axfr_policy = "AllowSigned"
 
 [zones.stores]
 type = "sqlite"

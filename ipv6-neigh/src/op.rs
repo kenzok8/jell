@@ -1,11 +1,18 @@
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::net::Ipv6Addr;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::Duration;
 
 use log::warn;
 
 use crate::filter::if_ipv6_in_private_subnet;
+
+/// Production ubus socket path.
+const UBUS_SOCKET_PATH: &str = "/var/run/ubus/ubus.sock";
+/// Maximum blocking time for one ubus I/O phase.
+const UBUS_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Call a ubus object method and decode its JSON response.
 ///
@@ -14,8 +21,39 @@ use crate::filter::if_ipv6_in_private_subnet;
 /// Returns an error if the ubus socket cannot be opened, the call fails, or
 /// the response is not valid JSON.
 pub fn call_ubus(obj_path: &str, method: &str) -> Result<Value, Box<dyn std::error::Error>> {
-    let socket = Path::new("/var/run/ubus/ubus.sock");
-    let mut connection = ubus::Connection::connect(socket)?;
+    call_ubus_at(
+        Path::new(UBUS_SOCKET_PATH),
+        UBUS_IO_TIMEOUT,
+        obj_path,
+        method,
+    )
+}
+
+/// Call a ubus object method using `socket` and a per-I/O-phase timeout.
+///
+/// The timeout is installed on the `UnixStream` before `ubus::Connection::new`
+/// because that constructor blocks in the HELLO read before any connection
+/// timeout can be configured.  Installing it again through
+/// `Connection::set_timeout` gives the subsequent lookup and invoke phases
+/// per-operation deadlines.  `Connection::call` still runs those phases under
+/// separate deadlines, so the worst case is finite but spans multiple phases
+/// rather than one fixed total.
+///
+/// # Errors
+///
+/// Returns an error if the socket cannot be opened, the handshake or call
+/// times out or fails, or the response is not valid JSON.
+fn call_ubus_at(
+    socket: &Path,
+    timeout: Duration,
+    obj_path: &str,
+    method: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let stream = UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    let mut connection = ubus::Connection::new(stream)?;
+    connection.set_timeout(Some(timeout))?;
     let json = connection.call(obj_path, method, "")?;
     let parsed: Value = serde_json::from_str(&json)?;
     Ok(parsed)
@@ -46,12 +84,34 @@ fn hex_to_mac(hex: &str) -> String {
 
 /// Normalize a lease MAC to the colon-separated form used internally.
 ///
-/// odhcpd reports MACs as bare lowercase hex ("aabbccddeeff"); accept
-/// colon- or hyphen-separated spellings too so the parser does not depend on
-/// that detail, and reject anything that is not a 48-bit MAC.
+/// Accept a bare 12-hex-digit address or six two-hex-digit groups joined by
+/// one consistent `:` or `-` separator.  Reject doubled, mixed, or trailing
+/// separators and wrong group sizes instead of silently deleting them.  This
+/// keeps the common spellings (including odhcpd's bare lowercase form) while
+/// refusing malformed input that could otherwise collapse into a valid MAC.
 fn normalize_mac(raw: &str) -> Option<String> {
-    let hex: String = raw.chars().filter(|c| !matches!(c, ':' | '-')).collect();
-    if hex.len() != 12 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+    if raw.len() == 12 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Some(hex_to_mac(raw));
+    }
+
+    let separator = raw.chars().find(|c| matches!(c, ':' | '-'))?;
+    if raw
+        .chars()
+        .any(|c| matches!(c, ':' | '-') && c != separator)
+    {
+        return None;
+    }
+
+    let mut hex = String::with_capacity(12);
+    let mut groups = 0usize;
+    for group in raw.split(separator) {
+        if group.len() != 2 || !group.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        hex.push_str(group);
+        groups += 1;
+    }
+    if groups != 6 {
         return None;
     }
     Some(hex_to_mac(&hex))
@@ -83,23 +143,35 @@ fn sanitize_hostname(raw: &str) -> String {
 }
 
 /// Extract a MAC address from a DHCPv6 DUID string.
-/// Supports DUID-LLT (type 1) and DUID-LL (type 3) with any hardware type.
-/// Returns the colon-separated MAC, e.g. "02:00:00:00:00:02".
+///
+/// Supports DUID-LLT (type 1, 28 hex digits) and DUID-LL (type 3, 20 hex
+/// digits) with Ethernet hardware type 1.  Other DUID types, non-Ethernet
+/// hardware types, wrong lengths, and trailing data are rejected so arbitrary
+/// bytes cannot be mistaken for a MAC.  Returns the colon-separated MAC, e.g.
+/// "02:00:00:00:00:02".
 fn mac_from_duid(duid: &str) -> Option<String> {
     // All chars must be hex digits
-    if !duid.chars().all(|c| c.is_ascii_hexdigit()) {
+    if !duid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
 
     let duid_type = u16::from_str_radix(duid.get(0..4)?, 16).ok()?;
 
-    // DUID-LLT (1): type(4) + hw_type(4) + time(8) = 16 hex chars before MAC
-    // DUID-LL  (3): type(4) + hw_type(4)            =  8 hex chars before MAC
-    let mac_offset = match duid_type {
-        1 => 16,
-        3 => 8,
+    // DUID-LLT (1): type(4) + hw_type(4) + time(8) + mac(12) = 28 hex chars.
+    // DUID-LL  (3): type(4) + hw_type(4) + mac(12)           = 20 hex chars.
+    let (expected_len, mac_offset) = match duid_type {
+        1 => (28, 16),
+        3 => (20, 8),
         _ => return None,
     };
+    if duid.len() != expected_len {
+        return None;
+    }
+
+    let hw_type = u16::from_str_radix(duid.get(4..8)?, 16).ok()?;
+    if hw_type != 1 {
+        return None;
+    }
 
     let mac_hex = duid.get(mac_offset..mac_offset + 12)?;
     Some(hex_to_mac(mac_hex))
@@ -118,6 +190,32 @@ fn lease_groups(response: &Value) -> Option<&Map<String, Value>> {
         .get("interface")
         .and_then(Value::as_object)
         .or_else(|| response.get("device").and_then(Value::as_object))
+}
+
+/// Pick a lifetime field, preferring the current odhcpd spelling and falling
+/// back to the legacy one.  Null is treated as absent so older data remains
+/// eligible.
+fn lifetime_field<'a>(address: &'a Value, current: &str, legacy: &str) -> Option<&'a Value> {
+    address
+        .get(current)
+        .filter(|value| !value.is_null())
+        .or_else(|| address.get(legacy).filter(|value| !value.is_null()))
+}
+
+/// A present zero lifetime marks the address deprecated or expired.  Missing
+/// fields stay eligible, and infinite values (such as u32::MAX or -1) are
+/// nonzero so they remain eligible too.
+fn lifetime_is_zero(lifetime: Option<&Value>) -> bool {
+    lifetime
+        .and_then(Value::as_i64)
+        .is_some_and(|seconds| seconds == 0)
+}
+
+/// True when neither lifetime field marks the address as deprecated or expired.
+fn address_has_usable_lifetime(address: &Value) -> bool {
+    let preferred = lifetime_field(address, "preferred-lifetime", "preferred");
+    let valid = lifetime_field(address, "valid-lifetime", "valid");
+    !(lifetime_is_zero(preferred) || lifetime_is_zero(valid))
 }
 
 fn parse_ipv4_leases(leases: &Value) -> Result<HashMap<String, String>, String> {
@@ -152,7 +250,9 @@ fn parse_ipv4_leases(leases: &Value) -> Result<HashMap<String, String>, String> 
 }
 
 /// Merge DHCPv6 lease data: fill missing hostnames and record the assigned ULA
-/// (preferred address) per MAC.  IPv4 mappings take precedence.
+/// (preferred address) per MAC.  IPv4 mappings take precedence.  A present
+/// zero preferred or valid lifetime excludes that address as deprecated or
+/// expired, while missing lifetime fields remain eligible for older data.
 fn merge_ipv6_leases(leases: &mut Leases, v6leases: &Value) {
     let Some(groups) = lease_groups(v6leases) else {
         return;
@@ -170,10 +270,14 @@ fn merge_ipv6_leases(leases: &mut Leases, v6leases: &Value) {
                 continue;
             };
 
-            // Prefer the first ULA address in the lease; GUA and PD entries are
-            // ignored (PD is a prefix, not a host address).
+            // Prefer the first eligible ULA address in the lease; GUA, PD, and
+            // deprecated/expired addresses are ignored (PD is a prefix, not a
+            // host address).
             if let Some(addrs) = lease["ipv6-addr"].as_array() {
                 for addr in addrs {
+                    if !address_has_usable_lifetime(addr) {
+                        continue;
+                    }
                     let Some(addr) = addr["address"]
                         .as_str()
                         .and_then(|s| s.parse::<Ipv6Addr>().ok())
@@ -237,6 +341,75 @@ pub fn get_lease() -> Result<Leases, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::os::unix::net::UnixListener;
+    use std::time::Instant;
+
+    fn temp_ubus_socket(tag: &str) -> std::path::PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        std::env::temp_dir().join(format!(
+            "ipv6-neigh-ubus-{tag}-{}-{unique}.sock",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn ubus_call_times_out_when_hello_never_arrives() {
+        let path = temp_ubus_socket("no-hello");
+        let listener = UnixListener::bind(&path).expect("bind test ubus socket");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept test ubus client");
+            // Hold the connection open without a HELLO so the client blocks in
+            // its pre-HELLO read until the injected timeout expires.
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
+        });
+
+        let started = Instant::now();
+        let error = call_ubus_at(&path, Duration::from_millis(100), "dhcp", "ipv4leases")
+            .expect_err("call must fail without a HELLO");
+        let elapsed = started.elapsed();
+        assert!(
+            error.to_string().contains("timed out"),
+            "expected a timeout error, got: {error}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "ubus call took {elapsed:?} with a 100ms injected timeout"
+        );
+        server.join().expect("test ubus server thread");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ubus_call_times_out_when_lookup_gets_no_reply() {
+        let path = temp_ubus_socket("no-reply");
+        let listener = UnixListener::bind(&path).expect("bind test ubus socket");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept test ubus client");
+            // HELLO frame: version 0, cmd 0 (HELLO), sequence 0, peer id 0,
+            // followed by an empty 4-byte blob tag.  The client then sends a
+            // LOOKUP request and waits for a reply this server never sends.
+            let hello: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4];
+            std::io::Write::write_all(&mut stream, &hello).expect("write ubus HELLO");
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
+        });
+
+        let started = Instant::now();
+        let error = call_ubus_at(&path, Duration::from_millis(100), "dhcp", "ipv4leases")
+            .expect_err("call must fail when the lookup reply never arrives");
+        let elapsed = started.elapsed();
+        assert!(
+            error.to_string().contains("timed out"),
+            "expected a timeout error, got: {error}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "ubus call took {elapsed:?} with a 100ms injected timeout"
+        );
+        server.join().expect("test ubus server thread");
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn sanitize_hostname_lowercases_and_replaces() {
@@ -260,9 +433,9 @@ mod tests {
 
     #[test]
     fn mac_from_duid_llt_and_ll() {
-        // DUID-LLT: type 1, hw 1, time 00314241ba, mac 020000000002
+        // DUID-LLT: type 1, hw 1, time 314241ba, mac 020000000002
         assert_eq!(
-            mac_from_duid("00010100314241ba020000000002").as_deref(),
+            mac_from_duid("00010001314241ba020000000002").as_deref(),
             Some("02:00:00:00:00:02")
         );
         // DUID-LL: type 3, hw 1, mac 001132123456
@@ -272,6 +445,18 @@ mod tests {
         );
         assert_eq!(mac_from_duid("000200010011"), None);
         assert_eq!(mac_from_duid("zzzz"), None);
+    }
+
+    #[test]
+    fn mac_from_duid_requires_ethernet_type_and_exact_length() {
+        // Non-Ethernet hardware types are rejected for both DUID forms.
+        assert_eq!(mac_from_duid("00010006314241ba020000000002"), None);
+        assert_eq!(mac_from_duid("00030002020000000001"), None);
+        // Extra trailing bytes or missing bytes must not be ignored.
+        assert_eq!(mac_from_duid("00010001314241ba02000000000200"), None);
+        assert_eq!(mac_from_duid("0003000102000000000100"), None);
+        assert_eq!(mac_from_duid("00010001314241ba0200000000"), None);
+        assert_eq!(mac_from_duid("000300010200000000"), None);
     }
 
     #[test]
@@ -299,7 +484,7 @@ mod tests {
                 "br-lan": {
                     "leases": [
                         {
-                            "duid": "00010100314241ba020000000002",
+                            "duid": "00010001314241ba020000000002",
                             "hostname": "EXAMPLE-DESKTOP",
                             "ipv6-addr": [
                                 {"address": "2001:db8:1:2::ff3"},
@@ -338,6 +523,14 @@ mod tests {
             Some("aa:bb:cc:dd:ee:ff")
         );
         assert_eq!(
+            normalize_mac("AABBCCDDEEFF").as_deref(),
+            Some("aa:bb:cc:dd:ee:ff")
+        );
+        assert_eq!(
+            normalize_mac("aa:bb:cc:dd:ee:ff").as_deref(),
+            Some("aa:bb:cc:dd:ee:ff")
+        );
+        assert_eq!(
             normalize_mac("AA:BB:CC:DD:EE:FF").as_deref(),
             Some("aa:bb:cc:dd:ee:ff")
         );
@@ -348,6 +541,25 @@ mod tests {
         assert_eq!(normalize_mac("aabbccddeef"), None);
         assert_eq!(normalize_mac("zzzzzzzzzzzz"), None);
         assert_eq!(normalize_mac(""), None);
+    }
+
+    #[test]
+    fn normalize_mac_rejects_malformed_separators_and_group_sizes() {
+        for raw in [
+            "aa::bb:cc:dd:ee:ff",
+            "aa:bb-cc:dd:ee:ff",
+            "aa-bb:cc-dd:ee-ff",
+            "aa:bb:cc:dd:ee:ff:",
+            "aa:bb:cc:dd:ee:",
+            "aa:bb::cc:dd:ee:ff",
+            "aa:bb:cc:dd:ee:ff:00",
+            "aa:bb:cc:dd:ee",
+            "a:bb:cc:dd:ee:ff",
+            "aa:bb:cc:dd:ee:fff",
+            "aa.bb.cc.dd.ee.ff",
+        ] {
+            assert_eq!(normalize_mac(raw), None, "{raw}");
+        }
     }
 
     #[test]
@@ -422,6 +634,188 @@ mod tests {
         assert_eq!(
             leases.preferred_v6.get(mac),
             Some(&"fd12:3456:789a::10".parse::<Ipv6Addr>().unwrap())
+        );
+    }
+
+    #[test]
+    fn merge_ipv6_leases_prefers_eligible_ula_over_deprecated_ula() {
+        let v = json!({
+            "interface": {
+                "lan": {
+                    "leases": [{
+                        "duid": "00030001020000000020",
+                        "hostname": "example-eligible-host",
+                        "ipv6-addr": [
+                            {
+                                "address": "fd12:3456:789a::20",
+                                "preferred-lifetime": 0,
+                                "valid-lifetime": 0
+                            },
+                            {
+                                "address": "fd12:3456:789a::21",
+                                "preferred-lifetime": 3600,
+                                "valid-lifetime": 7200
+                            }
+                        ]
+                    }]
+                }
+            }
+        });
+        let mut leases = Leases::default();
+        merge_ipv6_leases(&mut leases, &v);
+
+        let mac = "02:00:00:00:00:20";
+        assert_eq!(
+            leases.preferred_v6.get(mac),
+            Some(&"fd12:3456:789a::21".parse::<Ipv6Addr>().unwrap())
+        );
+        assert_eq!(
+            leases.hostnames.get(mac).map(String::as_str),
+            Some("example-eligible-host")
+        );
+    }
+
+    #[test]
+    fn merge_ipv6_leases_omits_ula_when_all_addresses_are_deprecated_or_expired() {
+        let v = json!({
+            "device": {
+                "br-lan": {
+                    "leases": [
+                        {
+                            "duid": "00030001020000000021",
+                            "hostname": "deprecated-host",
+                            "ipv6-addr": [{
+                                "address": "fd12:3456:789a::22",
+                                "preferred-lifetime": 0,
+                                "valid-lifetime": 3600
+                            }]
+                        },
+                        {
+                            "duid": "00030001020000000022",
+                            "hostname": "expired-host",
+                            "ipv6-addr": [{
+                                "address": "fd12:3456:789a::23",
+                                "preferred-lifetime": 3600,
+                                "valid-lifetime": 0
+                            }]
+                        },
+                        {
+                            "duid": "00030001020000000023",
+                            "hostname": "mixed-host",
+                            "ipv6-addr": [
+                                {
+                                    "address": "2001:db8:1:2::24",
+                                    "preferred-lifetime": 3600,
+                                    "valid-lifetime": 3600
+                                },
+                                {
+                                    "address": "fd12:3456:789a::24",
+                                    "preferred": 0,
+                                    "valid": 3600
+                                }
+                            ]
+                        },
+                        {
+                            "duid": "00030001020000000024",
+                            "hostname": "legacy-overridden",
+                            "ipv6-addr": [{
+                                "address": "fd12:3456:789a::25",
+                                "preferred-lifetime": 0,
+                                "preferred": u32::MAX,
+                                "valid-lifetime": 3600,
+                                "valid": u32::MAX
+                            }]
+                        }
+                    ]
+                }
+            }
+        });
+        let mut leases = Leases::default();
+        merge_ipv6_leases(&mut leases, &v);
+
+        assert!(leases.preferred_v6.is_empty());
+        assert_eq!(
+            leases
+                .hostnames
+                .get("02:00:00:00:00:21")
+                .map(String::as_str),
+            Some("deprecated-host")
+        );
+        assert_eq!(
+            leases
+                .hostnames
+                .get("02:00:00:00:00:22")
+                .map(String::as_str),
+            Some("expired-host")
+        );
+        assert_eq!(
+            leases
+                .hostnames
+                .get("02:00:00:00:00:23")
+                .map(String::as_str),
+            Some("mixed-host")
+        );
+        assert_eq!(
+            leases
+                .hostnames
+                .get("02:00:00:00:00:24")
+                .map(String::as_str),
+            Some("legacy-overridden")
+        );
+    }
+
+    #[test]
+    fn merge_ipv6_leases_keeps_missing_and_infinite_lifetimes_eligible() {
+        let v = json!({
+            "interface": {
+                "lan": {
+                    "leases": [
+                        {
+                            "duid": "00030001020000000031",
+                            "hostname": "missing-lifetimes",
+                            "ipv6-addr": [
+                                {"address": "fd12:3456:789a::31"},
+                                {"address": "fd12:3456:789a::32"}
+                            ]
+                        },
+                        {
+                            "duid": "00030001020000000032",
+                            "hostname": "infinite-lifetimes",
+                            "ipv6-addr": [{
+                                "address": "fd12:3456:789a::33",
+                                "preferred-lifetime": u32::MAX,
+                                "valid-lifetime": -1
+                            }]
+                        },
+                        {
+                            "duid": "00030001020000000033",
+                            "hostname": "legacy-lifetimes",
+                            "ipv6-addr": [{
+                                "address": "fd12:3456:789a::34",
+                                "preferred-lifetime": 3600,
+                                "preferred": 0,
+                                "valid-lifetime": 7200,
+                                "valid": 0
+                            }]
+                        }
+                    ]
+                }
+            }
+        });
+        let mut leases = Leases::default();
+        merge_ipv6_leases(&mut leases, &v);
+
+        assert_eq!(
+            leases.preferred_v6.get("02:00:00:00:00:31"),
+            Some(&"fd12:3456:789a::31".parse::<Ipv6Addr>().unwrap())
+        );
+        assert_eq!(
+            leases.preferred_v6.get("02:00:00:00:00:32"),
+            Some(&"fd12:3456:789a::33".parse::<Ipv6Addr>().unwrap())
+        );
+        assert_eq!(
+            leases.preferred_v6.get("02:00:00:00:00:33"),
+            Some(&"fd12:3456:789a::34".parse::<Ipv6Addr>().unwrap())
         );
     }
 }
