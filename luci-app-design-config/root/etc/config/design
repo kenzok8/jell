@@ -1,4 +1,4 @@
 config global
-	option mode 'normal'
+	option mode 'dark'
 	option navbar 'display'
-	option navbar_proxy 'shadowsocksr'
+	option navbar_proxy 'openclash'
