@@ -113,8 +113,12 @@ where
 }
 
 /// Whether `record` is an SOA owned by the zone apex.
+///
+/// Owner and zone are compared ignoring the FQDN flag, because wire-decoded
+/// records always carry an absolute name (`lan.`) while the zone may be
+/// configured without a trailing dot (`lan`).
 fn is_apex_soa(record: &Record, zone: &Name) -> bool {
-    (&record.name == zone) && matches!(&record.data, RData::SOA(_))
+    record.name.eq_ignore_root(zone) && matches!(&record.data, RData::SOA(_))
 }
 
 /// State machine that validates AXFR response framing while collecting A/AAAA records.
@@ -262,7 +266,11 @@ pub(crate) struct DnsUpdater {
 
 impl DnsUpdater {
     /// Create a DNS UPDATE client for `zone`.
-    pub fn new(server_addr: SocketAddr, zone: Name, signer: TSigner) -> Self {
+    ///
+    /// `zone` is normalized to an absolute name so it compares equal to
+    /// wire-decoded (FQDN) records regardless of how the CLI spelled it.
+    pub fn new(server_addr: SocketAddr, mut zone: Name, signer: TSigner) -> Self {
+        zone.set_fqdn(true);
         Self {
             server_addr,
             zone,
@@ -733,6 +741,17 @@ mod tests {
         DnsUpdater::new(addr, test_zone(), test_signer())
     }
 
+    #[test]
+    fn dns_updater_normalizes_relative_zone_to_fqdn() {
+        let updater = DnsUpdater::new(
+            SocketAddr::from(([127, 0, 0, 1], 53)),
+            Name::from_ascii("lan").unwrap(),
+            test_signer(),
+        );
+        assert!(updater.zone.is_fqdn());
+        assert_eq!(updater.zone, test_zone());
+    }
+
     fn soa_record(owner: &str, serial: u32) -> Record {
         Record::from_rdata(
             Name::from_ascii(owner).unwrap(),
@@ -959,6 +978,31 @@ mod tests {
                     IpAddr::V4(Ipv4Addr::new(192, 168, 1, 11))
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn axfr_collector_accepts_apex_soa_with_relative_zone_name() {
+        // `--zone lan` (no trailing dot) parses as a relative Name, while
+        // wire-decoded records are absolute (`lan.`).
+        let mut collector = AxfrCollector::new(Name::from_ascii("lan").unwrap(), AXFR_TEST_ID);
+        collector
+            .push_response(
+                &axfr_frame(vec![
+                    soa_record("lan.", 7),
+                    a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10)),
+                    soa_record("lan.", 7),
+                ]),
+                100,
+            )
+            .unwrap();
+        assert!(collector.is_complete());
+        assert_eq!(
+            collector.into_records().unwrap(),
+            vec![(
+                "foo".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+            )]
         );
     }
 
@@ -1290,6 +1334,40 @@ mod tests {
         let query = request.queries.first().expect("one AXFR query");
         assert_eq!(query.name, test_zone());
         assert_eq!(query.query_type, RecordType::AXFR);
+        assert_eq!(
+            records,
+            vec![(
+                "host".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 30)),
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn axfr_with_relative_zone_name_succeeds() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let signer = test_signer();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (_, request) = read_tcp_message(&mut stream).await.unwrap();
+            let opening = soa_record("lan.", 7);
+            let mut response = Message::response(request.metadata.id, OpCode::Query);
+            response.add_answer(opening.clone());
+            response.add_answer(a_record("host.lan.", Ipv4Addr::new(192, 168, 1, 30)));
+            response.add_answer(opening);
+            let signed = sign_response(response, &signer, &request);
+            send_frame(&mut stream, &signed.to_vec().unwrap())
+                .await
+                .unwrap();
+            request
+        });
+
+        let updater = DnsUpdater::new(addr, Name::from_ascii("lan").unwrap(), test_signer());
+        let records = updater.axfr_records().await.unwrap();
+        let request = server.await.unwrap();
+        let query = request.queries.first().expect("one AXFR query");
+        assert_eq!(query.name, test_zone());
         assert_eq!(
             records,
             vec![(
