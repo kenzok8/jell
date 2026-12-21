@@ -14,7 +14,7 @@ use crate::observer::Observer;
 use crate::probe::{
     ProbeFailures, Prober, known_unicast_mac, link_layer_mac, probe_known_neighbour,
 };
-use crate::types::{DEFAULT_TTL, LanPrefix, Neigh, RegisteredEntry, format_mac};
+use crate::types::{DEFAULT_TTL, HostIpMap, LanPrefix, Neigh, RegisteredEntry, format_mac};
 
 pub(crate) async fn process_new_neigh(
     neigh: &Neigh,
@@ -102,11 +102,7 @@ pub(crate) async fn do_delete_dns(
 /// The ULA quota is per device (MAC), not per hostname: several clients can
 /// share a sanitized DHCP name without competing for the same limit.
 #[must_use = "predicate result is discarded"]
-pub(crate) fn ula_at_limit(
-    registered: &HashMap<(String, String), RegisteredEntry>,
-    mac: &str,
-    max: usize,
-) -> bool {
+pub(crate) fn ula_at_limit(registered: &HostIpMap<RegisteredEntry>, mac: &str, max: usize) -> bool {
     max > 0
         && registered
             .iter()
@@ -128,7 +124,7 @@ pub(crate) fn ula_at_limit(
 pub(crate) fn prefers_new_ula(
     mac: &str,
     new_addr: Ipv6Addr,
-    registered: &HashMap<(String, String), RegisteredEntry>,
+    registered: &HostIpMap<RegisteredEntry>,
     preferred_v6: &HashMap<String, Ipv6Addr>,
 ) -> bool {
     let Some(preferred) = preferred_v6.get(mac).copied() else {
@@ -144,14 +140,15 @@ pub(crate) fn prefers_new_ula(
 
 /// Entries whose MAC now maps to a different hostname in the lease table.
 fn renamed_keys(
-    registered: &HashMap<(String, String), RegisteredEntry>,
+    registered: &HostIpMap<RegisteredEntry>,
     leases: &HashMap<String, String>,
 ) -> Vec<((String, String), String)> {
     registered
         .iter()
         .filter_map(|(key, entry)| {
             let current = leases.get(&entry.mac)?;
-            (current != &entry.hostname).then(|| (key.clone(), current.clone()))
+            (current != &entry.hostname)
+                .then(|| ((key.0.to_owned(), key.1.to_owned()), current.clone()))
         })
         .collect()
 }
@@ -196,19 +193,19 @@ pub(crate) async fn delete_owned_record(
 /// removed, so a rename does not create a DNS gap.  Failed deletes are retried
 /// on the next reconcile.
 pub(crate) async fn prune_renamed(
-    registered: &mut HashMap<(String, String), RegisteredEntry>,
+    registered: &mut HostIpMap<RegisteredEntry>,
     leases: &HashMap<String, String>,
     updater: &DnsUpdater,
 ) {
     for (old_key, new_hostname) in renamed_keys(registered, leases) {
-        let ip_str = old_key.1.clone();
+        let ip_str = &old_key.1;
         let Ok(ip) = ip_str.parse::<IpAddr>() else {
             continue;
         };
-        if !registered.contains_key(&(new_hostname.clone(), ip_str.clone())) {
+        if !registered.contains_key(&new_hostname, ip_str) {
             continue;
         }
-        let Some(entry) = registered.get(&old_key) else {
+        let Some(entry) = registered.get(&old_key.0, &old_key.1) else {
             continue;
         };
         let old_hostname = entry.hostname.clone();
@@ -217,7 +214,7 @@ pub(crate) async fn prune_renamed(
             IpAddr::V4(addr) => NeighbourAddress::Inet(addr),
         };
         if delete_owned_record(&old_hostname, &inet, updater).await {
-            registered.remove(&old_key);
+            registered.remove(&old_key.0, &old_key.1);
             info!(
                 "rename cleanup: removed {} -> {} (new name {})",
                 old_hostname, ip_str, new_hostname
@@ -231,7 +228,7 @@ pub(crate) async fn prune_renamed(
 /// Oldest entries (by `last_confirmed`) are selected first, and `protected`
 /// (the just-registered key) is never selected even when it is the oldest.
 fn ula_prune_keys(
-    registered: &HashMap<(String, String), RegisteredEntry>,
+    registered: &HostIpMap<RegisteredEntry>,
     mac: &str,
     max: usize,
     protected: Option<&(String, String)>,
@@ -244,7 +241,7 @@ fn ula_prune_keys(
                     .parse::<Ipv6Addr>()
                     .is_ok_and(|a| if_ipv6_in_private_subnet(&a))
         })
-        .map(|(key, entry)| (key.clone(), entry.last_confirmed))
+        .map(|(key, entry)| ((key.0.to_owned(), key.1.to_owned()), entry.last_confirmed))
         .collect();
 
     let excess = ula_keys.len().saturating_sub(max);
@@ -272,14 +269,14 @@ pub(crate) async fn prune_ula_for_host(
     mac: &str,
     max: usize,
     protected: &(String, String),
-    registered: &mut HashMap<(String, String), RegisteredEntry>,
+    registered: &mut HostIpMap<RegisteredEntry>,
     updater: &DnsUpdater,
 ) {
     for key in ula_prune_keys(registered, mac, max, Some(protected)) {
         let Ok(addr) = key.1.parse::<Ipv6Addr>() else {
             continue;
         };
-        let Some(entry) = registered.remove(&key) else {
+        let Some(entry) = registered.remove(&key.0, &key.1) else {
             continue;
         };
         let inet = NeighbourAddress::Inet6(addr);
@@ -344,7 +341,7 @@ async fn probe_orphan(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn reconcile_dns(
     updater: &DnsUpdater,
-    registered: &mut HashMap<(String, String), RegisteredEntry>,
+    registered: &mut HostIpMap<RegisteredEntry>,
     leases: &HashMap<String, String>,
     active_prefixes: &[LanPrefix],
     private_subnet_v4: bool,
@@ -354,10 +351,10 @@ pub(crate) async fn reconcile_dns(
     observer: &Observer,
     failures: &mut ProbeFailures,
     router_ifindex: u32,
-    orphan_since: &mut HashMap<(String, String), Instant>,
+    orphan_since: &mut HostIpMap<Instant>,
     grace_period: Duration,
     last_axfr_hostnames: &mut HashSet<String>,
-    reachable_entries: Option<&HashSet<(u32, String)>>,
+    reachable_entries: Option<&HashSet<(u32, IpAddr)>>,
 ) {
     // Drop DNS records for hostnames that changed while keeping the new name.
     prune_renamed(registered, leases, updater).await;
@@ -382,36 +379,36 @@ pub(crate) async fn reconcile_dns(
     // accidentally touching manually-added records or the router's own addresses.
     let lease_hostnames: HashSet<&str> = leases.values().map(String::as_str).collect();
 
-    // Set of (hostname, ip_str) tuples for DNS records that pass all filters.
-    // Uses (hostname, ip) as the key to avoid shadowing when two different
-    // hostnames share the same IP.
-    let mut dns_keys: HashSet<(String, String)> = HashSet::new();
+    // Sorted list of (hostname, ip_str) tuples for DNS records that pass all
+    // filters. A sorted vector supports allocation-free binary-search lookups
+    // by borrowed parts, unlike HashSet<(String, String)>.
+    let mut dns_keys: Vec<(String, String)> = Vec::new();
 
-    for (hostname, ip) in &dns_records {
+    for (hostname, ip) in dns_records {
         if !lease_hostnames.contains(hostname.as_str()) {
             continue;
         }
         let passes = match ip {
             IpAddr::V6(addr) => {
-                let subnet_ok = !private_subnet_v6 || if_ipv6_in_private_subnet(addr);
-                let prefix_ok = ipv6_passes_active_prefix(*addr, active_prefixes);
+                let subnet_ok = !private_subnet_v6 || if_ipv6_in_private_subnet(&addr);
+                let prefix_ok = ipv6_passes_active_prefix(addr, active_prefixes);
                 subnet_ok && prefix_ok
             }
-            IpAddr::V4(addr) => !private_subnet_v4 || if_ipv4_in_private_subnet(addr),
+            IpAddr::V4(addr) => !private_subnet_v4 || if_ipv4_in_private_subnet(&addr),
         };
 
         if passes {
-            dns_keys.insert((hostname.clone(), ip.to_string()));
+            dns_keys.push((hostname, ip.to_string()));
         } else {
             // Stale record (wrong prefix / subnet) -- remove from DNS.
             let result = match ip {
-                IpAddr::V6(addr) => updater.delete_aaaa(hostname, *addr).await,
-                IpAddr::V4(addr) => updater.delete_a(hostname, *addr).await,
+                IpAddr::V6(addr) => updater.delete_aaaa(&hostname, addr).await,
+                IpAddr::V4(addr) => updater.delete_a(&hostname, addr).await,
             };
             match result {
                 Ok(()) => {
                     info!("reconcile: deleted stale DNS {} -> {}", hostname, ip);
-                    if let Err(e) = updater.delete_ptr_if_target(*ip, hostname).await {
+                    if let Err(e) = updater.delete_ptr_if_target(ip, &hostname).await {
                         warn!(
                             "reconcile: PTR delete failed for stale {} {}: {}",
                             hostname, ip, e
@@ -425,6 +422,8 @@ pub(crate) async fn reconcile_dns(
             }
         }
     }
+    dns_keys.sort_unstable();
+    dns_keys.dedup();
 
     // --- DNS orphans (in DNS but not in registered) ---
     // Two-pass with limited repeat-probing during grace:
@@ -437,14 +436,13 @@ pub(crate) async fn reconcile_dns(
     let mut orphan_probe_sent = 0usize;
 
     for (hostname, ip_str) in &dns_keys {
-        let key = (hostname.clone(), ip_str.clone());
-        if registered.contains_key(&key) {
+        if registered.contains_key(hostname, ip_str) {
             // No longer orphan — clear tracking.
-            orphan_since.remove(&key);
+            orphan_since.remove(hostname, ip_str);
             continue;
         }
 
-        let first_seen = match orphan_since.get(&key) {
+        let first_seen = match orphan_since.get(hostname, ip_str) {
             Some(ts) => *ts,
             None => {
                 // First time seeing this orphan — probe, don't delete yet.
@@ -460,7 +458,7 @@ pub(crate) async fn reconcile_dns(
                     );
                 }
                 let ts = Instant::now();
-                orphan_since.insert(key, ts);
+                orphan_since.insert((hostname.clone(), ip_str.clone()), ts);
                 continue;
             }
         };
@@ -516,17 +514,17 @@ pub(crate) async fn reconcile_dns(
                 hostname, ip_str, e
             ),
         }
-        orphan_since.remove(&key);
+        orphan_since.remove(hostname, ip_str);
     }
 
     // Prune orphan_since entries whose DNS record no longer appears in AXFR
     // (e.g. deleted externally or the hostname fell out of the lease table).
     // Without this, orphan_since would leak small entries indefinitely.
-    orphan_since.retain(|key, _| dns_keys.contains(key));
+    orphan_since.retain(|hostname, ip_str, _| contains_dns_key(&dns_keys, hostname, ip_str));
 
     // --- Registered orphans (in registered but not in DNS) ---
     for ((hostname, ip_str), entry) in registered.iter() {
-        if dns_keys.contains(&(hostname.clone(), ip_str.clone())) {
+        if contains_dns_key(&dns_keys, hostname, ip_str) {
             continue;
         }
         // Never re-push a record whose hostname is already stale.
@@ -536,7 +534,9 @@ pub(crate) async fn reconcile_dns(
             continue;
         }
         if let Some(reachable) = reachable_entries
-            && !reachable.contains(&(entry.ifindex, ip_str.clone()))
+            && !ip_str
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| reachable.contains(&(entry.ifindex, ip)))
         {
             trace!(
                 "reconcile: skip re-push {} -> {} (not currently Reachable)",
@@ -575,6 +575,14 @@ pub(crate) async fn reconcile_dns(
     }
 }
 
+fn contains_dns_key(dns_keys: &[(String, String)], hostname: &str, ip_str: &str) -> bool {
+    dns_keys
+        .binary_search_by(|(candidate_hostname, candidate_ip)| {
+            (candidate_hostname.as_str(), candidate_ip.as_str()).cmp(&(hostname, ip_str))
+        })
+        .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,7 +609,7 @@ mod tests {
 
     #[test]
     fn renamed_keys_only_returns_changed_macs() {
-        let mut registered = HashMap::new();
+        let mut registered = HostIpMap::new();
         registered.insert(
             ("old".to_string(), "10.0.0.5".to_string()),
             entry("old", "aa:aa:aa:aa:aa:aa"),
@@ -632,7 +640,7 @@ mod tests {
         let mut preferred = HashMap::new();
         preferred.insert("aa:aa:aa:aa:aa:aa".to_string(), preferred_addr);
 
-        let empty = HashMap::new();
+        let empty = HostIpMap::new();
         assert!(prefers_new_ula(
             "aa:aa:aa:aa:aa:aa",
             preferred_addr,
@@ -652,7 +660,7 @@ mod tests {
             &preferred
         ));
 
-        let mut registered = HashMap::new();
+        let mut registered = HostIpMap::new();
         registered.insert(
             ("h".to_string(), preferred_addr.to_string()),
             entry("h", "aa:aa:aa:aa:aa:aa"),
@@ -667,7 +675,7 @@ mod tests {
 
     #[test]
     fn ula_at_limit_counts_only_ula_for_mac() {
-        let mut registered = HashMap::new();
+        let mut registered = HostIpMap::new();
         registered.insert(
             ("h".to_string(), "fd12:3456:789a::1".to_string()),
             entry("h", "aa:aa:aa:aa:aa:aa"),
@@ -695,7 +703,7 @@ mod tests {
         let now = Instant::now();
         let protected = ("new".to_string(), "fd12:3456:789a::3".to_string());
         let other = ("mid".to_string(), "fd12:3456:789a::2".to_string());
-        let mut registered = HashMap::new();
+        let mut registered = HostIpMap::new();
         registered.insert(protected.clone(), entry_at("new", mac, now));
         registered.insert(
             other.clone(),
@@ -719,7 +727,7 @@ mod tests {
         let mac = "aa:aa:aa:aa:aa:aa";
         let now = Instant::now();
         let protected = ("h1".to_string(), "fd12:3456:789a::1".to_string());
-        let mut registered = HashMap::new();
+        let mut registered = HostIpMap::new();
         registered.insert(protected.clone(), entry_at("h1", mac, now));
         registered.insert(
             ("h2".to_string(), "fd12:3456:789a::2".to_string()),
@@ -734,7 +742,7 @@ mod tests {
         let mac = "aa:aa:aa:aa:aa:aa";
         let other_mac = "bb:bb:bb:bb:bb:bb";
         let now = Instant::now();
-        let mut registered = HashMap::new();
+        let mut registered = HostIpMap::new();
         // IPv4 and other-device entries are never candidates.
         registered.insert(
             ("v4".to_string(), "10.0.0.5".to_string()),
@@ -765,5 +773,50 @@ mod tests {
                 ("mid".to_string(), "fd12:3456:789a::2".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn sorted_dns_keys_support_borrowed_part_lookup() {
+        let mut dns_keys = vec![
+            ("b".to_string(), "192.0.2.2".to_string()),
+            ("a".to_string(), "192.0.2.1".to_string()),
+            ("a".to_string(), "192.0.2.1".to_string()),
+        ];
+        dns_keys.sort_unstable();
+        dns_keys.dedup();
+        assert_eq!(dns_keys.len(), 2);
+        assert!(contains_dns_key(&dns_keys, "a", "192.0.2.1"));
+        assert!(contains_dns_key(&dns_keys, "b", "192.0.2.2"));
+        assert!(!contains_dns_key(&dns_keys, "a", "192.0.2.2"));
+        assert!(!contains_dns_key(&dns_keys, "c", "192.0.2.1"));
+    }
+
+    #[tokio::test]
+    async fn prune_renamed_skips_records_without_registered_new_key() {
+        use hickory_proto::rr::Name;
+        use hickory_proto::rr::TSigner;
+        use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
+
+        let mut registered = HostIpMap::new();
+        registered.insert(
+            ("old".to_string(), "10.0.0.5".to_string()),
+            entry("old", "aa:aa:aa:aa:aa:aa"),
+        );
+        let leases = HashMap::from([("aa:aa:aa:aa:aa:aa".to_string(), "new".to_string())]);
+        let signer = TSigner::new(
+            b"test-update-key".to_vec(),
+            TsigAlgorithm::HmacSha256,
+            Name::from_ascii("update-key.").unwrap(),
+            300,
+        )
+        .expect("test TSIG signer is valid");
+        let updater = DnsUpdater::new(
+            "127.0.0.1:9".parse().expect("valid test address"),
+            Name::from_ascii("lan.").unwrap(),
+            signer,
+        );
+        prune_renamed(&mut registered, &leases, &updater).await;
+        assert!(registered.get("old", "10.0.0.5").is_some());
+        assert!(registered.get("new", "10.0.0.5").is_none());
     }
 }

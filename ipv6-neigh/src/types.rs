@@ -1,5 +1,6 @@
 use netlink_packet_route::neighbour::{NeighbourAddress, NeighbourState};
 use netlink_packet_route::route::RouteType;
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write;
 use std::hash::{Hash, Hasher};
@@ -103,6 +104,84 @@ pub(crate) struct RegisteredEntry {
     pub(crate) last_confirmed: Instant,
     pub(crate) next_probe_due: Instant,
     pub(crate) ifindex: u32,
+}
+
+/// Table keyed by `(hostname, ip)` pairs supporting allocation-free lookups by
+/// borrowed parts.
+///
+/// A nested map is used instead of `HashMap<(String, String), V>` because a
+/// tuple key cannot be borrowed as `(&str, &str)` for `get`/`remove` lookups.
+pub(crate) struct HostIpMap<V> {
+    entries: HashMap<String, HashMap<String, V>>,
+}
+
+impl<V> Default for HostIpMap<V> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl<V> HostIpMap<V> {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn get(&self, hostname: &str, ip: &str) -> Option<&V> {
+        self.entries.get(hostname).and_then(|by_ip| by_ip.get(ip))
+    }
+
+    pub(crate) fn get_mut(&mut self, hostname: &str, ip: &str) -> Option<&mut V> {
+        self.entries
+            .get_mut(hostname)
+            .and_then(|by_ip| by_ip.get_mut(ip))
+    }
+
+    #[must_use = "lookup result is discarded"]
+    pub(crate) fn contains_key(&self, hostname: &str, ip: &str) -> bool {
+        self.get(hostname, ip).is_some()
+    }
+
+    pub(crate) fn insert(&mut self, key: (String, String), value: V) -> Option<V> {
+        let (hostname, ip) = key;
+        self.entries.entry(hostname).or_default().insert(ip, value)
+    }
+
+    pub(crate) fn remove(&mut self, hostname: &str, ip: &str) -> Option<V> {
+        let (value, remove_hostname) = {
+            let by_ip = self.entries.get_mut(hostname)?;
+            let value = by_ip.remove(ip);
+            (value, by_ip.is_empty())
+        };
+        if remove_hostname {
+            self.entries.remove(hostname);
+        }
+        value
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = ((&str, &str), &V)> {
+        self.entries.iter().flat_map(|(hostname, by_ip)| {
+            by_ip
+                .iter()
+                .map(move |(ip, value)| ((hostname.as_str(), ip.as_str()), value))
+        })
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = ((&str, &str), &mut V)> {
+        self.entries.iter_mut().flat_map(|(hostname, by_ip)| {
+            by_ip
+                .iter_mut()
+                .map(move |(ip, value)| ((hostname.as_str(), ip.as_str()), value))
+        })
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&str, &str, &mut V) -> bool) {
+        self.entries.retain(|hostname, by_ip| {
+            by_ip.retain(|ip, value| keep(hostname.as_str(), ip.as_str(), value));
+            !by_ip.is_empty()
+        });
+    }
 }
 
 /// Compute a stable jitter offset for a (mac, ip) pair within the given interval window.
@@ -226,5 +305,49 @@ mod tests {
         ] {
             assert!(!should_track_neighbour(state, "aa:bb:cc:dd:ee:ff"));
         }
+    }
+
+    #[test]
+    fn host_ip_map_supports_borrowed_lookup_and_empty_host_cleanup() {
+        let mut map = HostIpMap::new();
+        assert_eq!(
+            map.insert(("host".to_owned(), "10.0.0.5".to_owned()), 1),
+            None
+        );
+        assert_eq!(
+            map.insert(("host".to_owned(), "fd00::1".to_owned()), 2),
+            None
+        );
+        assert_eq!(map.get("host", "10.0.0.5"), Some(&1));
+        assert!(map.contains_key("host", "fd00::1"));
+        assert!(!map.contains_key("other", "10.0.0.5"));
+        assert_eq!(map.iter().count(), 2);
+        *map.get_mut("host", "10.0.0.5").expect("entry exists") = 3;
+        assert_eq!(map.get("host", "10.0.0.5"), Some(&3));
+        let entries: Vec<_> = map
+            .iter()
+            .map(|((host, ip), value)| (host, ip, *value))
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.contains(&("host", "10.0.0.5", 3)));
+        assert_eq!(map.remove("host", "10.0.0.5"), Some(3));
+        assert_eq!(map.remove("host", "10.0.0.5"), None);
+        assert_eq!(map.iter().count(), 1);
+        map.retain(|_, ip, _| ip == "fd00::1");
+        assert_eq!(map.remove("host", "fd00::1"), Some(2));
+        assert_eq!(map.iter().count(), 0);
+        assert!(map.iter().next().is_none());
+    }
+
+    #[test]
+    fn host_ip_map_iter_mut_mutates_values_with_borrowed_keys() {
+        let mut map = HostIpMap::new();
+        map.insert(("host".to_owned(), "10.0.0.5".to_owned()), 1);
+        for ((host, ip), value) in map.iter_mut() {
+            assert_eq!(host, "host");
+            assert_eq!(ip, "10.0.0.5");
+            *value += 1;
+        }
+        assert_eq!(map.get("host", "10.0.0.5"), Some(&2));
     }
 }

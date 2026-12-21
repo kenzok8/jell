@@ -1,14 +1,13 @@
 //! GUA/ULA neighbour maintenance independent of DNS publication and DHCP names.
 use crate::filter::{if_ipv6_in_private_subnet, ipv6_in_prefix, is_gua_ipv6};
 use crate::iface::is_addr_deprecated;
-use crate::observer::{CALIBRATION_INTERVAL, Observed, Observer};
+use crate::observer::{CALIBRATION_INTERVAL, NeighbourEvent, Observer};
 use crate::probe::{ProbeFailures, probe_known_neighbour};
 use crate::types::{
     LanPrefix, format_mac, parse_mac, should_track_neighbour, stable_jitter_offset,
 };
 use futures::TryStreamExt;
 use log::{debug, warn};
-use netlink_packet_route::RouteNetlinkMessage;
 use netlink_packet_route::address::AddressAttribute;
 use netlink_packet_route::neighbour::{
     NeighbourAddress, NeighbourAttribute, NeighbourMessage, NeighbourState,
@@ -250,7 +249,9 @@ impl Candidates {
             .tombstones
             .iter()
             .filter(|(_, entry)| entry.pending && entry.next_retry <= now && entry.until > now)
-            .min_by_key(|(key, entry)| (entry.next_retry, (*key).clone()))
+            .min_by(|(key_a, entry_a), (key_b, entry_b)| {
+                (entry_a.next_retry, key_a).cmp(&(entry_b.next_retry, key_b))
+            })
             .map(|(key, _)| key.clone())?;
         let retired = self.tombstones.get_mut(&key)?;
         retired.pending = false;
@@ -268,17 +269,20 @@ impl Candidates {
     fn expire(&mut self, now: Instant, config: &Config) {
         self.tombstones.retain(|_, retired| retired.until > now);
         let retention = Duration::from_secs(config.retention_secs);
-        let expired: Vec<_> = self
+        let expired: Vec<Ipv6Addr> = self
             .entries
             .iter()
             .filter(|(_, entry)| {
                 now.saturating_duration_since(entry.last_confirmed.unwrap_or(entry.first_seen))
                     >= retention
             })
-            .map(|(addr, entry)| (*addr, entry.mac.clone()))
+            .map(|(addr, _)| *addr)
             .collect();
-        for (addr, mac) in expired {
-            self.entries.remove(&addr);
+        for addr in expired {
+            let Some(entry) = self.entries.remove(&addr) else {
+                continue;
+            };
+            let mac = entry.mac;
             if self.tombstones.len() >= MAX_TOMBSTONES
                 && let Some(key) = self
                     .tombstones
@@ -457,9 +461,22 @@ fn observation(message: &NeighbourMessage, scope: &Scope) -> Option<(Ipv6Addr, S
         .unwrap_or_default();
     Some((addr, mac))
 }
+
+type Observation = (Ipv6Addr, String, NeighbourState, Instant);
+
+fn sort_observations(observations: &mut [Observation]) {
+    observations.sort_by(|a, b| {
+        (a.2 != NeighbourState::Reachable, a.0, &a.1).cmp(&(
+            b.2 != NeighbourState::Reachable,
+            b.0,
+            &b.1,
+        ))
+    });
+}
+
 fn apply_snapshot(
     table: &mut Candidates,
-    messages: Option<Vec<Observed>>,
+    observations: Option<Vec<Observation>>,
     scope: &Scope,
     _now: Instant,
     config: &Config,
@@ -480,22 +497,13 @@ fn apply_snapshot(
     table
         .tombstones
         .retain(|(addr, _), _| scope.permits(scope.ifindex, *addr));
-    let Some(messages) = messages else {
+    let Some(mut observations) = observations else {
         return;
     };
     for entry in table.entries.values_mut() {
         entry.state = None;
     }
-    let mut observations: Vec<_> = messages
-        .iter()
-        .filter_map(|entry| {
-            observation(&entry.message, scope)
-                .map(|(addr, mac)| (addr, mac, entry.message.header.state, entry.observed_at))
-        })
-        .collect();
-    observations.sort_by_key(|(addr, mac, state, _)| {
-        (*state != NeighbourState::Reachable, *addr, mac.clone())
-    });
+    sort_observations(&mut observations);
     for (addr, mac, state, observed_at) in observations {
         table.observe(addr, &mac, state, observed_at, config);
     }
@@ -585,19 +593,29 @@ async fn connected(
                 .await?;
                 let now = Instant::now();
                 // Snapshot the observer before locking managed to keep a single lock order.
-                let snapshot = observer.snapshot();
+                let observations: Option<Vec<Observation>> = observer.map_snapshot(|entries| {
+                    entries
+                        .values()
+                        .filter_map(|entry| {
+                            observation(&entry.message, &updated).map(|(addr, mac)| {
+                                (addr, mac, entry.message.header.state, entry.observed_at)
+                            })
+                        })
+                        .collect()
+                });
                 let mut candidates = managed.lock();
                 candidates.expire(now, config);
-                apply_snapshot(&mut candidates, snapshot, &updated, now, config);
+                apply_snapshot(&mut candidates, observations, &updated, now, config);
                 current_scope = Some(updated);
             }
             event = events.next() => {
-                let (message, observed_at, live_event, _) = event?;
+                let (event, observed_at, live_event, _) = event?;
                 let Some(scope) = current_scope.as_ref() else { continue; };
                 let mut candidates = managed.lock();
-                match message {
-                    RouteNetlinkMessage::NewNeighbour(message) => {
-                        if let Some((addr, mac)) = observation(&message, scope) {
+                match event {
+                    NeighbourEvent::New(observed) => {
+                        let message = &observed.message;
+                        if let Some((addr, mac)) = observation(message, scope) {
                             candidates.observe(
                                 addr,
                                 &mac,
@@ -610,12 +628,11 @@ async fn connected(
                             }
                         }
                     }
-                    RouteNetlinkMessage::DelNeighbour(message) => {
+                    NeighbourEvent::Del(message) => {
                         if let Some((addr, mac)) = observation(&message, scope) {
                             candidates.missing(addr, &mac);
                         }
                     }
-                    _ => {}
                 }
             }
             _ = tick.tick() => {
@@ -1031,6 +1048,114 @@ mod tests {
         assert_eq!(retry_delay(30, 1), Duration::from_secs(30));
         assert_eq!(retry_delay(30, 2), Duration::from_secs(60));
         assert_eq!(retry_delay(30, 99), Duration::from_secs(60));
+    }
+    #[test]
+    fn expire_moves_entry_mac_into_retired_tombstone() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        table.observe(addr(1), MAC, NeighbourState::Stale, now, &config);
+        let expired = now + Duration::from_secs(config.retention_secs);
+        table.expire(expired, &config);
+        assert!(table.entries.is_empty());
+        let retired = table
+            .tombstones
+            .get(&(addr(1), MAC.to_owned()))
+            .expect("expired candidate is tombstoned under its MAC");
+        assert_eq!(
+            retired.until,
+            expired + Duration::from_secs(config.retention_secs)
+        );
+        assert_eq!(retired.next_retry, expired);
+        assert!(!retired.pending);
+    }
+    #[test]
+    fn recovery_due_orders_by_retry_then_key() {
+        let mut table = Candidates::default();
+        let config = config();
+        let now = Instant::now();
+        let mac_a = "02:00:00:00:00:01";
+        let mac_b = "02:00:00:00:00:02";
+        table.observe(addr(2), mac_b, NeighbourState::Stale, now, &config);
+        table.observe(addr(1), mac_a, NeighbourState::Stale, now, &config);
+        let expired = now + Duration::from_secs(config.retention_secs);
+        table.expire(expired, &config);
+        table.recovery_hint(addr(2), mac_b, NeighbourState::Stale);
+        table.recovery_hint(addr(1), mac_a, NeighbourState::Stale);
+        let query_at = expired + Duration::from_secs(1);
+        // Same next_retry: the lexicographically smaller (address, mac) wins.
+        assert_eq!(
+            table.recovery_due(query_at),
+            Some((addr(1), mac_a.to_owned()))
+        );
+        assert!(!table.tombstones[&(addr(1), mac_a.to_owned())].pending);
+        assert!(table.tombstones[&(addr(2), mac_b.to_owned())].pending);
+        // The winner was rescheduled; the remaining pending tombstone is next.
+        assert_eq!(
+            table.recovery_due(query_at),
+            Some((addr(2), mac_b.to_owned()))
+        );
+        // An earlier next_retry wins even when its key sorts later.
+        table.recovery_hint(addr(1), mac_a, NeighbourState::Stale);
+        table.recovery_hint(addr(2), mac_b, NeighbourState::Stale);
+        table
+            .tombstones
+            .get_mut(&(addr(1), mac_a.to_owned()))
+            .expect("addr(1) tombstone exists")
+            .next_retry = query_at + Duration::from_secs(5);
+        table
+            .tombstones
+            .get_mut(&(addr(2), mac_b.to_owned()))
+            .expect("addr(2) tombstone exists")
+            .next_retry = query_at;
+        assert_eq!(
+            table.recovery_due(query_at + Duration::from_secs(10)),
+            Some((addr(2), mac_b.to_owned()))
+        );
+    }
+    #[test]
+    fn sort_observations_orders_reachable_first_then_address_and_mac() {
+        let now = Instant::now();
+        let mut observations: Vec<Observation> = vec![
+            (
+                addr(2),
+                "02:00:00:00:00:02".to_owned(),
+                NeighbourState::Reachable,
+                now,
+            ),
+            (
+                addr(2),
+                "02:00:00:00:00:01".to_owned(),
+                NeighbourState::Reachable,
+                now,
+            ),
+            (
+                addr(1),
+                "02:00:00:00:00:09".to_owned(),
+                NeighbourState::Stale,
+                now,
+            ),
+            (
+                addr(1),
+                "02:00:00:00:00:01".to_owned(),
+                NeighbourState::Reachable,
+                now,
+            ),
+        ];
+        sort_observations(&mut observations);
+        let order: Vec<_> = observations
+            .iter()
+            .map(|(addr, mac, state, _)| (*addr, mac.as_str(), *state))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (addr(1), "02:00:00:00:00:01", NeighbourState::Reachable),
+                (addr(2), "02:00:00:00:00:01", NeighbourState::Reachable),
+                (addr(2), "02:00:00:00:00:02", NeighbourState::Reachable),
+                (addr(1), "02:00:00:00:00:09", NeighbourState::Stale),
+            ]
+        );
     }
     #[test]
     fn ula_is_admitted_only_inside_an_active_prefix_and_when_enabled() {

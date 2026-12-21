@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -122,8 +123,8 @@ fn is_apex_soa(record: &Record, zone: &Name) -> bool {
 }
 
 /// State machine that validates AXFR response framing while collecting A/AAAA records.
-struct AxfrCollector {
-    zone: Name,
+struct AxfrCollector<'a> {
+    zone: Cow<'a, Name>,
     request_id: u16,
     opening_soa: Option<RData>,
     records: Vec<(String, IpAddr)>,
@@ -133,8 +134,8 @@ struct AxfrCollector {
     complete: bool,
 }
 
-impl AxfrCollector {
-    fn new(zone: Name, request_id: u16) -> Self {
+impl<'a> AxfrCollector<'a> {
+    fn new(zone: Cow<'a, Name>, request_id: u16) -> Self {
         Self {
             zone,
             request_id,
@@ -154,7 +155,7 @@ impl AxfrCollector {
     /// Validate and consume one verified AXFR response message.
     fn push_response(
         &mut self,
-        response: &Message,
+        response: Message,
         wire_len: usize,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if self.complete {
@@ -180,11 +181,12 @@ impl AxfrCollector {
             return Err(format!("AXFR exceeded {AXFR_MAX_WIRE_BYTES} wire bytes").into());
         }
 
-        validate_response_header(response, self.request_id, OpCode::Query)?;
+        validate_response_header(&response, self.request_id, OpCode::Query)?;
         if response.metadata.response_code != ResponseCode::NoError {
             return Err(format!("AXFR error: {:?}", response.metadata.response_code).into());
         }
-        if response.answers.is_empty() {
+        let answer_len = response.answers.len();
+        if answer_len == 0 {
             return Err("AXFR response contained no answers".into());
         }
 
@@ -192,22 +194,22 @@ impl AxfrCollector {
         self.answer_count = answer_count;
         self.wire_bytes = wire_bytes;
 
-        for (index, record) in response.answers.iter().enumerate() {
-            let is_last = (index + 1) == response.answers.len();
+        for (index, record) in response.answers.into_iter().enumerate() {
+            let is_last = (index + 1) == answer_len;
             if self.opening_soa.is_none() {
-                if !is_apex_soa(record, &self.zone) {
+                if !is_apex_soa(&record, &self.zone) {
                     return Err(format!(
                         "AXFR first answer {} is not the zone apex SOA",
                         record.name
                     )
                     .into());
                 }
-                self.opening_soa = Some(record.data.clone());
+                self.opening_soa = Some(record.data);
                 continue;
             }
 
             if matches!(&record.data, RData::SOA(_)) {
-                if !is_apex_soa(record, &self.zone) {
+                if !is_apex_soa(&record, &self.zone) {
                     return Err(
                         format!("AXFR SOA answer {} is not at the zone apex", record.name).into(),
                     );
@@ -222,7 +224,7 @@ impl AxfrCollector {
                 continue;
             }
 
-            match &record.data {
+            match record.data {
                 RData::A(a) => {
                     if let Some(hostname) = extract_hostname(&record.name, &self.zone) {
                         self.records.push((hostname, IpAddr::V4(a.0)));
@@ -611,7 +613,7 @@ impl DnsUpdater {
         let bytes = msg.to_vec()?;
         let len = u16::try_from(bytes.len())?;
 
-        let zone = self.zone.clone();
+        let zone = &self.zone;
         let addr = self.server_addr;
 
         let records = timeout(AXFR_TIMEOUT, async move {
@@ -620,7 +622,7 @@ impl DnsUpdater {
             stream.write_all(&bytes).await?;
             stream.flush().await?;
 
-            let mut collector = AxfrCollector::new(zone, request_id);
+            let mut collector = AxfrCollector::new(Cow::Borrowed(zone), request_id);
             while !collector.is_complete() {
                 let (response_bytes, _) = match read_tcp_message(&mut stream).await {
                     Ok(frame) => frame,
@@ -632,18 +634,13 @@ impl DnsUpdater {
                     }
                 };
                 let response = verifier.verify(&response_bytes)?.into_message();
-                collector.push_response(&response, response_bytes.len())?;
+                collector.push_response(response, response_bytes.len())?;
             }
             collector.into_records()
         })
         .await
         .map_err(|_| -> Box<dyn std::error::Error> {
-            format!(
-                "AXFR timeout after {}s to {}",
-                AXFR_TIMEOUT.as_secs(),
-                self.server_addr
-            )
-            .into()
+            format!("AXFR timeout after {}s to {}", AXFR_TIMEOUT.as_secs(), addr).into()
         })??;
         Ok(records)
     }
@@ -725,6 +722,10 @@ mod tests {
 
     fn test_zone() -> Name {
         Name::from_ascii("lan.").unwrap()
+    }
+
+    fn test_collector() -> AxfrCollector<'static> {
+        AxfrCollector::new(Cow::Owned(test_zone()), AXFR_TEST_ID)
     }
 
     fn test_signer() -> TSigner {
@@ -941,11 +942,37 @@ mod tests {
     }
 
     #[test]
-    fn axfr_collector_accepts_valid_transfer() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+    fn axfr_collector_borrows_zone_name_without_cloning() {
+        let zone = test_zone();
+        let borrowed = AxfrCollector::new(Cow::Borrowed(&zone), AXFR_TEST_ID);
+        assert!(matches!(&borrowed.zone, Cow::Borrowed(_)));
+        let owned = AxfrCollector::new(Cow::Owned(zone), AXFR_TEST_ID);
+        assert!(matches!(&owned.zone, Cow::Owned(_)));
+    }
+
+    #[test]
+    fn axfr_collector_consumes_owned_response_and_keeps_opening_soa() {
+        let mut collector = test_collector();
         collector
             .push_response(
-                &axfr_frame(vec![
+                axfr_frame(vec![
+                    soa_record("lan.", 7),
+                    a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10)),
+                    soa_record("lan.", 7),
+                ]),
+                100,
+            )
+            .unwrap();
+        assert!(collector.is_complete());
+        assert!(matches!(&collector.opening_soa, Some(RData::SOA(_))));
+    }
+
+    #[test]
+    fn axfr_collector_accepts_valid_transfer() {
+        let mut collector = test_collector();
+        collector
+            .push_response(
+                axfr_frame(vec![
                     soa_record("lan.", 7),
                     a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10)),
                     aaaa_record("bar.lan.", "fd00::1".parse().unwrap()),
@@ -957,7 +984,7 @@ mod tests {
 
         collector
             .push_response(
-                &axfr_frame(vec![
+                axfr_frame(vec![
                     a_record("a.b.lan.", Ipv4Addr::new(192, 168, 1, 11)),
                     soa_record("lan.", 7),
                 ]),
@@ -985,10 +1012,11 @@ mod tests {
     fn axfr_collector_accepts_apex_soa_with_relative_zone_name() {
         // `--zone lan` (no trailing dot) parses as a relative Name, while
         // wire-decoded records are absolute (`lan.`).
-        let mut collector = AxfrCollector::new(Name::from_ascii("lan").unwrap(), AXFR_TEST_ID);
+        let mut collector =
+            AxfrCollector::new(Cow::Owned(Name::from_ascii("lan").unwrap()), AXFR_TEST_ID);
         collector
             .push_response(
-                &axfr_frame(vec![
+                axfr_frame(vec![
                     soa_record("lan.", 7),
                     a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10)),
                     soa_record("lan.", 7),
@@ -1008,9 +1036,9 @@ mod tests {
 
     #[test]
     fn axfr_collector_rejects_incomplete_transfer() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         collector
-            .push_response(&axfr_frame(vec![soa_record("lan.", 1)]), 10)
+            .push_response(axfr_frame(vec![soa_record("lan.", 1)]), 10)
             .unwrap();
         assert!(!collector.is_complete());
         assert!(collector.into_records().is_err());
@@ -1018,20 +1046,16 @@ mod tests {
 
     #[test]
     fn axfr_collector_rejects_empty_response() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
-        assert!(
-            collector
-                .push_response(&axfr_frame(Vec::new()), 10)
-                .is_err()
-        );
+        let mut collector = test_collector();
+        assert!(collector.push_response(axfr_frame(Vec::new()), 10).is_err());
     }
 
     #[test]
     fn axfr_collector_rejects_missing_closing_soa() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         collector
             .push_response(
-                &axfr_frame(vec![
+                axfr_frame(vec![
                     soa_record("lan.", 1),
                     a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10)),
                 ]),
@@ -1040,7 +1064,7 @@ mod tests {
             .unwrap();
         collector
             .push_response(
-                &axfr_frame(vec![a_record("bar.lan.", Ipv4Addr::new(192, 168, 1, 11))]),
+                axfr_frame(vec![a_record("bar.lan.", Ipv4Addr::new(192, 168, 1, 11))]),
                 10,
             )
             .unwrap();
@@ -1050,30 +1074,30 @@ mod tests {
 
     #[test]
     fn axfr_collector_rejects_mismatched_closing_soa() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         collector
-            .push_response(&axfr_frame(vec![soa_record("lan.", 1)]), 10)
+            .push_response(axfr_frame(vec![soa_record("lan.", 1)]), 10)
             .unwrap();
         let err = collector
-            .push_response(&axfr_frame(vec![soa_record("lan.", 2)]), 10)
+            .push_response(axfr_frame(vec![soa_record("lan.", 2)]), 10)
             .unwrap_err();
         assert!(err.to_string().contains("does not match"), "{err}");
     }
 
     #[test]
     fn axfr_collector_rejects_non_apex_opening_soa() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         assert!(
             collector
-                .push_response(&axfr_frame(vec![soa_record("child.lan.", 1)]), 10)
+                .push_response(axfr_frame(vec![soa_record("child.lan.", 1)]), 10)
                 .is_err()
         );
 
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         assert!(
             collector
                 .push_response(
-                    &axfr_frame(vec![a_record("lan.", Ipv4Addr::new(192, 168, 1, 1))]),
+                    axfr_frame(vec![a_record("lan.", Ipv4Addr::new(192, 168, 1, 1))]),
                     10,
                 )
                 .is_err()
@@ -1082,22 +1106,22 @@ mod tests {
 
     #[test]
     fn axfr_collector_rejects_child_soa() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         collector
-            .push_response(&axfr_frame(vec![soa_record("lan.", 1)]), 10)
+            .push_response(axfr_frame(vec![soa_record("lan.", 1)]), 10)
             .unwrap();
         let err = collector
-            .push_response(&axfr_frame(vec![soa_record("child.lan.", 1)]), 10)
+            .push_response(axfr_frame(vec![soa_record("child.lan.", 1)]), 10)
             .unwrap_err();
         assert!(err.to_string().contains("zone apex"), "{err}");
     }
 
     #[test]
     fn axfr_collector_rejects_answer_after_closing_soa() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         let err = collector
             .push_response(
-                &axfr_frame(vec![
+                axfr_frame(vec![
                     soa_record("lan.", 1),
                     soa_record("lan.", 1),
                     a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10)),
@@ -1110,17 +1134,17 @@ mod tests {
 
     #[test]
     fn axfr_collector_rejects_response_after_closing_soa() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         collector
             .push_response(
-                &axfr_frame(vec![soa_record("lan.", 1), soa_record("lan.", 1)]),
+                axfr_frame(vec![soa_record("lan.", 1), soa_record("lan.", 1)]),
                 10,
             )
             .unwrap();
         assert!(collector.is_complete());
         let err = collector
             .push_response(
-                &axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10))]),
+                axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::new(192, 168, 1, 10))]),
                 10,
             )
             .unwrap_err();
@@ -1129,57 +1153,57 @@ mod tests {
 
     #[test]
     fn axfr_collector_rejects_wrong_message_id() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         let mut frame = axfr_frame(vec![soa_record("lan.", 1)]);
         frame.metadata.id = AXFR_TEST_ID.wrapping_add(1);
-        let err = collector.push_response(&frame, 10).unwrap_err();
+        let err = collector.push_response(frame, 10).unwrap_err();
         assert!(err.to_string().contains("ID mismatch"), "{err}");
     }
 
     #[test]
     fn axfr_collector_rejects_truncated_response() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         let mut frame = axfr_frame(vec![soa_record("lan.", 1)]);
         frame.metadata.truncation = true;
-        let err = collector.push_response(&frame, 10).unwrap_err();
+        let err = collector.push_response(frame, 10).unwrap_err();
         assert!(err.to_string().contains("truncated"), "{err}");
     }
 
     #[test]
     fn axfr_collector_rejects_wrong_metadata_and_rcode() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         let mut frame = axfr_frame(vec![soa_record("lan.", 1)]);
         frame.metadata.op_code = OpCode::Update;
-        assert!(collector.push_response(&frame, 10).is_err());
+        assert!(collector.push_response(frame, 10).is_err());
 
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         let mut frame = axfr_frame(vec![soa_record("lan.", 1)]);
         frame.metadata.response_code = ResponseCode::Refused;
-        assert!(collector.push_response(&frame, 10).is_err());
+        assert!(collector.push_response(frame, 10).is_err());
 
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         let mut frame = axfr_frame(vec![soa_record("lan.", 1)]);
         frame.metadata.message_type = MessageType::Query;
-        assert!(collector.push_response(&frame, 10).is_err());
+        assert!(collector.push_response(frame, 10).is_err());
     }
 
     #[test]
     fn axfr_collector_enforces_message_limit() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         collector
-            .push_response(&axfr_frame(vec![soa_record("lan.", 1)]), 1)
+            .push_response(axfr_frame(vec![soa_record("lan.", 1)]), 1)
             .unwrap();
         for _ in 1..AXFR_MAX_MESSAGES {
             collector
                 .push_response(
-                    &axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::LOCALHOST)]),
+                    axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::LOCALHOST)]),
                     1,
                 )
                 .unwrap();
         }
         let err = collector
             .push_response(
-                &axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::LOCALHOST)]),
+                axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::LOCALHOST)]),
                 1,
             )
             .unwrap_err();
@@ -1188,31 +1212,28 @@ mod tests {
 
     #[test]
     fn axfr_collector_enforces_answer_limit() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         let mut answers = Vec::with_capacity(AXFR_MAX_ANSWERS);
         answers.push(soa_record("lan.", 1));
         for _ in 1..AXFR_MAX_ANSWERS {
             answers.push(a_record("foo.lan.", Ipv4Addr::LOCALHOST));
         }
-        collector.push_response(&axfr_frame(answers), 10).unwrap();
+        collector.push_response(axfr_frame(answers), 10).unwrap();
         let err = collector
-            .push_response(&axfr_frame(vec![soa_record("lan.", 1)]), 10)
+            .push_response(axfr_frame(vec![soa_record("lan.", 1)]), 10)
             .unwrap_err();
         assert!(err.to_string().contains("answers"), "{err}");
     }
 
     #[test]
     fn axfr_collector_enforces_wire_byte_limit() {
-        let mut collector = AxfrCollector::new(test_zone(), AXFR_TEST_ID);
+        let mut collector = test_collector();
         collector
-            .push_response(
-                &axfr_frame(vec![soa_record("lan.", 1)]),
-                AXFR_MAX_WIRE_BYTES,
-            )
+            .push_response(axfr_frame(vec![soa_record("lan.", 1)]), AXFR_MAX_WIRE_BYTES)
             .unwrap();
         let err = collector
             .push_response(
-                &axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::LOCALHOST)]),
+                axfr_frame(vec![a_record("foo.lan.", Ipv4Addr::LOCALHOST)]),
                 1,
             )
             .unwrap_err();

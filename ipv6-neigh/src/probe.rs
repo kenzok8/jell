@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
@@ -9,7 +8,7 @@ use rtnetlink::Handle;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 use crate::observer::Observer;
-use crate::types::{RegisteredEntry, parse_mac};
+use crate::types::{HostIpMap, RegisteredEntry, parse_mac};
 
 /// Maximum probes to send on one 1-second scheduler tick.
 ///
@@ -315,7 +314,7 @@ fn advance_due(due: &mut Instant, now: Instant, interval: Duration) {
 #[must_use = "returns the number of probes sent"]
 pub(crate) async fn run_probe_scheduler(
     handle: &Handle,
-    registered: &mut HashMap<(String, String), RegisteredEntry>,
+    registered: &mut HostIpMap<RegisteredEntry>,
     probe_interval: u64,
     managed: &crate::keepalive::Managed,
     observer: &Observer,

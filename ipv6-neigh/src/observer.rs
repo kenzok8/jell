@@ -31,15 +31,25 @@ pub(crate) struct Observed {
     pub message: NeighbourMessage,
     pub observed_at: Instant,
 }
+/// One neighbour change handed to a subscriber.
+pub(crate) enum NeighbourEvent {
+    /// The neighbour is present. The shared observation is handed out as-is,
+    /// so no netlink message is copied per event.
+    New(Arc<Observed>),
+    /// The neighbour was removed. The last known message is copied with its
+    /// state forced to FAILED, so IP-based cleanup still works when the
+    /// deletion omitted the link-layer address.
+    Del(NeighbourMessage),
+}
 #[derive(Clone, Debug)]
 enum Change {
-    Neighbour(Observed),
+    Neighbour(Arc<Observed>),
     Resynced,
     Unavailable,
 }
 #[derive(Default)]
 struct State {
-    entries: HashMap<Key, Observed>,
+    entries: HashMap<Key, Arc<Observed>>,
     last_dump: Option<Instant>,
     connected: bool,
 }
@@ -62,11 +72,16 @@ pub(crate) struct Observer {
 pub(crate) struct Subscription {
     observer: Observer,
     receiver: broadcast::Receiver<Change>,
-    pending: VecDeque<(NeighbourMessage, Option<Instant>)>,
-    delivered: HashMap<Key, NeighbourMessage>,
+    pending: VecDeque<PendingEvent>,
+    delivered: HashMap<Key, Arc<Observed>>,
+}
+struct PendingEvent {
+    key: Key,
+    observed: Arc<Observed>,
+    event_at: Option<Instant>,
 }
 
-pub(crate) fn key(message: &NeighbourMessage) -> Option<Key> {
+fn key(message: &NeighbourMessage) -> Option<Key> {
     let addr = message.attributes.iter().find_map(|attr| match attr {
         NeighbourAttribute::Destination(NeighbourAddress::Inet(ip)) => Some(IpAddr::V4(*ip)),
         NeighbourAttribute::Destination(NeighbourAddress::Inet6(ip)) => Some(IpAddr::V6(*ip)),
@@ -104,19 +119,25 @@ impl Observer {
             .read()
             .is_ok_and(|state| state.ready(Instant::now()))
     }
-    /// Return a complete snapshot, or `None` when the view is not synchronized.
-    pub(crate) fn snapshot(&self) -> Option<Vec<Observed>> {
+    /// Run `f` against a complete snapshot under the read lock, or return `None`
+    /// when the view is not synchronized.
+    ///
+    /// `f` executes synchronously while the observer read lock is held. It must
+    /// not await, call back into this observer, or block for long, since that
+    /// would deadlock the lock or stall neighbour updates.
+    pub(crate) fn map_snapshot<R>(
+        &self,
+        f: impl FnOnce(&HashMap<Key, Arc<Observed>>) -> R,
+    ) -> Option<R> {
         let state = self.state.read().ok()?;
-        state
-            .ready(Instant::now())
-            .then(|| state.entries.values().cloned().collect())
+        state.ready(Instant::now()).then(|| f(&state.entries))
     }
     /// Err means unknown, Ok(None) means absent in a complete usable view.
     ///
     /// # Errors
     ///
     /// Returns `Err(())` when the neighbour view is not currently usable.
-    pub(crate) fn lookup(&self, ifindex: u32, addr: IpAddr) -> Result<Option<Observed>, ()> {
+    pub(crate) fn lookup(&self, ifindex: u32, addr: IpAddr) -> Result<Option<Arc<Observed>>, ()> {
         let state = self.state.read().map_err(|_| ())?;
         if !state.ready(Instant::now()) {
             return Err(());
@@ -142,6 +163,10 @@ impl Observer {
         let Some(key) = key(&message) else {
             return Ok(());
         };
+        let observed = Arc::new(Observed {
+            message,
+            observed_at: now,
+        });
         {
             let mut state = self
                 .state
@@ -153,23 +178,14 @@ impl Observer {
                 if state.entries.len() >= MAX_NEIGHBOURS && !state.entries.contains_key(&key) {
                     return Err("neighbour cache capacity exceeded".into());
                 }
-                state.entries.insert(
-                    key,
-                    Observed {
-                        message: message.clone(),
-                        observed_at: now,
-                    },
-                );
+                state.entries.insert(key, Arc::clone(&observed));
             }
         }
         // Consumers re-read the current value rather than replaying historical state.
-        let _ = self.changes.send(Change::Neighbour(Observed {
-            message,
-            observed_at: now,
-        }));
+        let _ = self.changes.send(Change::Neighbour(observed));
         Ok(())
     }
-    fn commit(&self, entries: HashMap<Key, Observed>, now: Instant) -> Result<(), String> {
+    fn commit(&self, entries: HashMap<Key, Arc<Observed>>, now: Instant) -> Result<(), String> {
         if entries.len() > MAX_NEIGHBOURS {
             return Err("neighbour snapshot capacity exceeded".into());
         }
@@ -286,7 +302,7 @@ impl Observer {
 #[derive(Default)]
 struct DumpView {
     started: bool,
-    entries: HashMap<Key, Observed>,
+    entries: HashMap<Key, Arc<Observed>>,
     live: HashMap<Key, Instant>,
     stale_owners: HashMap<Key, [u8; 6]>,
 }
@@ -349,10 +365,10 @@ impl DumpView {
             }
             self.entries.insert(
                 key,
-                Observed {
+                Arc::new(Observed {
                     message,
                     observed_at: now,
-                },
+                }),
             );
             if reply && !corroborated {
                 self.live.remove(&key);
@@ -453,56 +469,53 @@ fn dump_item(response: NetlinkMessage<RouteNetlinkMessage>) -> Result<DumpItem, 
 impl Subscription {
     fn resync(&mut self) {
         self.pending.clear();
-        if let Some(snapshot) = self.observer.snapshot() {
-            let current: HashMap<_, _> = snapshot
-                .into_iter()
-                .filter_map(|entry| key(&entry.message).map(|key| (key, entry.message)))
-                .collect();
-            self.pending.extend(
-                self.delivered
+        let pending = &mut self.pending;
+        let delivered = &self.delivered;
+        let _ = self.observer.map_snapshot(|entries| {
+            pending.extend(
+                delivered
                     .iter()
-                    .filter(|(key, _)| !current.contains_key(key))
-                    .map(|(_, message)| (message.clone(), None)),
+                    .filter(|(key, _)| !entries.contains_key(key))
+                    .map(|(key, observed)| PendingEvent {
+                        key: *key,
+                        observed: Arc::clone(observed),
+                        event_at: None,
+                    }),
             );
-            self.pending
-                .extend(current.into_values().map(|message| (message, None)));
-        }
+            pending.extend(entries.iter().map(|(key, observed)| PendingEvent {
+                key: *key,
+                observed: Arc::clone(observed),
+                event_at: None,
+            }));
+        });
     }
     /// Yield the next ordered neighbour event.
     ///
     /// # Errors
     ///
     /// Returns an error if the observer subscription is closed.
-    pub(crate) async fn next(
-        &mut self,
-    ) -> Result<(RouteNetlinkMessage, Instant, bool, bool), String> {
+    pub(crate) async fn next(&mut self) -> Result<(NeighbourEvent, Instant, bool, bool), String> {
         loop {
-            if let Some((hint, event_at)) = self.pending.pop_front() {
-                let Some(key) = key(&hint) else {
-                    continue;
-                };
-                match self.observer.lookup(key.0, key.1) {
+            if let Some(event) = self.pending.pop_front() {
+                match self.observer.lookup(event.key.0, event.key.1) {
                     Ok(Some(observed)) => {
                         let first_seen = self
                             .delivered
-                            .insert(key, observed.message.clone())
+                            .insert(event.key, Arc::clone(&observed))
                             .is_none();
-                        return Ok((
-                            RouteNetlinkMessage::NewNeighbour(observed.message),
-                            observed.observed_at,
-                            event_at == Some(observed.observed_at),
-                            first_seen,
-                        ));
+                        let observed_at = observed.observed_at;
+                        let live = event.event_at == Some(observed_at);
+                        return Ok((NeighbourEvent::New(observed), observed_at, live, first_seen));
                     }
                     Ok(None) => {
-                        self.delivered.remove(&key);
-                        let mut removed = hint;
+                        self.delivered.remove(&event.key);
+                        let mut removed = event.observed.message.clone();
                         // A deletion may omit lladdr; preserve IP-based DNS cleanup.
                         removed.header.state = NeighbourState::Failed;
                         return Ok((
-                            RouteNetlinkMessage::DelNeighbour(removed),
+                            NeighbourEvent::Del(removed),
                             Instant::now(),
-                            event_at.is_some(),
+                            event.event_at.is_some(),
                             false,
                         ));
                     }
@@ -512,9 +525,17 @@ impl Subscription {
                 }
             }
             match self.receiver.recv().await {
-                Ok(Change::Neighbour(observed)) => self
-                    .pending
-                    .push_back((observed.message, Some(observed.observed_at))),
+                Ok(Change::Neighbour(observed)) => {
+                    let Some(key) = key(&observed.message) else {
+                        continue;
+                    };
+                    let event_at = Some(observed.observed_at);
+                    self.pending.push_back(PendingEvent {
+                        key,
+                        observed,
+                        event_at,
+                    });
+                }
                 Ok(Change::Resynced) | Err(broadcast::error::RecvError::Lagged(_)) => self.resync(),
                 Ok(Change::Unavailable) => self.pending.clear(),
                 Err(broadcast::error::RecvError::Closed) => {
@@ -668,17 +689,17 @@ mod tests {
                 HashMap::from([
                     (
                         key(&a).unwrap(),
-                        Observed {
+                        Arc::new(Observed {
                             message: a,
                             observed_at: now,
-                        },
+                        }),
                     ),
                     (
                         key(&b).unwrap(),
-                        Observed {
+                        Arc::new(Observed {
                             message: b,
                             observed_at: now,
-                        },
+                        }),
                     ),
                 ]),
                 now,
@@ -694,7 +715,35 @@ mod tests {
         );
         observer.commit(HashMap::new(), now).unwrap();
         let (event, _, _, _) = sub.next().await.unwrap();
-        assert!(matches!(event, RouteNetlinkMessage::DelNeighbour(_)));
+        assert!(matches!(event, NeighbourEvent::Del(_)));
+    }
+
+    #[tokio::test]
+    async fn present_events_share_the_cached_observation_and_deletions_force_failed() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        ready(&observer, message(1, NeighbourState::Reachable), now);
+        let mut sub = observer.subscribe();
+        let (event, at, live, first) = sub.next().await.unwrap();
+        let NeighbourEvent::New(observed) = event else {
+            panic!("expected a present neighbour event");
+        };
+        let cached_key = key(&observed.message).expect("observation carries a destination");
+        let cached = observer
+            .lookup(cached_key.0, cached_key.1)
+            .unwrap()
+            .expect("observation is still cached");
+        // The event must hand out the cached handle, not a copy of the message.
+        assert!(Arc::ptr_eq(&observed, &cached));
+        assert_eq!(at, now);
+        assert!(!live && first);
+
+        observer.commit(HashMap::new(), now).unwrap();
+        let (event, _, _, _) = sub.next().await.unwrap();
+        let NeighbourEvent::Del(removed) = event else {
+            panic!("expected a removed neighbour event");
+        };
+        assert_eq!(removed.header.state, NeighbourState::Failed);
     }
 
     #[test]
@@ -781,8 +830,8 @@ mod tests {
                 let _ = observer.lookup(999999, "::1".parse().unwrap());
                 let mut subscriber = observer.subscribe();
                 if observer
-                    .snapshot()
-                    .is_some_and(|entries| !entries.is_empty())
+                    .map_snapshot(|entries| !entries.is_empty())
+                    .unwrap_or(false)
                 {
                     let _ = subscriber.next().await.unwrap();
                 }
@@ -824,10 +873,10 @@ mod tests {
             .commit(
                 HashMap::from([(
                     key(&msg).unwrap(),
-                    Observed {
+                    Arc::new(Observed {
                         message: msg,
                         observed_at: now,
-                    },
+                    }),
                 )]),
                 now,
             )
@@ -853,7 +902,7 @@ mod tests {
         ready(&observer, msg, now);
         observer.invalidate();
         assert!(observer.lookup(k.0, k.1).is_err());
-        assert!(observer.snapshot().is_none());
+        assert!(observer.map_snapshot(|_| ()).is_none());
         assert_eq!(observer.state.read().unwrap().entries.len(), 1);
     }
     // `connected()` needs a real NETLINK_ROUTE socket, so its calibration branch has no
@@ -878,10 +927,10 @@ mod tests {
         );
         let entries = HashMap::from([(
             replacement_key,
-            Observed {
+            Arc::new(Observed {
                 message: replacement.clone(),
                 observed_at: now,
-            },
+            }),
         )]);
         observer.commit(entries, now).unwrap();
         assert!(matches!(changes.try_recv(), Ok(Change::Resynced)));
@@ -897,7 +946,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(observed.message, replacement);
-        assert!(observer.snapshot().is_some());
+        assert!(observer.map_snapshot(|_| ()).is_some());
     }
     #[test]
     fn stale_calibration_disables_missing_entry_restoration() {
@@ -924,8 +973,8 @@ mod tests {
         let (latest, _, _, _) = subscriber.next().await.unwrap();
         assert!(matches!(
             latest,
-            RouteNetlinkMessage::NewNeighbour(msg)
-                if msg.header.state == NeighbourState::Reachable
+            NeighbourEvent::New(observed)
+                if observed.message.header.state == NeighbourState::Reachable
         ));
     }
     #[tokio::test]
@@ -943,8 +992,8 @@ mod tests {
         let (latest, _, _, _) = subscriber.next().await.unwrap();
         assert!(matches!(
             latest,
-            RouteNetlinkMessage::NewNeighbour(msg)
-                if msg.header.state == NeighbourState::Reachable
+            NeighbourEvent::New(observed)
+                if observed.message.header.state == NeighbourState::Reachable
         ));
     }
     #[tokio::test]
@@ -956,6 +1005,42 @@ mod tests {
         let _ = subscriber.next().await.unwrap();
         observer.commit(HashMap::new(), now).unwrap();
         let (latest, _, _, _) = subscriber.next().await.unwrap();
-        assert!(matches!(latest, RouteNetlinkMessage::DelNeighbour(_)));
+        assert!(matches!(latest, NeighbourEvent::Del(_)));
+    }
+    #[test]
+    fn map_snapshot_borrows_cache_and_lookup_shares_value() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        let msg = message(1, NeighbourState::Reachable);
+        let k = key(&msg).unwrap();
+        ready(&observer, msg, now);
+        let snapshot: Vec<_> = observer
+            .map_snapshot(|entries| entries.values().cloned().collect())
+            .expect("ready observer exposes a snapshot");
+        assert_eq!(snapshot.len(), 1);
+        let looked_up = observer.lookup(k.0, k.1).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&snapshot[0], &looked_up));
+        observer.invalidate();
+        assert!(observer.map_snapshot(|_| ()).is_none());
+    }
+    #[tokio::test]
+    async fn resync_reuses_shared_observation_handles() {
+        let observer = Observer::new();
+        let now = Instant::now();
+        ready(&observer, message(1, NeighbourState::Reachable), now);
+        let mut sub = observer.subscribe();
+        let queued = sub.pending.front().expect("snapshot event queued");
+        let cached = observer
+            .lookup(queued.key.0, queued.key.1)
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&queued.observed, &cached));
+        let _ = sub.next().await.unwrap();
+        let delivered = Arc::clone(sub.delivered.values().next().expect("delivered handle"));
+        observer.commit(HashMap::new(), now).unwrap();
+        sub.resync();
+        let removed = sub.pending.front().expect("removed event queued");
+        assert!(Arc::ptr_eq(&removed.observed, &delivered));
+        assert!(removed.event_at.is_none());
     }
 }
