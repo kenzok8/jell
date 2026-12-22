@@ -34,10 +34,10 @@ pub(crate) fn is_addr_deprecated(msg: &AddressMessage) -> bool {
 ///
 /// Returns an error if the interface is missing or address enumeration fails.
 async fn get_iface_addresses(
-    handle: Handle,
+    handle: &Handle,
     iface: &str,
 ) -> Result<(u32, Vec<AddressMessage>), String> {
-    let mut links = handle.link().get().match_name(iface.to_owned()).execute();
+    let mut links = handle.link().get().match_name(iface).execute();
     let link = match links.try_next().await {
         Ok(Some(l)) => l,
         Ok(None) => return Err(format!("interface {} not found", iface)),
@@ -71,8 +71,8 @@ async fn get_iface_addresses(
 /// # Errors
 ///
 /// Returns an error if the interface does not exist or the netlink lookup fails.
-pub(crate) async fn get_iface_index(handle: Handle, iface: &str) -> Result<u32, String> {
-    let mut links = handle.link().get().match_name(iface.to_owned()).execute();
+pub(crate) async fn get_iface_index(handle: &Handle, iface: &str) -> Result<u32, String> {
+    let mut links = handle.link().get().match_name(iface).execute();
     match links.try_next().await {
         Ok(Some(l)) => Ok(l.header.index),
         Ok(None) => Err(format!("interface {} not found", iface)),
@@ -83,7 +83,7 @@ pub(crate) async fn get_iface_index(handle: Handle, iface: &str) -> Result<u32, 
 /// Enumerate non-link-local IPv6 prefixes currently assigned to `iface`.
 /// Used during startup to filter out neighbour entries from expired/old prefixes.
 pub(crate) async fn get_active_lan_prefixes(
-    handle: Handle,
+    handle: &Handle,
     iface: &str,
     private_subnet_v6: bool,
 ) -> Vec<LanPrefix> {
@@ -118,7 +118,7 @@ pub(crate) async fn get_active_lan_prefixes(
 
 /// Enumerate addresses on `iface`, register A/AAAA records for the router itself.
 pub(crate) async fn register_router_addresses(
-    handle: Handle,
+    handle: &Handle,
     iface: &str,
     hostname: &str,
     aliases: &[String],

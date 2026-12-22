@@ -61,37 +61,41 @@ fn call_ubus_at(
 
 /// DHCP lease data used by the daemon.
 ///
-/// hostnames is the legacy MAC -> DNS-label map (IPv4 leases first, IPv6
+/// hostnames is the raw MAC -> DNS-label map (IPv4 leases first, IPv6
 /// leases fill gaps).  preferred_v6 records the DHCPv6-assigned ULA per MAC;
 /// it is only a tie-breaker for AAAA selection and never publishes an address
 /// that has not been seen in the neighbour table.
 #[derive(Default)]
 pub struct Leases {
-    pub hostnames: HashMap<String, String>,
-    pub preferred_v6: HashMap<String, Ipv6Addr>,
+    pub hostnames: HashMap<[u8; 6], String>,
+    pub preferred_v6: HashMap<[u8; 6], Ipv6Addr>,
 }
 
-/// Decode a hex string (e.g. "020000000003") to raw bytes and format via
-/// the shared types::format_mac, producing "02:00:00:00:00:03".
-fn hex_to_mac(hex: &str) -> String {
-    let bytes: Vec<u8> = hex
-        .as_bytes()
-        .chunks(2)
-        .filter_map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok())
-        .collect();
-    crate::types::format_mac(&bytes)
+/// Decode a twelve-hex-digit MAC string (e.g. "020000000003") into raw bytes.
+fn hex_to_mac(hex: &str) -> Option<[u8; 6]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 12 {
+        return None;
+    }
+    let mut mac = [0u8; 6];
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (slot, pair) in mac.iter_mut().zip(pairs) {
+        let pair = std::str::from_utf8(pair).ok()?;
+        *slot = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(mac)
 }
 
-/// Normalize a lease MAC to the colon-separated form used internally.
+/// Normalize a lease MAC to raw bytes.
 ///
 /// Accept a bare 12-hex-digit address or six two-hex-digit groups joined by
 /// one consistent `:` or `-` separator.  Reject doubled, mixed, or trailing
 /// separators and wrong group sizes instead of silently deleting them.  This
 /// keeps the common spellings (including odhcpd's bare lowercase form) while
 /// refusing malformed input that could otherwise collapse into a valid MAC.
-fn normalize_mac(raw: &str) -> Option<String> {
+fn normalize_mac(raw: &str) -> Option<[u8; 6]> {
     if raw.len() == 12 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Some(hex_to_mac(raw));
+        return hex_to_mac(raw);
     }
 
     let separator = raw.chars().find(|c| matches!(c, ':' | '-'))?;
@@ -102,19 +106,19 @@ fn normalize_mac(raw: &str) -> Option<String> {
         return None;
     }
 
-    let mut hex = String::with_capacity(12);
-    let mut groups = 0usize;
-    for group in raw.split(separator) {
+    let mut mac = [0u8; 6];
+    let mut groups = raw.split(separator);
+    for slot in &mut mac {
+        let group = groups.next()?;
         if group.len() != 2 || !group.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
-        hex.push_str(group);
-        groups += 1;
+        *slot = u8::from_str_radix(group, 16).ok()?;
     }
-    if groups != 6 {
+    if groups.next().is_some() {
         return None;
     }
-    Some(hex_to_mac(&hex))
+    Some(mac)
 }
 
 /// Sanitize a DHCP hostname into a valid DNS label.
@@ -147,9 +151,8 @@ fn sanitize_hostname(raw: &str) -> String {
 /// Supports DUID-LLT (type 1, 28 hex digits) and DUID-LL (type 3, 20 hex
 /// digits) with Ethernet hardware type 1.  Other DUID types, non-Ethernet
 /// hardware types, wrong lengths, and trailing data are rejected so arbitrary
-/// bytes cannot be mistaken for a MAC.  Returns the colon-separated MAC, e.g.
-/// "02:00:00:00:00:02".
-fn mac_from_duid(duid: &str) -> Option<String> {
+/// bytes cannot be mistaken for a MAC.  Returns the raw MAC bytes.
+fn mac_from_duid(duid: &str) -> Option<[u8; 6]> {
     // All chars must be hex digits
     if !duid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
@@ -174,7 +177,7 @@ fn mac_from_duid(duid: &str) -> Option<String> {
     }
 
     let mac_hex = duid.get(mac_offset..mac_offset + 12)?;
-    Some(hex_to_mac(mac_hex))
+    hex_to_mac(mac_hex)
 }
 
 /// Return the per-interface lease map from a `dhcp ipv4leases`/`ipv6leases`
@@ -218,7 +221,7 @@ fn address_has_usable_lifetime(address: &Value) -> bool {
     !(lifetime_is_zero(preferred) || lifetime_is_zero(valid))
 }
 
-fn parse_ipv4_leases(leases: &Value) -> Result<HashMap<String, String>, String> {
+fn parse_ipv4_leases(leases: &Value) -> Result<HashMap<[u8; 6], String>, String> {
     let groups =
         lease_groups(leases).ok_or("missing 'interface'/'device' in ipv4leases response")?;
 
@@ -273,33 +276,34 @@ fn merge_ipv6_leases(leases: &mut Leases, v6leases: &Value) {
             // Prefer the first eligible ULA address in the lease; GUA, PD, and
             // deprecated/expired addresses are ignored (PD is a prefix, not a
             // host address).
-            if let Some(addrs) = lease["ipv6-addr"].as_array() {
-                for addr in addrs {
+            let ula = lease["ipv6-addr"].as_array().and_then(|addrs| {
+                addrs.iter().find_map(|addr| {
                     if !address_has_usable_lifetime(addr) {
-                        continue;
+                        return None;
                     }
-                    let Some(addr) = addr["address"]
+                    let addr = addr["address"]
                         .as_str()
-                        .and_then(|s| s.parse::<Ipv6Addr>().ok())
-                    else {
-                        continue;
-                    };
-                    if if_ipv6_in_private_subnet(&addr) {
-                        leases.preferred_v6.entry(mac.clone()).or_insert(addr);
-                        break;
-                    }
-                }
-            }
+                        .and_then(|s| s.parse::<Ipv6Addr>().ok())?;
+                    if_ipv6_in_private_subnet(&addr).then_some(addr)
+                })
+            });
 
-            let Some(hostname) = lease["hostname"].as_str() else {
-                continue;
+            let hostname = if leases.hostnames.contains_key(&mac) {
+                None
+            } else {
+                lease["hostname"]
+                    .as_str()
+                    .map(sanitize_hostname)
+                    .filter(|hostname| !hostname.is_empty())
             };
-            let hostname = sanitize_hostname(hostname);
-            if hostname.is_empty() {
-                continue;
+            // IPv4 mappings take precedence; `or_insert` keeps the first
+            // eligible ULA and hostname observed for duplicate leases.
+            if let Some(addr) = ula {
+                leases.preferred_v6.entry(mac).or_insert(addr);
             }
-            // IPv4 mapping takes precedence
-            leases.hostnames.entry(mac).or_insert(hostname);
+            if let Some(hostname) = hostname {
+                leases.hostnames.insert(mac, hostname);
+            }
         }
     }
 }
@@ -343,6 +347,10 @@ mod tests {
     use serde_json::json;
     use std::os::unix::net::UnixListener;
     use std::time::Instant;
+
+    fn mac(value: &str) -> [u8; 6] {
+        crate::types::parse_mac(value).expect("valid test MAC")
+    }
 
     fn temp_ubus_socket(tag: &str) -> std::path::PathBuf {
         let unique = std::time::SystemTime::now()
@@ -435,13 +443,13 @@ mod tests {
     fn mac_from_duid_llt_and_ll() {
         // DUID-LLT: type 1, hw 1, time 314241ba, mac 020000000002
         assert_eq!(
-            mac_from_duid("00010001314241ba020000000002").as_deref(),
-            Some("02:00:00:00:00:02")
+            mac_from_duid("00010001314241ba020000000002"),
+            Some(mac("02:00:00:00:00:02"))
         );
         // DUID-LL: type 3, hw 1, mac 001132123456
         assert_eq!(
-            mac_from_duid("00030001001132123456").as_deref(),
-            Some("00:11:32:12:34:56")
+            mac_from_duid("00030001001132123456"),
+            Some(mac("00:11:32:12:34:56"))
         );
         assert_eq!(mac_from_duid("000200010011"), None);
         assert_eq!(mac_from_duid("zzzz"), None);
@@ -474,7 +482,10 @@ mod tests {
         });
         let leases = parse_ipv4_leases(&v).unwrap();
         assert_eq!(leases.len(), 1);
-        assert_eq!(leases.get("02:00:00:00:00:01").unwrap(), "example-host-a");
+        assert_eq!(
+            leases.get(&mac("02:00:00:00:00:01")).unwrap(),
+            "example-host-a"
+        );
     }
 
     #[test]
@@ -505,39 +516,28 @@ mod tests {
         let mut leases = Leases::default();
         leases
             .hostnames
-            .insert("02:00:00:00:00:02".to_string(), "v4name".to_string());
+            .insert(mac("02:00:00:00:00:02"), "v4name".to_string());
         merge_ipv6_leases(&mut leases, &v);
 
-        assert_eq!(leases.hostnames.get("02:00:00:00:00:02").unwrap(), "v4name");
         assert_eq!(
-            leases.preferred_v6.get("02:00:00:00:00:02"),
+            leases.hostnames.get(&mac("02:00:00:00:00:02")).unwrap(),
+            "v4name"
+        );
+        assert_eq!(
+            leases.preferred_v6.get(&mac("02:00:00:00:00:02")),
             Some(&"fd12:3456:789a::ff3".parse::<Ipv6Addr>().unwrap())
         );
-        assert!(!leases.preferred_v6.contains_key("02:00:00:00:00:01"));
+        assert!(!leases.preferred_v6.contains_key(&mac("02:00:00:00:00:01")));
     }
 
     #[test]
     fn normalize_mac_accepts_common_spellings() {
-        assert_eq!(
-            normalize_mac("aabbccddeeff").as_deref(),
-            Some("aa:bb:cc:dd:ee:ff")
-        );
-        assert_eq!(
-            normalize_mac("AABBCCDDEEFF").as_deref(),
-            Some("aa:bb:cc:dd:ee:ff")
-        );
-        assert_eq!(
-            normalize_mac("aa:bb:cc:dd:ee:ff").as_deref(),
-            Some("aa:bb:cc:dd:ee:ff")
-        );
-        assert_eq!(
-            normalize_mac("AA:BB:CC:DD:EE:FF").as_deref(),
-            Some("aa:bb:cc:dd:ee:ff")
-        );
-        assert_eq!(
-            normalize_mac("aa-bb-cc-dd-ee-ff").as_deref(),
-            Some("aa:bb:cc:dd:ee:ff")
-        );
+        let expected = Some(mac("aa:bb:cc:dd:ee:ff"));
+        assert_eq!(normalize_mac("aabbccddeeff"), expected);
+        assert_eq!(normalize_mac("AABBCCDDEEFF"), expected);
+        assert_eq!(normalize_mac("aa:bb:cc:dd:ee:ff"), expected);
+        assert_eq!(normalize_mac("AA:BB:CC:DD:EE:FF"), expected);
+        assert_eq!(normalize_mac("aa-bb-cc-dd-ee-ff"), expected);
         assert_eq!(normalize_mac("aabbccddeef"), None);
         assert_eq!(normalize_mac("zzzzzzzzzzzz"), None);
         assert_eq!(normalize_mac(""), None);
@@ -598,9 +598,12 @@ mod tests {
         });
         let leases = parse_ipv4_leases(&v).unwrap();
         assert_eq!(leases.len(), 2);
-        assert_eq!(leases.get("02:00:00:00:00:10").unwrap(), "example-phone");
         assert_eq!(
-            leases.get("02:00:00:00:00:11").unwrap(),
+            leases.get(&mac("02:00:00:00:00:10")).unwrap(),
+            "example-phone"
+        );
+        assert_eq!(
+            leases.get(&mac("02:00:00:00:00:11")).unwrap(),
             "example-plug-mibt0001"
         );
     }
@@ -628,11 +631,11 @@ mod tests {
         let mut leases = Leases::default();
         merge_ipv6_leases(&mut leases, &v);
 
-        let mac = "02:00:00:00:00:10";
-        let name = leases.hostnames.get(mac).map(String::as_str);
+        let mac = mac("02:00:00:00:00:10");
+        let name = leases.hostnames.get(&mac).map(String::as_str);
         assert_eq!(name, Some("example-ipv6-host"));
         assert_eq!(
-            leases.preferred_v6.get(mac),
+            leases.preferred_v6.get(&mac),
             Some(&"fd12:3456:789a::10".parse::<Ipv6Addr>().unwrap())
         );
     }
@@ -664,13 +667,13 @@ mod tests {
         let mut leases = Leases::default();
         merge_ipv6_leases(&mut leases, &v);
 
-        let mac = "02:00:00:00:00:20";
+        let mac = mac("02:00:00:00:00:20");
         assert_eq!(
-            leases.preferred_v6.get(mac),
+            leases.preferred_v6.get(&mac),
             Some(&"fd12:3456:789a::21".parse::<Ipv6Addr>().unwrap())
         );
         assert_eq!(
-            leases.hostnames.get(mac).map(String::as_str),
+            leases.hostnames.get(&mac).map(String::as_str),
             Some("example-eligible-host")
         );
     }
@@ -737,28 +740,28 @@ mod tests {
         assert_eq!(
             leases
                 .hostnames
-                .get("02:00:00:00:00:21")
+                .get(&mac("02:00:00:00:00:21"))
                 .map(String::as_str),
             Some("deprecated-host")
         );
         assert_eq!(
             leases
                 .hostnames
-                .get("02:00:00:00:00:22")
+                .get(&mac("02:00:00:00:00:22"))
                 .map(String::as_str),
             Some("expired-host")
         );
         assert_eq!(
             leases
                 .hostnames
-                .get("02:00:00:00:00:23")
+                .get(&mac("02:00:00:00:00:23"))
                 .map(String::as_str),
             Some("mixed-host")
         );
         assert_eq!(
             leases
                 .hostnames
-                .get("02:00:00:00:00:24")
+                .get(&mac("02:00:00:00:00:24"))
                 .map(String::as_str),
             Some("legacy-overridden")
         );
@@ -806,16 +809,85 @@ mod tests {
         merge_ipv6_leases(&mut leases, &v);
 
         assert_eq!(
-            leases.preferred_v6.get("02:00:00:00:00:31"),
+            leases.preferred_v6.get(&mac("02:00:00:00:00:31")),
             Some(&"fd12:3456:789a::31".parse::<Ipv6Addr>().unwrap())
         );
         assert_eq!(
-            leases.preferred_v6.get("02:00:00:00:00:32"),
+            leases.preferred_v6.get(&mac("02:00:00:00:00:32")),
             Some(&"fd12:3456:789a::33".parse::<Ipv6Addr>().unwrap())
         );
         assert_eq!(
-            leases.preferred_v6.get("02:00:00:00:00:33"),
+            leases.preferred_v6.get(&mac("02:00:00:00:00:33")),
             Some(&"fd12:3456:789a::34".parse::<Ipv6Addr>().unwrap())
+        );
+    }
+
+    #[test]
+    fn merge_ipv6_leases_records_ula_even_without_useful_hostname() {
+        let v = json!({
+            "interface": {
+                "lan": {
+                    "leases": [
+                        {
+                            "duid": "00030001020000000041",
+                            "hostname": "",
+                            "ipv6-addr": [{"address": "fd12:3456:789a::41"}]
+                        },
+                        {
+                            "duid": "00030001020000000042",
+                            "ipv6-addr": [{"address": "fd12:3456:789a::42"}]
+                        }
+                    ]
+                }
+            }
+        });
+        let mut leases = Leases::default();
+        merge_ipv6_leases(&mut leases, &v);
+
+        assert!(leases.hostnames.is_empty());
+        assert_eq!(
+            leases.preferred_v6.get(&mac("02:00:00:00:00:41")),
+            Some(&"fd12:3456:789a::41".parse::<Ipv6Addr>().unwrap())
+        );
+        assert_eq!(
+            leases.preferred_v6.get(&mac("02:00:00:00:00:42")),
+            Some(&"fd12:3456:789a::42".parse::<Ipv6Addr>().unwrap())
+        );
+    }
+
+    #[test]
+    fn merge_ipv6_leases_keeps_first_ula_and_hostname_for_duplicate_mac() {
+        let v = json!({
+            "interface": {
+                "lan": {
+                    "leases": [
+                        {
+                            "duid": "00030001020000000051",
+                            "hostname": "first-name",
+                            "ipv6-addr": [{"address": "fd12:3456:789a::51"}]
+                        },
+                        {
+                            "duid": "00030001020000000051",
+                            "hostname": "second-name",
+                            "ipv6-addr": [{"address": "fd12:3456:789a::52"}]
+                        }
+                    ]
+                }
+            }
+        });
+        let mut leases = Leases::default();
+        merge_ipv6_leases(&mut leases, &v);
+
+        assert_eq!(
+            leases
+                .hostnames
+                .get(&mac("02:00:00:00:00:51"))
+                .map(String::as_str),
+            Some("first-name")
+        );
+        assert_eq!(
+            leases.preferred_v6.get(&mac("02:00:00:00:00:51")),
+            Some(&"fd12:3456:789a::51".parse::<Ipv6Addr>().unwrap())
         );
     }
 }

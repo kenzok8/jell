@@ -15,6 +15,10 @@ use crate::filter::if_ipv6_in_private_subnet;
 
 const TCP_TIMEOUT: Duration = Duration::from_secs(5);
 const AXFR_TIMEOUT: Duration = Duration::from_secs(10);
+/// Shorter deadlines for loopback DNS servers bound how long the single-threaded
+/// main loop can stall on a stuck local hickory-dns.
+const LOOPBACK_TCP_TIMEOUT: Duration = Duration::from_secs(1);
+const LOOPBACK_AXFR_TIMEOUT: Duration = Duration::from_secs(1);
 /// Maximum number of response messages accepted in one AXFR transfer.
 const AXFR_MAX_MESSAGES: usize = 1024;
 /// Maximum number of answer records accepted across one AXFR transfer.
@@ -30,6 +34,11 @@ fn check_response(response: &Message) -> Result<(), Box<dyn std::error::Error>> 
     } else {
         Err(format!("DNS server returned {code:?}").into())
     }
+}
+
+/// Whether a DNS server address is local, including IPv4-mapped IPv6.
+fn is_loopback(addr: IpAddr) -> bool {
+    addr.to_canonical().is_loopback()
 }
 
 /// Reject response metadata that does not match the request before trusting its
@@ -255,6 +264,8 @@ impl<'a> AxfrCollector<'a> {
 /// DNS dynamic update client that sends RFC 2136 updates over TCP to the hickory-dns server.
 pub(crate) struct DnsUpdater {
     server_addr: SocketAddr,
+    tcp_timeout: Duration,
+    axfr_timeout: Duration,
     zone: Name,
     signer: TSigner,
     /// (network as u32, prefix_len, reverse zone name) for IPv4 PTR
@@ -273,8 +284,15 @@ impl DnsUpdater {
     /// wire-decoded (FQDN) records regardless of how the CLI spelled it.
     pub fn new(server_addr: SocketAddr, mut zone: Name, signer: TSigner) -> Self {
         zone.set_fqdn(true);
+        let (tcp_timeout, axfr_timeout) = if is_loopback(server_addr.ip()) {
+            (LOOPBACK_TCP_TIMEOUT, LOOPBACK_AXFR_TIMEOUT)
+        } else {
+            (TCP_TIMEOUT, AXFR_TIMEOUT)
+        };
         Self {
             server_addr,
+            tcp_timeout,
+            axfr_timeout,
             zone,
             signer,
             ipv4_ptr_zones: vec![],
@@ -546,19 +564,20 @@ impl DnsUpdater {
         let request_op_code = msg.metadata.op_code;
         let bytes = msg.to_vec()?;
         let len_bytes = u16::try_from(bytes.len())?.to_be_bytes();
+        let tcp_timeout = self.tcp_timeout;
 
-        let mut stream = timeout(TCP_TIMEOUT, TcpStream::connect(self.server_addr))
+        let mut stream = timeout(tcp_timeout, TcpStream::connect(self.server_addr))
             .await
             .map_err(|_| -> Box<dyn std::error::Error> {
                 format!(
                     "DNS TCP connect timeout after {}s to {}",
-                    TCP_TIMEOUT.as_secs(),
+                    tcp_timeout.as_secs(),
                     self.server_addr
                 )
                 .into()
             })??;
 
-        let result = timeout(TCP_TIMEOUT, async {
+        let result = timeout(tcp_timeout, async {
             stream.write_all(&len_bytes).await?;
             stream.write_all(&bytes).await?;
             stream.flush().await?;
@@ -572,7 +591,7 @@ impl DnsUpdater {
         .map_err(|_| -> Box<dyn std::error::Error> {
             format!(
                 "DNS TCP timeout after {}s to {}",
-                TCP_TIMEOUT.as_secs(),
+                tcp_timeout.as_secs(),
                 self.server_addr
             )
             .into()
@@ -615,8 +634,9 @@ impl DnsUpdater {
 
         let zone = &self.zone;
         let addr = self.server_addr;
+        let axfr_timeout = self.axfr_timeout;
 
-        let records = timeout(AXFR_TIMEOUT, async move {
+        let records = timeout(axfr_timeout, async move {
             let mut stream = TcpStream::connect(addr).await?;
             stream.write_all(&len.to_be_bytes()).await?;
             stream.write_all(&bytes).await?;
@@ -640,7 +660,7 @@ impl DnsUpdater {
         })
         .await
         .map_err(|_| -> Box<dyn std::error::Error> {
-            format!("AXFR timeout after {}s to {}", AXFR_TIMEOUT.as_secs(), addr).into()
+            format!("AXFR timeout after {}s to {}", axfr_timeout.as_secs(), addr).into()
         })??;
         Ok(records)
     }
@@ -751,6 +771,18 @@ mod tests {
         );
         assert!(updater.zone.is_fqdn());
         assert_eq!(updater.zone, test_zone());
+    }
+
+    #[test]
+    fn loopback_dns_server_uses_shorter_timeouts_than_remote() {
+        let remote = DnsUpdater::new("192.0.2.1:53".parse().unwrap(), test_zone(), test_signer());
+        assert_eq!(remote.tcp_timeout, TCP_TIMEOUT);
+        assert_eq!(remote.axfr_timeout, AXFR_TIMEOUT);
+        for addr in ["127.0.0.1:53", "[::1]:53", "[::ffff:127.0.0.1]:53"] {
+            let local = DnsUpdater::new(addr.parse().unwrap(), test_zone(), test_signer());
+            assert_eq!(local.tcp_timeout, LOOPBACK_TCP_TIMEOUT, "{addr}");
+            assert_eq!(local.axfr_timeout, LOOPBACK_AXFR_TIMEOUT, "{addr}");
+        }
     }
 
     fn soa_record(owner: &str, serial: u32) -> Record {

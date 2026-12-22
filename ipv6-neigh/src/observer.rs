@@ -36,10 +36,11 @@ pub(crate) enum NeighbourEvent {
     /// The neighbour is present. The shared observation is handed out as-is,
     /// so no netlink message is copied per event.
     New(Arc<Observed>),
-    /// The neighbour was removed. The last known message is copied with its
-    /// state forced to FAILED, so IP-based cleanup still works when the
-    /// deletion omitted the link-layer address.
-    Del(NeighbourMessage),
+    /// The neighbour was removed. The last shared observation is handed out
+    /// unchanged; consumers must apply deletion semantics (for example treat
+    /// the state as FAILED) so cleanup also works when the deletion omitted
+    /// the link-layer address.
+    Del(Arc<Observed>),
 }
 #[derive(Clone, Debug)]
 enum Change {
@@ -509,13 +510,11 @@ impl Subscription {
                     }
                     Ok(None) => {
                         self.delivered.remove(&event.key);
-                        let mut removed = event.observed.message.clone();
-                        // A deletion may omit lladdr; preserve IP-based DNS cleanup.
-                        removed.header.state = NeighbourState::Failed;
+                        let live = event.event_at.is_some();
                         return Ok((
-                            NeighbourEvent::Del(removed),
+                            NeighbourEvent::Del(event.observed),
                             Instant::now(),
-                            event.event_at.is_some(),
+                            live,
                             false,
                         ));
                     }
@@ -719,7 +718,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn present_events_share_the_cached_observation_and_deletions_force_failed() {
+    async fn present_and_deleted_events_share_the_cached_observation() {
         let observer = Observer::new();
         let now = Instant::now();
         ready(&observer, message(1, NeighbourState::Reachable), now);
@@ -743,7 +742,10 @@ mod tests {
         let NeighbourEvent::Del(removed) = event else {
             panic!("expected a removed neighbour event");
         };
-        assert_eq!(removed.header.state, NeighbourState::Failed);
+        // Consumers apply deletion semantics; the observer itself does not clone
+        // or rewrite the cached message.
+        assert!(Arc::ptr_eq(&removed, &cached));
+        assert_eq!(removed.message.header.state, NeighbourState::Reachable);
     }
 
     #[test]
