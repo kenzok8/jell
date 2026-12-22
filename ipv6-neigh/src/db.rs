@@ -75,8 +75,6 @@ fn validate_response_header(
     Ok(())
 }
 
-/// Build an RFC 2136 UPDATE that unconditionally adds one record value to an
-/// RRset, creating the RRset when it does not already exist.
 fn append_record_update(
     name: Name,
     rtype: RecordType,
@@ -89,10 +87,6 @@ fn append_record_update(
     update_message::append(rrset, zone.clone(), false, false)
 }
 
-/// Build one RFC 2136 UPDATE that deletes the PTR RRset and then adds `target`.
-///
-/// The delete update precedes the add update inside the same message, so a
-/// server processing updates in order replaces the existing PTR target.
 fn ptr_upsert_update(ptr_name: Name, rev_zone: Name, target: Name, ttl: u32) -> Message {
     let delete_record = Record::update0(ptr_name.clone(), 0, RecordType::PTR);
     let mut message = update_message::delete_rrset(delete_record, rev_zone, false);
@@ -101,11 +95,7 @@ fn ptr_upsert_update(ptr_name: Name, rev_zone: Name, target: Name, ttl: u32) -> 
     message
 }
 
-/// Read one length-prefixed DNS-over-TCP message.
-///
-/// Returns the raw message bytes (without the two-byte length prefix) and the
-/// parsed message. A zero-length frame is rejected: every DNS message needs at
-/// least a header.
+/// Read one length-prefixed message; zero-length frames are rejected (DNS needs a header).
 async fn read_tcp_message<R>(
     reader: &mut R,
 ) -> Result<(Vec<u8>, Message), Box<dyn std::error::Error>>
@@ -122,16 +112,11 @@ where
     Ok((buf, message))
 }
 
-/// Whether `record` is an SOA owned by the zone apex.
-///
-/// Owner and zone are compared ignoring the FQDN flag, because wire-decoded
-/// records always carry an absolute name (`lan.`) while the zone may be
-/// configured without a trailing dot (`lan`).
+/// Ignore the FQDN flag when matching apex: wire names are absolute, config may not be.
 fn is_apex_soa(record: &Record, zone: &Name) -> bool {
     record.name.eq_ignore_root(zone) && matches!(&record.data, RData::SOA(_))
 }
 
-/// State machine that validates AXFR response framing while collecting A/AAAA records.
 struct AxfrCollector<'a> {
     zone: Cow<'a, Name>,
     request_id: u16,
@@ -161,7 +146,6 @@ impl<'a> AxfrCollector<'a> {
         self.complete
     }
 
-    /// Validate and consume one verified AXFR response message.
     fn push_response(
         &mut self,
         response: Message,
@@ -251,7 +235,6 @@ impl<'a> AxfrCollector<'a> {
         Ok(())
     }
 
-    /// Return the collected records only when the closing SOA was seen.
     fn into_records(self) -> Result<Vec<(String, IpAddr)>, Box<dyn std::error::Error>> {
         if self.complete {
             Ok(self.records)
@@ -261,27 +244,19 @@ impl<'a> AxfrCollector<'a> {
     }
 }
 
-/// DNS dynamic update client that sends RFC 2136 updates over TCP to the hickory-dns server.
 pub(crate) struct DnsUpdater {
     server_addr: SocketAddr,
     tcp_timeout: Duration,
     axfr_timeout: Duration,
     zone: Name,
     signer: TSigner,
-    /// (network as u32, prefix_len, reverse zone name) for IPv4 PTR
     ipv4_ptr_zones: Vec<(u32, u8, Name)>,
-    /// Whether ULA IPv6 PTR records are published.
-    ///
-    /// fc00::/7 spans two reverse zones, `c.f.ip6.arpa` (fc00::/8) and
-    /// `d.f.ip6.arpa` (fd00::/8), so the zone is derived per address.
+    /// Whether ULA IPv6 PTR records are published. fc00::/7 spans two reverse zones:
+    /// fc00::/8 -> `c.f.ip6.arpa`, fd00::/8 -> `d.f.ip6.arpa`, derived per address.
     ula_ptr_enabled: bool,
 }
 
 impl DnsUpdater {
-    /// Create a DNS UPDATE client for `zone`.
-    ///
-    /// `zone` is normalized to an absolute name so it compares equal to
-    /// wire-decoded (FQDN) records regardless of how the CLI spelled it.
     pub fn new(server_addr: SocketAddr, mut zone: Name, signer: TSigner) -> Self {
         zone.set_fqdn(true);
         let (tcp_timeout, axfr_timeout) = if is_loopback(server_addr.ip()) {
@@ -300,10 +275,7 @@ impl DnsUpdater {
         }
     }
 
-    /// Configure reverse PTR zones.
-    /// `ipv4_subnets`: list of (network_addr, prefix_len); /8, /16, /24 boundaries supported.
-    /// `ula`: if true, enables ULA PTR via `c.f.ip6.arpa` (fc00::/8) and
-    /// `d.f.ip6.arpa` (fd00::/8).
+    /// Configure reverse PTR zones; IPv4 zones only support /8, /16, and /24 boundaries.
     #[must_use = "builder result is unused"]
     pub fn with_ptr_zones(mut self, ipv4_subnets: &[(Ipv4Addr, u8)], ula: bool) -> Self {
         self.ipv4_ptr_zones = ipv4_subnets
@@ -322,10 +294,6 @@ impl DnsUpdater {
         self
     }
 
-    // -- generic helpers (eliminates upsert_a/upsert_aaaa and delete_a/delete_aaaa duplication) --
-
-    /// Add a record (A or AAAA), appending to any existing RRset so multiple
-    /// addresses per host work.
     async fn upsert_record(
         &self,
         hostname: &str,
@@ -337,10 +305,6 @@ impl DnsUpdater {
         self.upsert_record_at(name, rtype, rdata, ttl).await
     }
 
-    /// Add a record at an already-qualified owner name, appending to any
-    /// existing RRset so multiple addresses per host work.
-    ///
-    /// Used for the zone apex, which cannot be expressed as a hostname label.
     async fn upsert_record_at(
         &self,
         name: Name,
@@ -354,7 +318,6 @@ impl DnsUpdater {
         Ok(())
     }
 
-    /// Delete a single record by rdata (A or AAAA).
     async fn delete_record(
         &self,
         hostname: &str,
@@ -370,11 +333,6 @@ impl DnsUpdater {
         Ok(())
     }
 
-    /// Create or append an AAAA record.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn upsert_aaaa(
         &self,
         hostname: &str,
@@ -385,11 +343,6 @@ impl DnsUpdater {
             .await
     }
 
-    /// Create or append an A record.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn upsert_a(
         &self,
         hostname: &str,
@@ -400,11 +353,6 @@ impl DnsUpdater {
             .await
     }
 
-    /// Create or append an AAAA record at the zone apex (`<zone>.` itself).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn upsert_apex_aaaa(
         &self,
         addr: Ipv6Addr,
@@ -419,11 +367,6 @@ impl DnsUpdater {
         .await
     }
 
-    /// Create or append an A record at the zone apex (`<zone>.` itself).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn upsert_apex_a(
         &self,
         addr: Ipv4Addr,
@@ -433,11 +376,6 @@ impl DnsUpdater {
             .await
     }
 
-    /// Delete a specific AAAA record.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn delete_aaaa(
         &self,
         hostname: &str,
@@ -447,11 +385,6 @@ impl DnsUpdater {
             .await
     }
 
-    /// Delete a specific A record.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the DNS UPDATE request fails or the server rejects it.
     pub async fn delete_a(
         &self,
         hostname: &str,
@@ -461,12 +394,6 @@ impl DnsUpdater {
             .await
     }
 
-    /// Upsert a PTR record, replacing any existing PTR RRset in one UPDATE.
-    /// Silently skips IPs with no configured reverse zone.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the PTR update fails or the server rejects it.
     pub async fn upsert_ptr(
         &self,
         addr: IpAddr,
@@ -483,15 +410,8 @@ impl DnsUpdater {
         Ok(())
     }
 
-    /// Delete a PTR record only when it still points at hostname.
-    ///
-    /// RFC 2136 delete-by-rdata removes a specific PTR target; if the reverse
-    /// name now points at a different hostname (e.g. after a DHCP rename), the
-    /// update is a no-op and the new target is left untouched.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the PTR delete fails or the server rejects it.
+    /// Delete PTR only if it still points at `hostname`; RFC 2136 delete-by-rdata removes
+    /// just that target, leaving a renamed/different target untouched.
     pub async fn delete_ptr_if_target(
         &self,
         addr: IpAddr,
@@ -509,10 +429,6 @@ impl DnsUpdater {
         Ok(())
     }
 
-    /// Resolve the PTR owner name and reverse zone for `addr`.
-    ///
-    /// Returns `None` when no reverse zone is configured for the address or
-    /// when ULA PTR publishing is disabled.
     fn ptr_location(&self, addr: IpAddr) -> Option<(Name, Name)> {
         match addr {
             IpAddr::V4(ip) => {
@@ -523,15 +439,15 @@ impl DnsUpdater {
                 let zone = self.ula_reverse_zone(ip)?;
                 Some((ipv6_ptr_name(ip), zone))
             }
-            _ => None,
+            IpAddr::V6(_) => None,
         }
     }
 
-    /// Build the fully qualified PTR target name for a bare hostname.
     fn ptr_target(&self, hostname: &str) -> Result<Name, Box<dyn std::error::Error>> {
         Ok(Name::from_ascii(hostname)?.append_domain(&self.zone)?)
     }
 
+    /// Find the matching IPv4 reverse zone; the most-specific prefix wins.
     fn find_ipv4_ptr_zone(&self, addr: Ipv4Addr) -> Option<&Name> {
         let addr_u32 = u32::from(addr);
         self.ipv4_ptr_zones
@@ -547,14 +463,12 @@ impl DnsUpdater {
             .map(|(_, _, name)| name)
     }
 
-    /// Reverse zone for a ULA address, or `None` when ULA PTR is disabled.
     fn ula_reverse_zone(&self, addr: Ipv6Addr) -> Option<Name> {
         self.ula_ptr_enabled.then(|| ula_reverse_zone_name(addr))
     }
 
-    /// Send a DNS UPDATE over TCP and authenticate the TSIG-signed response.
-    /// Opens a fresh connection per call — simpler and avoids CLOSE_WAIT
-    /// leaks caused by server-side idle-timeout disconnects.
+    /// Send a DNS UPDATE over TCP; a fresh connection per call avoids CLOSE_WAIT leaks
+    /// from server-side idle-timeout disconnects.
     async fn send_tcp(&self, mut msg: Message) -> Result<Message, Box<dyn std::error::Error>> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let Some(mut verifier) = msg.finalize(&self.signer, now)? else {
@@ -600,26 +514,6 @@ impl DnsUpdater {
         Ok(result)
     }
 
-    // -- AXFR (uses its own connection -- streaming protocol) --
-
-    /// Fetch all A and AAAA records in the zone via a signed AXFR (RFC 5936).
-    ///
-    /// Returns `(hostname, IpAddr)` pairs where `hostname` is the lowercased
-    /// relative descendant name under the zone apex (e.g. `foo.lan.` and
-    /// `a.b.lan.` in zone `lan.` yield `"foo"` and `"a.b"`). Apex records have
-    /// no relative name and are excluded, as are records other than A and AAAA.
-    ///
-    /// The AXFR query and every response frame are authenticated with TSIG, and
-    /// only a complete transfer framed by matching zone-apex SOA records is
-    /// returned.
-    ///
-    /// Requires `axfr_policy = "AllowSigned"` in the server config.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the TCP connection, TSIG authentication, AXFR
-    /// framing, transfer completeness checks, or message decoding fails, or if
-    /// the transfer exceeds the message, answer, or wire-size limits.
     pub async fn axfr_records(&self) -> Result<Vec<(String, IpAddr)>, Box<dyn std::error::Error>> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let query = Query::new(self.zone.clone(), RecordType::AXFR);
@@ -666,14 +560,11 @@ impl DnsUpdater {
     }
 }
 
-/// Build the PTR owner name for an IPv4 address.
-/// e.g. 192.168.3.5 -> `5.3.168.192.in-addr.arpa.`
 fn ipv4_ptr_name(addr: Ipv4Addr) -> Name {
     let [o0, o1, o2, o3] = addr.octets();
-    Name::from_ascii(format!("{}.{}.{}.{}.in-addr.arpa.", o3, o2, o1, o0)).expect("always valid")
+    Name::from_ascii(format!("{o3}.{o2}.{o1}.{o0}.in-addr.arpa.")).expect("always valid")
 }
 
-/// Build the PTR owner name for an IPv6 address (nibble-reversed).
 fn ipv6_ptr_name(addr: Ipv6Addr) -> Name {
     let nibbles: String = addr
         .octets()
@@ -687,20 +578,15 @@ fn ipv6_ptr_name(addr: Ipv6Addr) -> Name {
             [lo, '.', hi, '.']
         })
         .collect();
-    Name::from_ascii(format!("{}ip6.arpa.", nibbles)).expect("always valid")
+    Name::from_ascii(format!("{nibbles}ip6.arpa.")).expect("always valid")
 }
 
-/// Derive the reverse zone name for a ULA (fc00::/7) address.
-///
-/// fc00::/7 is split across two reverse zones: `fc00::/8` reverses into
-/// `c.f.ip6.arpa` and `fd00::/8` into `d.f.ip6.arpa`.
 fn ula_reverse_zone_name(addr: Ipv6Addr) -> Name {
     let [first, ..] = addr.octets();
     let label = if (first & 0x01) == 0 { "c" } else { "d" };
     Name::from_ascii(format!("{label}.f.ip6.arpa.")).expect("always valid")
 }
 
-/// Derive the reverse zone name for an IPv4 subnet (only /8, /16, /24 boundaries).
 fn ipv4_zone_name(net: Ipv4Addr, prefix_len: u8) -> Name {
     let [o0, o1, o2, _] = net.octets();
     let s = match prefix_len {
@@ -712,21 +598,17 @@ fn ipv4_zone_name(net: Ipv4Addr, prefix_len: u8) -> Name {
     Name::from_ascii(&s).expect("always valid")
 }
 
-/// Extract the lowercased relative descendant name under the zone apex.
-///
-/// e.g. `"foo.lan."` with zone `"lan."` -> `Some("foo")` and `"a.b.lan."` with
-/// zone `"lan."` -> `Some("a.b")`. Returns `None` for the apex itself or for
-/// names outside the zone.
+/// Extract lowercased relative name under the zone apex; None for apex or out-of-zone names.
 fn extract_hostname(name: &Name, zone: &Name) -> Option<String> {
     let n = name.to_ascii().to_lowercase();
     let z = zone.to_ascii().to_lowercase();
     let n = n.trim_end_matches('.');
     let z = z.trim_end_matches('.');
     if n == z {
-        return None; // apex record
+        return None;
     }
     let suffix = format!(".{z}");
-    n.strip_suffix(&suffix).map(|s| s.to_string())
+    n.strip_suffix(&suffix).map(str::to_string)
 }
 
 #[cfg(test)]
@@ -819,18 +701,17 @@ mod tests {
         message
     }
 
-    fn sign_response(mut response: Message, signer: &TSigner, request: &Message) -> Message {
-        let request_tsig = request
+    fn sign_response(mut response: Message, signer: TSigner, request: &Message) -> Message {
+        let request_tsig = &request
             .signature()
             .expect("test request is TSIG-signed")
-            .data
-            .clone();
+            .data;
         let unsigned = response.to_vec().expect("encode unsigned test response");
         let context = TSigResponseContext::new(
             request.metadata.id,
             request_tsig.time,
-            signer.clone(),
-            request_tsig.mac,
+            signer,
+            request_tsig.mac.clone(),
             None,
         );
         let signature = context.sign(&unsigned).expect("sign test response");
@@ -926,7 +807,7 @@ mod tests {
         assert_eq!(zone.name, rev_zone);
         assert_eq!(zone.query_type, RecordType::SOA);
         assert_eq!(zone.query_class, DNSClass::IN);
-        assert!(message.prerequisites().is_empty());
+        assert_eq!(message.prerequisites(), []);
 
         let updates = message.updates();
         assert_eq!(updates.len(), 2);
@@ -962,7 +843,7 @@ mod tests {
         let query = message.queries.first().expect("one zone section");
         assert_eq!(query.name, zone);
         assert_eq!(query.query_type, RecordType::SOA);
-        assert!(message.prerequisites().is_empty());
+        assert_eq!(message.prerequisites(), []);
 
         let updates = message.updates();
         assert_eq!(updates.len(), 1);
@@ -1042,8 +923,6 @@ mod tests {
 
     #[test]
     fn axfr_collector_accepts_apex_soa_with_relative_zone_name() {
-        // `--zone lan` (no trailing dot) parses as a relative Name, while
-        // wire-decoded records are absolute (`lan.`).
         let mut collector =
             AxfrCollector::new(Cow::Owned(Name::from_ascii("lan").unwrap()), AXFR_TEST_ID);
         collector
@@ -1288,7 +1167,7 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let (_, request) = read_tcp_message(&mut stream).await.unwrap();
             let response = Message::response(request.metadata.id, request.metadata.op_code);
-            let signed = sign_response(response, &signer, &request);
+            let signed = sign_response(response, signer, &request);
             send_frame(&mut stream, &signed.to_vec().unwrap())
                 .await
                 .unwrap();
@@ -1339,7 +1218,7 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let (_, request) = read_tcp_message(&mut stream).await.unwrap();
             let response = Message::response(request.metadata.id, request.metadata.op_code);
-            let mut signed = sign_response(response, &signer, &request);
+            let mut signed = sign_response(response, signer, &request);
             signed.metadata.id = request.metadata.id.wrapping_add(1);
             send_frame(&mut stream, &signed.to_vec().unwrap())
                 .await
@@ -1371,7 +1250,7 @@ mod tests {
             response.add_answer(opening.clone());
             response.add_answer(a_record("host.lan.", Ipv4Addr::new(192, 168, 1, 30)));
             response.add_answer(opening);
-            let signed = sign_response(response, &signer, &request);
+            let signed = sign_response(response, signer, &request);
             send_frame(&mut stream, &signed.to_vec().unwrap())
                 .await
                 .unwrap();
@@ -1409,7 +1288,7 @@ mod tests {
             response.add_answer(opening.clone());
             response.add_answer(a_record("host.lan.", Ipv4Addr::new(192, 168, 1, 30)));
             response.add_answer(opening);
-            let signed = sign_response(response, &signer, &request);
+            let signed = sign_response(response, signer, &request);
             send_frame(&mut stream, &signed.to_vec().unwrap())
                 .await
                 .unwrap();
@@ -1468,7 +1347,7 @@ mod tests {
             response.add_answer(opening.clone());
             response.add_answer(a_record("host.lan.", Ipv4Addr::new(192, 168, 1, 30)));
             response.add_answer(opening);
-            let mut signed = sign_response(response, &signer, &request);
+            let mut signed = sign_response(response, signer, &request);
             let answer = signed
                 .answers
                 .get_mut(1)

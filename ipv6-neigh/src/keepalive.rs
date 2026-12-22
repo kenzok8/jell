@@ -1,4 +1,3 @@
-//! GUA/ULA neighbour maintenance independent of DNS publication and DHCP names.
 use crate::filter::{if_ipv6_in_private_subnet, ipv6_in_prefix, is_gua_ipv6};
 use crate::iface::is_addr_deprecated;
 use crate::observer::{CALIBRATION_INTERVAL, NeighbourEvent, Observer};
@@ -14,7 +13,7 @@ use rtnetlink::{Handle, new_connection};
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::time::{self, MissedTickBehavior};
 
@@ -30,9 +29,7 @@ pub(crate) struct Config {
     pub interval_secs: u64,
     pub per_host: usize,
     pub retention_secs: u64,
-    /// Maintain GUA (2000::/3) neighbours.
     pub track_gua: bool,
-    /// Maintain ULA (fc00::/7) neighbours.
     pub track_ula: bool,
 }
 struct Candidate {
@@ -78,7 +75,9 @@ pub(crate) struct Snapshot {
 
 impl Managed {
     fn lock(&self) -> MutexGuard<'_, Candidates> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0
+            .lock()
+            .expect("keepalive candidate table lock poisoned")
     }
 
     pub(crate) fn handles(&self, ifindex: u32, addr: Ipv6Addr, mac: [u8; 6]) -> bool {
@@ -88,7 +87,6 @@ impl Managed {
             && table.entries.get(&addr).is_some_and(|e| e.mac == mac)
     }
 
-    /// Capture a read-only view of the current candidate and tombstone tables.
     pub(crate) fn snapshot(&self) -> Snapshot {
         let table = self.lock();
         let now = Instant::now();
@@ -127,13 +125,13 @@ impl Candidates {
         let mac = mac.into();
         let mac_bytes = mac.bytes();
         let mac_valid = mac.valid_unicast();
-        // Respect administrative entries and learned ownership even when the
-        // new owner's NUD state is not yet eligible for admission.
+        // Administrative entries are never tracked and drop any tombstone for the address.
         if matches!(state, NeighbourState::Permanent | NeighbourState::Noarp) {
             self.entries.remove(&addr);
             self.tombstones.retain(|(ip, _), _| *ip != addr);
             return;
         }
+        // Learned owner change replaces the old MAC even when the new state is not eligible.
         if let Some(valid) = mac_valid
             && self
                 .entries
@@ -155,7 +153,8 @@ impl Candidates {
                 retired.pending = false;
             }
         }
-        // A valid unicast MAC is always non-empty, so the presence flag is true here.
+        // Retain tracked entries on FAILED: it usually means multicast NS went
+        // unanswered, which the next unicast NUD can still recover.
         if mac_valid.is_none() || !should_track_neighbour(state, true) {
             if let Some(entry) = self.entries.get_mut(&addr)
                 && (mac.is_empty() || mac_bytes == Some(entry.mac))
@@ -185,13 +184,11 @@ impl Candidates {
         if config.per_host == 0 || self.entries.len() >= MAX_CANDIDATES {
             return;
         }
-        // Quota is per (MAC, address family) so a full GUA set cannot starve ULA.
-        // Guard here as well as in Scope::permits so a direct caller can never
-        // park an unmaintainable address in a shared "no family" quota bucket.
         let Some(family) = family_of(&addr) else {
             return;
         };
         let key = (addr, mac);
+        // A non-Reachable observation cannot re-add an address while its tombstone is unexpired.
         if state != NeighbourState::Reachable
             && self
                 .tombstones
@@ -200,6 +197,8 @@ impl Candidates {
         {
             return;
         }
+        // Quota is per (MAC, address family) so a full GUA set cannot starve ULA;
+        // the family guard above keeps unmaintainable addresses out of quota too.
         if self
             .entries
             .iter()
@@ -207,8 +206,8 @@ impl Candidates {
             .count()
             >= config.per_host
         {
-            // Confirmed rotation can replace a candidate never confirmed at all.
-            // Repeated dump order cannot displace other confirmed addresses.
+            // Confirmed rotation can only replace an unconfirmed candidate, so repeated
+            // dump order cannot displace confirmed addresses.
             let evict = (state == NeighbourState::Reachable)
                 .then(|| {
                     self.entries
@@ -242,8 +241,8 @@ impl Candidates {
         );
     }
 
-    // A genuinely new STALE notification after retirement warrants one bounded
-    // recovery probe. Repeated snapshots and our own PROBE events do not.
+    // Only a genuine new STALE notification after retirement warrants one bounded
+    // recovery probe; repeated snapshots and our own PROBE events do not.
     fn recovery_hint(
         &mut self,
         addr: Ipv6Addr,
@@ -317,12 +316,9 @@ impl Candidates {
             debug!("keepalive: retired unconfirmed address {addr}");
         }
     }
+    // The 1s tick services at most 16 candidates (16 probes/s cap); at the default
+    // 30s interval more than ~480 candidates exceed the configured interval.
     fn due(&self, now: Instant, config: &Config) -> Vec<Ipv6Addr> {
-        // The 1s tick services at most 16 candidates, so the sweep rate is
-        // capped at a fixed 16 probes/s regardless of entry count.  At the
-        // default 30s interval more than roughly 480 candidates can no longer
-        // be serviced within the configured interval, and the actual sweep
-        // period exceeds it.
         let interval_secs = usize::try_from(config.interval_secs)
             .unwrap_or(usize::MAX)
             .max(1);
@@ -365,7 +361,6 @@ enum Family {
     Gua,
     Ula,
 }
-/// Address families keepalive may maintain; link-local and everything else is None.
 fn family_of(addr: &Ipv6Addr) -> Option<Family> {
     if is_gua_ipv6(addr) {
         Some(Family::Gua)
@@ -486,10 +481,9 @@ fn apply_snapshot(
     table: &mut Candidates,
     observations: Option<Vec<Observation>>,
     scope: &Scope,
-    _now: Instant,
     config: &Config,
 ) {
-    // Keep interface identity across connection retries, not just one session.
+    // Keep interface identity across retries; a changed ifindex clears entries/tombstones.
     if table.ifindex.is_some_and(|old| old != scope.ifindex) {
         table.entries.clear();
         table.tombstones.clear();
@@ -536,18 +530,13 @@ impl Drop for ConnectionGuard {
     }
 }
 
-/// Remaining work time before this tick must yield, or `None` when the
-/// deadline has already passed.
 fn remaining_tick_budget(deadline: Instant) -> Option<Duration> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     (!remaining.is_zero()).then_some(remaining)
 }
 
-/// Await `probe` under the remaining tick budget.
-///
-/// A timeout is converted into a probe error so the caller can report it and
-/// back the target off.  When no budget remains the probe is not polled and
-/// this returns `None`, leaving an unstarted target due for a later tick.
+/// A timeout becomes a probe error so the caller backs off; `None` when the
+/// budget is exhausted leaves the unstarted target due for a later tick.
 async fn probe_within_budget<F>(deadline: Instant, probe: F) -> Option<Result<bool, String>>
 where
     F: Future<Output = Result<bool, String>>,
@@ -560,8 +549,7 @@ where
     Some(result)
 }
 
-/// Select a pending recovery probe only while tick budget remains; without
-/// budget the tombstone's pending hint is left for a later tick.
+/// No budget leaves the pending recovery hint for a later tick.
 fn recovery_due_within_budget(
     candidates: &mut Candidates,
     deadline: Instant,
@@ -613,7 +601,7 @@ async fn connected(
                 });
                 let mut candidates = managed.lock();
                 candidates.expire(now, config);
-                apply_snapshot(&mut candidates, observations, &updated, now, config);
+                apply_snapshot(&mut candidates, observations, &updated, config);
                 current_scope = Some(updated);
             }
             event = events.next() => {
@@ -645,8 +633,7 @@ async fn connected(
             }
             _ = tick.tick() => {
                 let now = Instant::now();
-                // Bound all probe awaits started by this tick so a hung probe
-                // cannot stall neighbour event handling.
+                // Bound probe awaits in this tick so a hung probe cannot stall events.
                 let tick_deadline = now + TICK_WORK_BUDGET;
                 let due = {
                     let mut candidates = managed.lock();
@@ -660,7 +647,6 @@ async fn connected(
                         break;
                     }
                     if !scope.permits(scope.ifindex, addr) { continue; }
-                    // Only a key lookup, no dump or whole-cache clone on scheduler ticks.
                     // Query the observer before locking managed to keep a single lock order.
                     let looked_up = match observer.lookup(scope.ifindex, IpAddr::V6(addr)) {
                         Err(()) => break,
@@ -794,9 +780,9 @@ mod tests {
         let expired = now + Duration::from_secs(1800);
         table.expire(expired, &config);
         table.observe(addr(1), MAC, NeighbourState::Stale, expired, &config);
-        assert!(table.recovery_due(expired).is_none()); // dump alone cannot revive
+        assert!(table.recovery_due(expired).is_none());
         table.recovery_hint(addr(1), MAC, NeighbourState::Probe);
-        assert!(table.recovery_due(expired).is_none()); // own request isn't evidence
+        assert!(table.recovery_due(expired).is_none());
         table.recovery_hint(addr(1), MAC, NeighbourState::Stale);
         assert_eq!(table.recovery_due(expired), Some((addr(1), MAC_BYTES)));
         table.recovery_hint(addr(1), MAC, NeighbourState::Stale);
@@ -805,7 +791,7 @@ mod tests {
                 .recovery_due(expired + Duration::from_secs(1))
                 .is_none()
         );
-        assert!(table.entries.is_empty()); // no confirmation, no renewed retention
+        assert!(table.entries.is_empty());
         table.observe(addr(1), MAC, NeighbourState::Reachable, expired, &config);
         assert_eq!(table.entries[&addr(1)].last_confirmed, Some(expired));
         assert!(
@@ -866,7 +852,7 @@ mod tests {
         };
         {
             let mut table = managed.lock();
-            apply_snapshot(&mut table, None, &scope, now, &cfg);
+            apply_snapshot(&mut table, None, &scope, &cfg);
             table.observe(addr(1), MAC, NeighbourState::Reachable, now, &cfg);
             table.observe(addr(2), MAC, NeighbourState::Reachable, now, &cfg);
         }
@@ -874,7 +860,7 @@ mod tests {
         assert!(!managed.handles(7, addr(2), MAC_BYTES));
         assert!(!managed.handles(8, addr(1), MAC_BYTES));
         scope.prefixes[0].addr = "2001:db8:abcd::1".parse().unwrap();
-        apply_snapshot(&mut managed.lock(), None, &scope, now, &cfg);
+        apply_snapshot(&mut managed.lock(), None, &scope, &cfg);
         assert!(!managed.handles(7, addr(1), MAC_BYTES));
     }
     #[test]
@@ -893,7 +879,6 @@ mod tests {
                 track_gua: true,
                 track_ula: true,
             },
-            now,
             &config,
         );
         assert_eq!(table.entries.len(), 1);
@@ -906,7 +891,6 @@ mod tests {
                 track_gua: true,
                 track_ula: true,
             },
-            now,
             &config,
         );
         assert!(table.entries.is_empty());
@@ -931,7 +915,6 @@ mod tests {
         assert_eq!(args.keepalive_per_host, 8);
         assert_eq!(args.keepalive_retention, 1800);
         assert_eq!(args.keepalive_interval, 30);
-        // ULA maintenance is opt-in: enabling GUA keepalive must not change it.
         assert!(!args.keepalive_ula);
         assert!(
             crate::Cli::try_parse_from(["ipv6-neigh", "--keepalive-gua", "--keepalive-ula"])
@@ -952,9 +935,6 @@ mod tests {
     #[test]
     fn retired_keepalive_flag_names_are_rejected() {
         use clap::Parser;
-        // The tuning flags were renamed when they started governing both
-        // families.  No aliases: a stale args file must fail loudly rather
-        // than silently start with the wrong cadence.
         for flag in [
             "--keepalive-gua-interval",
             "--keepalive-gua-per-host",
@@ -1097,13 +1077,10 @@ mod tests {
         table.recovery_hint(addr(2), mac_b, NeighbourState::Stale);
         table.recovery_hint(addr(1), mac_a, NeighbourState::Stale);
         let query_at = expired + Duration::from_secs(1);
-        // Same next_retry: the lexicographically smaller (address, mac) wins.
         assert_eq!(table.recovery_due(query_at), Some((addr(1), mac_a_bytes)));
         assert!(!table.tombstones[&(addr(1), mac_a_bytes)].pending);
         assert!(table.tombstones[&(addr(2), mac_b_bytes)].pending);
-        // The winner was rescheduled; the remaining pending tombstone is next.
         assert_eq!(table.recovery_due(query_at), Some((addr(2), mac_b_bytes)));
-        // An earlier next_retry wins even when its key sorts later.
         table.recovery_hint(addr(1), mac_a, NeighbourState::Stale);
         table.recovery_hint(addr(2), mac_b, NeighbourState::Stale);
         table
@@ -1198,7 +1175,6 @@ mod tests {
         assert!(enabled.permits(7, inside));
         assert!(!enabled.permits(8, inside));
         assert!(!enabled.permits(7, outside));
-        // Link-local, multicast and loopback are never maintainable families.
         for other in ["fe80::1", "ff02::1", "::1"] {
             assert!(!enabled.permits(7, other.parse().unwrap()));
         }
@@ -1209,7 +1185,6 @@ mod tests {
             track_ula: false,
         };
         assert!(!disabled.permits(7, inside));
-        // The families switch independently: ULA-only must ignore GUA.
         let ula_only = Scope {
             ifindex: 7,
             prefixes: vec![ula_prefix()],
@@ -1227,11 +1202,9 @@ mod tests {
         let now = Instant::now();
         let ula: Ipv6Addr = "fd12:3456:789a::5".parse().unwrap();
         table.observe(addr(1), MAC, NeighbourState::Reachable, now, &config);
-        // A full GUA set must not reject a ULA candidate for the same MAC.
         table.observe(ula, MAC, NeighbourState::Reachable, now, &config);
         assert!(table.entries.contains_key(&addr(1)));
         assert!(table.entries.contains_key(&ula));
-        // The quota still applies within the family.
         table.observe(
             "fd12:3456:789a::6".parse().unwrap(),
             MAC,
@@ -1243,8 +1216,6 @@ mod tests {
     }
     #[test]
     fn unmaintainable_addresses_never_enter_candidates() {
-        // observe() is reachable directly, so it must not rely on Scope::permits
-        // to reject families keepalive cannot maintain.
         let mut table = Candidates::default();
         let config = config();
         let now = Instant::now();
@@ -1255,7 +1226,6 @@ mod tests {
             assert!(!table.entries.contains_key(&addr), "{ip}");
             assert!(table.tombstones.is_empty(), "{ip}");
         }
-        // The guard must not disturb legitimate admission for either family.
         let ula: Ipv6Addr = "fd12:3456:789a::5".parse().unwrap();
         table.observe(addr(1), MAC, NeighbourState::Reachable, now, &config);
         table.observe(ula, MAC, NeighbourState::Reachable, now, &config);
@@ -1277,10 +1247,9 @@ mod tests {
         };
         {
             let mut table = managed.lock();
-            apply_snapshot(&mut table, None, &scope, now, &config());
+            apply_snapshot(&mut table, None, &scope, &config());
             table.observe(ula, MAC, NeighbourState::Reachable, now, &config());
         }
-        // The DNS scheduler must stand down for an address keepalive owns.
         assert!(managed.handles(7, ula, MAC_BYTES));
         assert!(!managed.handles(8, ula, MAC_BYTES));
         let disabled = Scope {
@@ -1288,7 +1257,7 @@ mod tests {
             ..scope
         };
         assert!(!disabled.permits(7, ula));
-        apply_snapshot(&mut managed.lock(), None, &disabled, now, &config());
+        apply_snapshot(&mut managed.lock(), None, &disabled, &config());
         assert!(!managed.handles(7, ula, MAC_BYTES));
     }
     #[test]
@@ -1302,7 +1271,7 @@ mod tests {
         table.expire(expired, &config);
         assert!(table.entries.is_empty());
         table.observe(ula, MAC, NeighbourState::Stale, expired, &config);
-        assert!(table.entries.is_empty()); // a dump alone cannot revive it
+        assert!(table.entries.is_empty());
         table.recovery_hint(ula, MAC, NeighbourState::Stale);
         assert_eq!(table.recovery_due(expired), Some((ula, MAC_BYTES)));
         table.observe(ula, MAC, NeighbourState::Reachable, expired, &config);
@@ -1338,6 +1307,9 @@ mod tests {
         let managed = Managed::default();
         let config = config();
         let now = Instant::now();
+        let Some(confirmed_at) = now.checked_sub(Duration::from_secs(10)) else {
+            return;
+        };
         {
             let mut table = managed.lock();
             table.ifindex = Some(7);
@@ -1346,7 +1318,7 @@ mod tests {
                 addr(1),
                 MAC,
                 NeighbourState::Reachable,
-                now - Duration::from_secs(10),
+                confirmed_at,
                 &config,
             );
             table.attempted(addr(1), now, &config, true);
@@ -1437,7 +1409,7 @@ mod tests {
 
     #[tokio::test]
     async fn exhausted_tick_budget_does_not_start_or_record_a_probe() {
-        let deadline = Instant::now() - Duration::from_millis(1);
+        let deadline = Instant::now();
         let result =
             probe_within_budget(deadline, std::future::ready(Ok::<bool, String>(true))).await;
         assert!(result.is_none());
@@ -1459,10 +1431,10 @@ mod tests {
                 .get(&key)
                 .is_some_and(|retired| retired.pending)
         );
-        assert!(
-            recovery_due_within_budget(&mut table, expired - Duration::from_millis(1), expired,)
-                .is_none()
-        );
+        let just_before_expiry = expired
+            .checked_sub(Duration::from_millis(1))
+            .expect("expiry deadline is 1800s in the future");
+        assert!(recovery_due_within_budget(&mut table, just_before_expiry, expired).is_none());
         assert!(
             table
                 .tombstones

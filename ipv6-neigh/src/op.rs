@@ -9,17 +9,9 @@ use log::warn;
 
 use crate::filter::if_ipv6_in_private_subnet;
 
-/// Production ubus socket path.
 const UBUS_SOCKET_PATH: &str = "/var/run/ubus/ubus.sock";
-/// Maximum blocking time for one ubus I/O phase.
 const UBUS_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Call a ubus object method and decode its JSON response.
-///
-/// # Errors
-///
-/// Returns an error if the ubus socket cannot be opened, the call fails, or
-/// the response is not valid JSON.
 pub fn call_ubus(obj_path: &str, method: &str) -> Result<Value, Box<dyn std::error::Error>> {
     call_ubus_at(
         Path::new(UBUS_SOCKET_PATH),
@@ -29,49 +21,60 @@ pub fn call_ubus(obj_path: &str, method: &str) -> Result<Value, Box<dyn std::err
     )
 }
 
-/// Call a ubus object method using `socket` and a per-I/O-phase timeout.
-///
-/// The timeout is installed on the `UnixStream` before `ubus::Connection::new`
-/// because that constructor blocks in the HELLO read before any connection
-/// timeout can be configured.  Installing it again through
-/// `Connection::set_timeout` gives the subsequent lookup and invoke phases
-/// per-operation deadlines.  `Connection::call` still runs those phases under
-/// separate deadlines, so the worst case is finite but spans multiple phases
-/// rather than one fixed total.
-///
-/// # Errors
-///
-/// Returns an error if the socket cannot be opened, the handshake or call
-/// times out or fails, or the response is not valid JSON.
+/// Install timeout on the socket before `Connection::new` (its HELLO read blocks),
+/// then via `set_timeout`; each phase has its own deadline, not one fixed total.
 fn call_ubus_at(
     socket: &Path,
     timeout: Duration,
     obj_path: &str,
     method: &str,
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    let stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
-    let mut connection = ubus::Connection::new(stream)?;
-    connection.set_timeout(Some(timeout))?;
-    let json = connection.call(obj_path, method, "")?;
-    let parsed: Value = serde_json::from_str(&json)?;
+    let stream = UnixStream::connect(socket).map_err(|error| {
+        format!(
+            "failed to connect to ubus socket {}: {error}",
+            socket.display()
+        )
+    })?;
+    stream.set_read_timeout(Some(timeout)).map_err(|error| {
+        format!(
+            "failed to set read timeout on ubus socket {}: {error}",
+            socket.display()
+        )
+    })?;
+    stream.set_write_timeout(Some(timeout)).map_err(|error| {
+        format!(
+            "failed to set write timeout on ubus socket {}: {error}",
+            socket.display()
+        )
+    })?;
+    let mut connection = ubus::Connection::new(stream).map_err(|error| {
+        format!(
+            "failed to establish ubus connection on socket {}: {error}",
+            socket.display()
+        )
+    })?;
+    connection.set_timeout(Some(timeout)).map_err(|error| {
+        format!(
+            "failed to set ubus timeout on socket {}: {error}",
+            socket.display()
+        )
+    })?;
+    let json = connection
+        .call(obj_path, method, "")
+        .map_err(|error| format!("ubus call {obj_path}.{method} failed: {error}"))?;
+    let parsed: Value = serde_json::from_str(&json)
+        .map_err(|error| format!("invalid JSON from ubus call {obj_path}.{method}: {error}"))?;
     Ok(parsed)
 }
 
-/// DHCP lease data used by the daemon.
-///
-/// hostnames is the raw MAC -> DNS-label map (IPv4 leases first, IPv6
-/// leases fill gaps).  preferred_v6 records the DHCPv6-assigned ULA per MAC;
-/// it is only a tie-breaker for AAAA selection and never publishes an address
-/// that has not been seen in the neighbour table.
+/// `hostnames`: IPv4 leases first, IPv6 fills gaps. `preferred_v6`: DHCPv6 ULA per
+/// MAC, a tie-breaker for AAAA selection only (never publishes unseen addresses).
 #[derive(Default)]
 pub struct Leases {
     pub hostnames: HashMap<[u8; 6], String>,
     pub preferred_v6: HashMap<[u8; 6], Ipv6Addr>,
 }
 
-/// Decode a twelve-hex-digit MAC string (e.g. "020000000003") into raw bytes.
 fn hex_to_mac(hex: &str) -> Option<[u8; 6]> {
     let bytes = hex.as_bytes();
     if bytes.len() != 12 {
@@ -86,13 +89,8 @@ fn hex_to_mac(hex: &str) -> Option<[u8; 6]> {
     Some(mac)
 }
 
-/// Normalize a lease MAC to raw bytes.
-///
-/// Accept a bare 12-hex-digit address or six two-hex-digit groups joined by
-/// one consistent `:` or `-` separator.  Reject doubled, mixed, or trailing
-/// separators and wrong group sizes instead of silently deleting them.  This
-/// keeps the common spellings (including odhcpd's bare lowercase form) while
-/// refusing malformed input that could otherwise collapse into a valid MAC.
+/// Accept bare 12-hex or six 2-hex groups with one consistent `:`/`-` separator;
+/// reject malformed separators or group sizes instead of silently collapsing them.
 fn normalize_mac(raw: &str) -> Option<[u8; 6]> {
     if raw.len() == 12 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return hex_to_mac(raw);
@@ -121,9 +119,7 @@ fn normalize_mac(raw: &str) -> Option<[u8; 6]> {
     Some(mac)
 }
 
-/// Sanitize a DHCP hostname into a valid DNS label.
-/// Replaces invalid characters with '-', collapses consecutive hyphens,
-/// strips leading/trailing hyphens, and truncates to 63 chars.
+/// Lowercase into a DNS label: invalid chars -> '-', collapse/trim '-', truncate to 63 chars.
 fn sanitize_hostname(raw: &str) -> String {
     let sanitized: String = raw
         .chars()
@@ -135,33 +131,26 @@ fn sanitize_hostname(raw: &str) -> String {
             }
         })
         .collect();
-    // Collapse consecutive hyphens and strip leading/trailing
     let collapsed: String = sanitized
         .split('-')
         .filter(|s| !s.is_empty())
         .collect::<Vec<&str>>()
         .join("-");
-    // Truncate to 63 chars (max DNS label length), then strip a trailing '-'.
-    let truncated: String = collapsed.chars().take(63).collect();
-    truncated.trim_end_matches('-').to_owned()
+    let mut truncated: String = collapsed.chars().take(63).collect();
+    let trimmed_len: usize = truncated.trim_end_matches('-').len();
+    truncated.truncate(trimmed_len);
+    truncated
 }
 
-/// Extract a MAC address from a DHCPv6 DUID string.
-///
-/// Supports DUID-LLT (type 1, 28 hex digits) and DUID-LL (type 3, 20 hex
-/// digits) with Ethernet hardware type 1.  Other DUID types, non-Ethernet
-/// hardware types, wrong lengths, and trailing data are rejected so arbitrary
-/// bytes cannot be mistaken for a MAC.  Returns the raw MAC bytes.
+/// Decode DUID-LLT (type 1, 28 hex) or DUID-LL (type 3, 20 hex) with Ethernet
+/// hardware type 1; reject other types, lengths, or extra trailing data.
 fn mac_from_duid(duid: &str) -> Option<[u8; 6]> {
-    // All chars must be hex digits
     if !duid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
 
     let duid_type = u16::from_str_radix(duid.get(0..4)?, 16).ok()?;
 
-    // DUID-LLT (1): type(4) + hw_type(4) + time(8) + mac(12) = 28 hex chars.
-    // DUID-LL  (3): type(4) + hw_type(4) + mac(12)           = 20 hex chars.
     let (expected_len, mac_offset) = match duid_type {
         1 => (28, 16),
         3 => (20, 8),
@@ -180,14 +169,7 @@ fn mac_from_duid(duid: &str) -> Option<[u8; 6]> {
     hex_to_mac(mac_hex)
 }
 
-/// Return the per-interface lease map from a `dhcp ipv4leases`/`ipv6leases`
-/// response.
-///
-/// odhcpd 2026.12.05 moved the leases under an `interface` object keyed by the
-/// UCI interface name (`lan`), with the Linux device (`br-lan`) demoted to a
-/// per-interface `device` field.  Older releases keyed the same map directly
-/// under `device` using the device name.  Accept both layouts so a downgrade
-/// (or an older OpenWrt release) keeps working.
+/// Accept current odhcpd `interface` layout and legacy `device` layout for downgrades.
 fn lease_groups(response: &Value) -> Option<&Map<String, Value>> {
     response
         .get("interface")
@@ -195,9 +177,7 @@ fn lease_groups(response: &Value) -> Option<&Map<String, Value>> {
         .or_else(|| response.get("device").and_then(Value::as_object))
 }
 
-/// Pick a lifetime field, preferring the current odhcpd spelling and falling
-/// back to the legacy one.  Null is treated as absent so older data remains
-/// eligible.
+/// Prefer the current odhcpd lifetime field; null is treated as absent (eligible).
 fn lifetime_field<'a>(address: &'a Value, current: &str, legacy: &str) -> Option<&'a Value> {
     address
         .get(current)
@@ -205,16 +185,13 @@ fn lifetime_field<'a>(address: &'a Value, current: &str, legacy: &str) -> Option
         .or_else(|| address.get(legacy).filter(|value| !value.is_null()))
 }
 
-/// A present zero lifetime marks the address deprecated or expired.  Missing
-/// fields stay eligible, and infinite values (such as u32::MAX or -1) are
-/// nonzero so they remain eligible too.
+/// A zero lifetime marks deprecated/expired; missing fields and infinite values stay eligible.
 fn lifetime_is_zero(lifetime: Option<&Value>) -> bool {
     lifetime
         .and_then(Value::as_i64)
         .is_some_and(|seconds| seconds == 0)
 }
 
-/// True when neither lifetime field marks the address as deprecated or expired.
 fn address_has_usable_lifetime(address: &Value) -> bool {
     let preferred = lifetime_field(address, "preferred-lifetime", "preferred");
     let valid = lifetime_field(address, "valid-lifetime", "valid");
@@ -228,8 +205,7 @@ fn parse_ipv4_leases(leases: &Value) -> Result<HashMap<[u8; 6], String>, String>
     let mut result = HashMap::new();
 
     for (_group, device_data) in groups {
-        // A group without a leases array is not fatal; odhcpd may publish an
-        // interface that currently has no active leases.
+        // A missing leases array is not fatal; odhcpd may publish an idle interface.
         let Some(items) = device_data["leases"].as_array() else {
             continue;
         };
@@ -244,7 +220,6 @@ fn parse_ipv4_leases(leases: &Value) -> Result<HashMap<[u8; 6], String>, String>
             if hostname.is_empty() {
                 continue;
             }
-            // Store bare hostname only; the zone is appended by DnsUpdater
             result.insert(mac, hostname);
         }
     }
@@ -252,10 +227,8 @@ fn parse_ipv4_leases(leases: &Value) -> Result<HashMap<[u8; 6], String>, String>
     Ok(result)
 }
 
-/// Merge DHCPv6 lease data: fill missing hostnames and record the assigned ULA
-/// (preferred address) per MAC.  IPv4 mappings take precedence.  A present
-/// zero preferred or valid lifetime excludes that address as deprecated or
-/// expired, while missing lifetime fields remain eligible for older data.
+/// Fill hostname gaps and record preferred ULA per MAC; IPv4 mappings take precedence
+/// and only ULAs with a usable lifetime are eligible.
 fn merge_ipv6_leases(leases: &mut Leases, v6leases: &Value) {
     let Some(groups) = lease_groups(v6leases) else {
         return;
@@ -273,9 +246,7 @@ fn merge_ipv6_leases(leases: &mut Leases, v6leases: &Value) {
                 continue;
             };
 
-            // Prefer the first eligible ULA address in the lease; GUA, PD, and
-            // deprecated/expired addresses are ignored (PD is a prefix, not a
-            // host address).
+            // First eligible ULA wins; GUA, PD, and deprecated/expired addresses are skipped.
             let ula = lease["ipv6-addr"].as_array().and_then(|addrs| {
                 addrs.iter().find_map(|addr| {
                     if !address_has_usable_lifetime(addr) {
@@ -296,8 +267,6 @@ fn merge_ipv6_leases(leases: &mut Leases, v6leases: &Value) {
                     .map(sanitize_hostname)
                     .filter(|hostname| !hostname.is_empty())
             };
-            // IPv4 mappings take precedence; `or_insert` keeps the first
-            // eligible ULA and hostname observed for duplicate leases.
             if let Some(addr) = ula {
                 leases.preferred_v6.entry(mac).or_insert(addr);
             }
@@ -308,11 +277,6 @@ fn merge_ipv6_leases(leases: &mut Leases, v6leases: &Value) {
     }
 }
 
-/// Get the MAC-to-hostname mapping and DHCPv6 preferred ULA mapping.
-///
-/// # Errors
-///
-/// Returns an error if both the IPv4 and IPv6 lease queries fail.
 pub fn get_lease() -> Result<Leases, String> {
     let mut leases = Leases::default();
 
@@ -368,8 +332,6 @@ mod tests {
         let listener = UnixListener::bind(&path).expect("bind test ubus socket");
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept test ubus client");
-            // Hold the connection open without a HELLO so the client blocks in
-            // its pre-HELLO read until the injected timeout expires.
             let _ = std::io::copy(&mut stream, &mut std::io::sink());
         });
 
@@ -395,9 +357,6 @@ mod tests {
         let listener = UnixListener::bind(&path).expect("bind test ubus socket");
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept test ubus client");
-            // HELLO frame: version 0, cmd 0 (HELLO), sequence 0, peer id 0,
-            // followed by an empty 4-byte blob tag.  The client then sends a
-            // LOOKUP request and waits for a reply this server never sends.
             let hello: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4];
             std::io::Write::write_all(&mut stream, &hello).expect("write ubus HELLO");
             let _ = std::io::copy(&mut stream, &mut std::io::sink());
@@ -441,12 +400,10 @@ mod tests {
 
     #[test]
     fn mac_from_duid_llt_and_ll() {
-        // DUID-LLT: type 1, hw 1, time 314241ba, mac 020000000002
         assert_eq!(
             mac_from_duid("00010001314241ba020000000002"),
             Some(mac("02:00:00:00:00:02"))
         );
-        // DUID-LL: type 3, hw 1, mac 001132123456
         assert_eq!(
             mac_from_duid("00030001001132123456"),
             Some(mac("00:11:32:12:34:56"))
@@ -457,10 +414,8 @@ mod tests {
 
     #[test]
     fn mac_from_duid_requires_ethernet_type_and_exact_length() {
-        // Non-Ethernet hardware types are rejected for both DUID forms.
         assert_eq!(mac_from_duid("00010006314241ba020000000002"), None);
         assert_eq!(mac_from_duid("00030002020000000001"), None);
-        // Extra trailing bytes or missing bytes must not be ignored.
         assert_eq!(mac_from_duid("00010001314241ba02000000000200"), None);
         assert_eq!(mac_from_duid("0003000102000000000100"), None);
         assert_eq!(mac_from_duid("00010001314241ba0200000000"), None);
@@ -564,8 +519,6 @@ mod tests {
 
     #[test]
     fn parse_ipv4_leases_interface_layout() {
-        // odhcpd 2026.12.05: top-level "interface" keyed by UCI name, the
-        // Linux device moved into each entry, and the address under "address".
         let v = json!({
             "interface": {
                 "lan": {
@@ -577,7 +530,7 @@ mod tests {
                             "accept-reconf": false,
                             "flags": ["bound"],
                             "address": "192.0.2.10",
-                            "valid": 1809609
+                            "valid": 1_809_609
                         },
                         {
                             "mac": "020000000011",

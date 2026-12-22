@@ -1,5 +1,3 @@
-//! Local Unix-socket runtime status query: daemon listener task and CLI client.
-
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,11 +18,10 @@ pub(crate) const REQUEST_QUEUE_CAPACITY: usize = 8;
 const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// One-shot responder supplied by a client connection to the main loop.
 pub(crate) type StatusRequest = oneshot::Sender<Value>;
 
-/// Removes a bound status socket file, but only while the path still refers to
-/// the socket this daemon created.
+/// Removes the bound status socket file, but only while the path still refers to
+/// the socket this daemon created (matching dev/ino).
 struct SocketFileGuard {
     path: PathBuf,
     dev: u64,
@@ -50,26 +47,18 @@ impl Drop for SocketFileGuard {
             && metadata.dev() == self.dev
             && metadata.ino() == self.ino
         {
-            // Best-effort cleanup: the socket may already be gone.
             let _ = std::fs::remove_file(&self.path);
         }
     }
 }
 
-/// Owns a running status accept task and the socket file it bound.
-///
-/// Dropping the guard aborts the accept task and cleans up the socket file.
+/// Owns the accept task and socket file; drop aborts the task and cleans up the socket.
 pub(crate) struct ListenerGuard {
     task: JoinHandle<()>,
     _socket_file: SocketFileGuard,
 }
 
 impl ListenerGuard {
-    /// Wait for the accept task to finish.
-    ///
-    /// # Errors
-    ///
-    /// Returns the join error if the accept task panicked or was cancelled.
     pub(crate) async fn wait(&mut self) -> Result<(), tokio::task::JoinError> {
         (&mut self.task).await
     }
@@ -81,13 +70,6 @@ impl Drop for ListenerGuard {
     }
 }
 
-/// Remove a stale socket file left by an earlier run, then start accepting
-/// status clients at `path`.
-///
-/// # Errors
-///
-/// Returns an error if the existing path is not a socket, if binding fails, or
-/// if the new socket's permissions cannot be restricted to the owner.
 pub(crate) async fn start_listener(
     path: &Path,
     requests: mpsc::Sender<StatusRequest>,
@@ -95,8 +77,7 @@ pub(crate) async fn start_listener(
     prepare_socket_path(path).await?;
     let listener = UnixListener::bind(path)
         .with_context(|| format!("failed to bind status socket {}", path.display()))?;
-    // Record the newly created socket before any fallible setup so a failed
-    // permissions update still removes it when the guard is dropped.
+    // Record the socket before fallible setup so a failed permissions update still removes it.
     let metadata = tokio::fs::symlink_metadata(path)
         .await
         .with_context(|| format!("failed to inspect new status socket {}", path.display()))?;
@@ -185,11 +166,6 @@ async fn serve_connection(
     Ok(())
 }
 
-/// Connect to a running daemon's status socket and parse its JSON snapshot.
-///
-/// # Errors
-///
-/// Returns an error if the socket cannot be reached, read, or parsed.
 pub(crate) async fn query(path: &Path) -> anyhow::Result<Value> {
     let connect = time::timeout(IO_TIMEOUT, UnixStream::connect(path))
         .await
@@ -354,7 +330,6 @@ mod tests {
         let (requests, _responses) = mpsc::channel(1);
         let listener = start_listener(&path, requests).await.unwrap();
 
-        // Simulate an external process replacing the socket at the same path.
         tokio::fs::remove_file(&path).await.unwrap();
         {
             let _replacement = std::os::unix::net::UnixListener::bind(&path).unwrap();

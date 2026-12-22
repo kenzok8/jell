@@ -1,5 +1,4 @@
-//! One event-driven neighbour view shared by DNS and keepalive.
-//! Only this module performs full neighbour dumps.
+//! One event-driven neighbour view shared by DNS and keepalive; only this module dumps.
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
@@ -31,15 +30,11 @@ pub(crate) struct Observed {
     pub message: NeighbourMessage,
     pub observed_at: Instant,
 }
-/// One neighbour change handed to a subscriber.
 pub(crate) enum NeighbourEvent {
-    /// The neighbour is present. The shared observation is handed out as-is,
-    /// so no netlink message is copied per event.
+    /// Present; shares the cached observation as-is without a per-event copy.
     New(Arc<Observed>),
-    /// The neighbour was removed. The last shared observation is handed out
-    /// unchanged; consumers must apply deletion semantics (for example treat
-    /// the state as FAILED) so cleanup also works when the deletion omitted
-    /// the link-layer address.
+    /// Removed; carries the last observation unchanged, so consumers must apply
+    /// deletion semantics (e.g. treat as FAILED) when lladdr was omitted.
     Del(Arc<Observed>),
 }
 #[derive(Clone, Debug)]
@@ -92,6 +87,16 @@ fn key(message: &NeighbourMessage) -> Option<Key> {
 }
 
 impl Observer {
+    fn read_state(&self) -> std::sync::RwLockReadGuard<'_, State> {
+        self.state
+            .read()
+            .expect("neighbour observer cache lock poisoned")
+    }
+    fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, State> {
+        self.state
+            .write()
+            .expect("neighbour observer cache lock poisoned")
+    }
     #[must_use = "observer handle is discarded"]
     pub(crate) fn new() -> Self {
         let (changes, _) = broadcast::channel(EVENT_CAPACITY);
@@ -116,30 +121,20 @@ impl Observer {
     }
     #[must_use = "readiness result is discarded"]
     pub(crate) fn ready(&self) -> bool {
-        self.state
-            .read()
-            .is_ok_and(|state| state.ready(Instant::now()))
+        self.read_state().ready(Instant::now())
     }
-    /// Run `f` against a complete snapshot under the read lock, or return `None`
-    /// when the view is not synchronized.
-    ///
-    /// `f` executes synchronously while the observer read lock is held. It must
-    /// not await, call back into this observer, or block for long, since that
-    /// would deadlock the lock or stall neighbour updates.
+    /// Runs `f` synchronously under the read lock; `f` must not await, re-enter
+    /// this observer, or block long (deadlock or neighbour-update stall).
     pub(crate) fn map_snapshot<R>(
         &self,
         f: impl FnOnce(&HashMap<Key, Arc<Observed>>) -> R,
     ) -> Option<R> {
-        let state = self.state.read().ok()?;
+        let state = self.read_state();
         state.ready(Instant::now()).then(|| f(&state.entries))
     }
-    /// Err means unknown, Ok(None) means absent in a complete usable view.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(())` when the neighbour view is not currently usable.
+    /// `Err(())` means the view is unknown; `Ok(None)` means absent from a complete usable view.
     pub(crate) fn lookup(&self, ifindex: u32, addr: IpAddr) -> Result<Option<Arc<Observed>>, ()> {
-        let state = self.state.read().map_err(|_| ())?;
+        let state = self.read_state();
         if !state.ready(Instant::now()) {
             return Err(());
         }
@@ -147,10 +142,7 @@ impl Observer {
     }
     fn invalidate(&self) {
         {
-            let mut state = match self.state.write() {
-                Ok(state) => state,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut state = self.write_state();
             state.connected = false;
         }
         let _ = self.changes.send(Change::Unavailable);
@@ -169,10 +161,7 @@ impl Observer {
             observed_at: now,
         });
         {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|_| "neighbour cache lock poisoned")?;
+            let mut state = self.write_state();
             if deleted {
                 state.entries.remove(&key);
             } else {
@@ -182,7 +171,6 @@ impl Observer {
                 state.entries.insert(key, Arc::clone(&observed));
             }
         }
-        // Consumers re-read the current value rather than replaying historical state.
         let _ = self.changes.send(Change::Neighbour(observed));
         Ok(())
     }
@@ -191,10 +179,7 @@ impl Observer {
             return Err("neighbour snapshot capacity exceeded".into());
         }
         {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|_| "neighbour cache lock poisoned")?;
+            let mut state = self.write_state();
             state.entries = entries;
             state.last_dump = Some(now);
             state.connected = true;
@@ -213,8 +198,6 @@ impl Observer {
         }
     }
     async fn connected(&self) -> Result<(), String> {
-        // One receive stream preserves order across dump replies and notifications.
-        // Separate channels lose that order and can replay old events over a dump.
         let mut socket =
             TokioSocket::new(netlink_sys::protocols::NETLINK_ROUTE).map_err(|e| e.to_string())?;
         socket
@@ -228,9 +211,8 @@ impl Observer {
             tokio::select! {
                 _ = calibration.tick() => {
                     sequence = sequence.wrapping_add(1).max(1);
-                    // Keep the last committed view usable until this dump commits. Routine
-                    // calibration must not publish Change::Unavailable; dump and commit
-                    // failures return from `connected()`, and `run()` still invalidates them.
+                    // Keep last committed view usable until dump commits: routine
+                    // calibration must not publish Unavailable; failures invalidate via `run()`.
                     let view = time::timeout(DUMP_TIMEOUT, self.dump(&socket, sequence))
                         .await.map_err(|_| "neighbour dump timed out")??;
                     debug!("neighbour observer: calibrated {} entries", view.entries.len());
@@ -238,7 +220,6 @@ impl Observer {
                         view.entries.get(key).filter(|entry| entry.observed_at == *at).cloned()
                     }).collect();
                     self.commit(view.entries, Instant::now())?;
-                    // Preserve genuine STALE hints without exposing a partial dump.
                     for entry in live {
                         let _ = self.changes.send(Change::Neighbour(entry));
                     }
@@ -298,8 +279,8 @@ impl Observer {
     }
 }
 
-// Socket receive order, not select! scheduling order. This fixes queued old
-// notifications; it does not make the kernel's table traversal atomic.
+// Message order follows socket receive order rather than select! scheduling, which
+// fixes queued old notifications; kernel table traversal is still not atomic.
 #[derive(Default)]
 struct DumpView {
     started: bool,
@@ -308,7 +289,6 @@ struct DumpView {
     stale_owners: HashMap<Key, [u8; 6]>,
 }
 impl DumpView {
-    /// Fold one decoded message into the view and return whether the dump is complete.
     fn apply(
         &mut self,
         packet: NetlinkMessage<RouteNetlinkMessage>,
@@ -322,7 +302,6 @@ impl DumpView {
                     (message, false)
                 }
                 DumpItem::Done => return Ok(true),
-                // A NOOP carries no row, so it neither starts nor ends the dump.
                 DumpItem::Ignore => return Ok(false),
             }
         } else {
@@ -334,8 +313,6 @@ impl DumpView {
         let Some(key) = key(&message) else {
             return Ok(false);
         };
-        // Keep a recovery hint only if the authoritative row still reports
-        // STALE for the very same owner. A hint alone never creates a row.
         let stale_owner = (message.header.state == NeighbourState::Stale)
             .then(|| {
                 message.attributes.iter().find_map(|attr| match attr {
@@ -344,6 +321,8 @@ impl DumpView {
                 })
             })
             .flatten();
+        // Keep a recovery hint only if the authoritative row still reports STALE for the
+        // same owner; a hint alone never creates a row.
         let corroborated =
             reply && stale_owner.is_some() && self.stale_owners.get(&key) == stale_owner.as_ref();
         if !reply
@@ -441,13 +420,9 @@ fn consume_budget(remaining: &mut usize) -> Result<(), String> {
     Ok(())
 }
 
-/// One item decoded from a neighbour dump reply.
 enum DumpItem {
-    /// A neighbour row to fold into the dump view.
     Neighbour(NeighbourMessage),
-    /// The dump completed successfully.
     Done,
-    /// A no-op reply carrying no row or completion.
     Ignore,
 }
 fn dump_item(response: NetlinkMessage<RouteNetlinkMessage>) -> Result<DumpItem, String> {
@@ -490,11 +465,6 @@ impl Subscription {
             }));
         });
     }
-    /// Yield the next ordered neighbour event.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the observer subscription is closed.
     pub(crate) async fn next(&mut self) -> Result<(NeighbourEvent, Instant, bool, bool), String> {
         loop {
             if let Some(event) = self.pending.pop_front() {
@@ -548,6 +518,7 @@ impl Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use netlink_packet_core::{ErrorMessage, NetlinkHeader};
 
     fn packet(msg: NeighbourMessage, deleted: bool) -> NetlinkMessage<RouteNetlinkMessage> {
         NetlinkMessage::from(if deleted {
@@ -624,7 +595,6 @@ mod tests {
         assert!(!view.entries.contains_key(&key(&a).unwrap()));
         assert_eq!(view.entries[&key(&b).unwrap()].message, owner);
         assert_eq!(view.live.get(&key(&b).unwrap()), Some(&now));
-        // A subsequently received dump row supersedes an earlier notification.
         view.apply(packet(b.clone(), false), true, now).unwrap();
         assert_eq!(view.entries[&key(&b).unwrap()].message, b);
         assert!(view.live.is_empty());
@@ -705,7 +675,7 @@ mod tests {
             )
             .unwrap();
         let mut sub = observer.subscribe();
-        let _ = sub.next().await.unwrap(); // one delivered, one still pending
+        let _ = sub.next().await.unwrap();
         observer.invalidate();
         assert!(
             time::timeout(Duration::from_millis(2), sub.next())
@@ -732,7 +702,6 @@ mod tests {
             .lookup(cached_key.0, cached_key.1)
             .unwrap()
             .expect("observation is still cached");
-        // The event must hand out the cached handle, not a copy of the message.
         assert!(Arc::ptr_eq(&observed, &cached));
         assert_eq!(at, now);
         assert!(!live && first);
@@ -742,8 +711,6 @@ mod tests {
         let NeighbourEvent::Del(removed) = event else {
             panic!("expected a removed neighbour event");
         };
-        // Consumers apply deletion semantics; the observer itself does not clone
-        // or rewrite the cached message.
         assert!(Arc::ptr_eq(&removed, &cached));
         assert_eq!(removed.message.header.state, NeighbourState::Reachable);
     }
@@ -773,12 +740,12 @@ mod tests {
         assert!(matches!(dump_item(done_packet(0)).unwrap(), DumpItem::Done));
         assert!(dump_item(packet(row, true)).is_err());
         let error = NetlinkMessage::<RouteNetlinkMessage>::new(
-            Default::default(),
-            NetlinkPayload::Error(Default::default()),
+            NetlinkHeader::default(),
+            NetlinkPayload::Error(ErrorMessage::default()),
         );
         assert!(dump_item(error).is_err());
         let overrun = NetlinkMessage::<RouteNetlinkMessage>::new(
-            Default::default(),
+            NetlinkHeader::default(),
             NetlinkPayload::Overrun(vec![0]),
         );
         assert!(dump_item(overrun).is_err());
@@ -829,7 +796,7 @@ mod tests {
             let initial = observer.dump_requests.load(Ordering::Relaxed);
             assert_eq!(initial, 1);
             for _ in 0..60 {
-                let _ = observer.lookup(999999, "::1".parse().unwrap());
+                let _ = observer.lookup(999_999, "::1".parse().unwrap());
                 let mut subscriber = observer.subscribe();
                 if observer
                     .map_snapshot(|entries| !entries.is_empty())
@@ -852,10 +819,10 @@ mod tests {
     fn done_packet(code: i32) -> NetlinkMessage<RouteNetlinkMessage> {
         let mut done = netlink_packet_core::DoneMessage::default();
         done.code = code;
-        NetlinkMessage::new(Default::default(), NetlinkPayload::Done(done))
+        NetlinkMessage::new(NetlinkHeader::default(), NetlinkPayload::Done(done))
     }
     fn noop_packet() -> NetlinkMessage<RouteNetlinkMessage> {
-        NetlinkMessage::new(Default::default(), NetlinkPayload::Noop)
+        NetlinkMessage::new(NetlinkHeader::default(), NetlinkPayload::Noop)
     }
     fn message(n: u8, state: NeighbourState) -> NeighbourMessage {
         let mut msg = NeighbourMessage::default();
@@ -907,10 +874,6 @@ mod tests {
         assert!(observer.map_snapshot(|_| ()).is_none());
         assert_eq!(observer.state.read().unwrap().entries.len(), 1);
     }
-    // `connected()` needs a real NETLINK_ROUTE socket, so its calibration branch has no
-    // unit-test seam. This pins the contract that branch relies on: a successful commit
-    // keeps the view usable and publishes only Resynced, never Unavailable. Real failures
-    // still reach `run()`, which invalidates as covered by the test above.
     #[test]
     fn successful_calibration_commit_keeps_view_usable_without_unavailable() {
         let observer = Observer::new();
@@ -954,10 +917,10 @@ mod tests {
     fn stale_calibration_disables_missing_entry_restoration() {
         let state = State {
             connected: true,
-            last_dump: Some(Instant::now() - Duration::from_secs(41)),
+            last_dump: Some(Instant::now()),
             ..State::default()
         };
-        assert!(!state.ready(Instant::now()));
+        assert!(!state.ready(Instant::now() + Duration::from_secs(41)));
     }
     #[tokio::test]
     async fn queued_failed_event_cannot_override_new_reachable_owner() {
@@ -986,7 +949,7 @@ mod tests {
         ready(&observer, message(1, NeighbourState::Stale), now);
         let mut subscriber = observer.subscribe();
         let _ = subscriber.next().await.unwrap();
-        for _ in 0..EVENT_CAPACITY + 1 {
+        for _ in 0..=EVENT_CAPACITY {
             observer
                 .changed(message(1, NeighbourState::Reachable), false, now)
                 .unwrap();

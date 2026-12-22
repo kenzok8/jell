@@ -10,11 +10,7 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use crate::observer::Observer;
 use crate::types::{HostIpMap, RegisteredEntry, format_mac};
 
-/// Maximum probes to send on one 1-second scheduler tick.
-///
-/// Keeps the packet rate bounded while still allowing every entry to be
-/// serviced within its configured interval: an interval of N seconds with M
-/// entries needs ceil(M / N) probes per second.
+/// Caps probes per 1s scheduler tick: interval N with M entries needs ceil(M / N) per second.
 #[must_use = "probe budget is discarded"]
 fn per_tick_budget(entry_count: usize, interval_secs: u64) -> usize {
     if interval_secs == 0 || entry_count == 0 {
@@ -25,11 +21,7 @@ fn per_tick_budget(entry_count: usize, interval_secs: u64) -> usize {
     usize::try_from(budget).unwrap_or(usize::MAX)
 }
 
-/// Validate an interface index before binding it to a probe socket.
-///
-/// `socket2` treats `None` as "unbind the device", so passing the result of
-/// `NonZeroU32::new(0)` would silently send frames through the kernel's
-/// default route instead of the selected interface.  Reject zero explicitly.
+/// `socket2` treats `None` as "unbind the device", so zero is rejected explicitly.
 fn checked_ifindex(ifindex: u32) -> std::io::Result<NonZeroU32> {
     NonZeroU32::new(ifindex).ok_or_else(|| {
         std::io::Error::new(
@@ -63,19 +55,8 @@ fn compute_icmpv4_checksum(packet: &mut [u8; 8]) {
     }
 }
 
-/// Reusable ICMP probe sockets.  Created once at startup and shared across all
-/// probe call-sites, avoiding the overhead of creating and destroying a raw
-/// socket for every single probe packet.
-///
-/// Uses a process-specific ICMP id and a sequence counter
-/// so that Echo Replies can be correlated back to this daemon if reply-matching
-/// is added in the future.
-///
-/// Binding a device and sending on the socket is a stateful two-step operation:
-/// `send_icmpv6_echo` / `send_icmpv4_echo` mutate the socket's bound-device
-/// state via `bind_device_by_index_*()` before each `send_to()`.  The probe
-/// methods take `&mut self`, so the compiler guarantees that only one caller
-/// uses the shared socket state at a time.
+/// Reusable raw ICMP probe sockets. Binding the device before each send mutates
+/// socket state; the probe methods take `&mut self` to guarantee exclusive use.
 pub(crate) struct Prober {
     v6: Socket,
     v4: Socket,
@@ -84,16 +65,10 @@ pub(crate) struct Prober {
 }
 
 impl Prober {
-    /// Create the reusable ICMPv4 and ICMPv6 raw probe sockets.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if either raw socket cannot be created or configured.
     pub fn new() -> std::io::Result<Self> {
+        // RAW ICMP avoids DGRAM ping_group_range restrictions; ICMPv6 checksum is kernel-computed.
         let v6 = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6))?;
         v6.set_nonblocking(true)?;
-        // Sizing up the receive buffer reduces the chance of dropping echo replies
-        // during probe bursts.  Best-effort: capped by net.core.rmem_max on Linux.
         let _ = v6.set_recv_buffer_size(1024 * 1024);
 
         let v4 = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))?;
@@ -111,13 +86,7 @@ impl Prober {
         })
     }
 
-    /// Send an ICMPv6 Echo Request. Returns the sequence number used.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if binding the outgoing interface or sending fails.
     pub fn send_icmpv6_echo(&mut self, addr: Ipv6Addr, ifindex: u32) -> std::io::Result<u16> {
-        // Re-bind outgoing interface before each send (lightweight setsockopt).
         let ifindex = checked_ifindex(ifindex)?;
         self.v6.bind_device_by_index_v6(Some(ifindex))?;
 
@@ -126,20 +95,13 @@ impl Prober {
         let [id_hi, id_lo] = self.icmp_id.to_be_bytes();
         let [seq_hi, seq_lo] = seq.to_be_bytes();
 
-        // ICMPv6 Echo Request: type=128, code=0, checksum=0 (kernel computes)
         let packet: [u8; 8] = [128, 0, 0, 0, id_hi, id_lo, seq_hi, seq_lo];
         let dest = SockAddr::from(std::net::SocketAddrV6::new(addr, 0, 0, 0));
         self.v6.send_to(&packet, &dest)?;
         Ok(seq)
     }
 
-    /// Send an ICMPv4 Echo Request. Returns the sequence number used.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if binding the outgoing interface or sending fails.
     pub fn send_icmpv4_echo(&mut self, addr: Ipv4Addr, ifindex: u32) -> std::io::Result<u16> {
-        // Re-bind outgoing interface before each send (lightweight setsockopt).
         let ifindex = checked_ifindex(ifindex)?;
         self.v4.bind_device_by_index_v4(Some(ifindex))?;
 
@@ -148,7 +110,6 @@ impl Prober {
         let [id_hi, id_lo] = self.icmp_id.to_be_bytes();
         let [seq_hi, seq_lo] = seq.to_be_bytes();
 
-        // ICMPv4 Echo Request: type=8, code=0
         let mut packet: [u8; 8] = [8, 0, 0, 0, id_hi, id_lo, seq_hi, seq_lo];
         compute_icmpv4_checksum(&mut packet);
         let dest = SockAddr::from(std::net::SocketAddrV4::new(addr, 0));
@@ -156,17 +117,14 @@ impl Prober {
         Ok(seq)
     }
 
-    /// Drain pending ICMP Echo Replies from the raw socket receive queues.
-    /// Call this periodically (e.g. on each scheduler tick) to prevent kernel
-    /// receive-buffer accumulation from unread replies.
+    /// Drain pending ICMP Echo Replies periodically to prevent kernel receive-buffer accumulation.
     pub fn drain_replies(&mut self, max: usize) {
-        // 2048-byte buffer is large enough for any ICMP payload plus possible IP headers.
         let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 2048];
         for _ in 0..max {
             match self.v6.recv_from(&mut buf) {
                 Ok(_) => {}
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
@@ -174,7 +132,7 @@ impl Prober {
             match self.v4.recv_from(&mut buf) {
                 Ok(_) => {}
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
@@ -199,6 +157,7 @@ fn is_unicast_mac(bytes: [u8; 6]) -> bool {
     bytes != [0; 6] && (first & 1) == 0
 }
 
+/// Must be six bytes, non-zero, and unicast.
 pub(crate) fn known_unicast_mac_bytes(mac: &[u8]) -> Result<[u8; 6], String> {
     let Ok(bytes) = <[u8; 6]>::try_from(mac) else {
         return Err(format!("invalid mac {}", format_mac(mac)));
@@ -209,7 +168,6 @@ pub(crate) fn known_unicast_mac_bytes(mac: &[u8]) -> Result<[u8; 6], String> {
     Ok(bytes)
 }
 
-/// Extract the link-layer address carried by a neighbour message, if present.
 #[must_use = "link-layer address is discarded"]
 pub(crate) fn link_layer_mac(message: &NeighbourMessage) -> Option<&[u8]> {
     message.attributes.iter().find_map(|attr| match attr {
@@ -218,8 +176,8 @@ pub(crate) fn link_layer_mac(message: &NeighbourMessage) -> Option<&[u8]> {
     })
 }
 
-/// Bounded, per-worker diagnostic sampling. Track one failing target so a
-/// successful request for a different device cannot falsely report recovery.
+/// Bounded per-worker diagnostic sampling. Tracks one failing target so a success
+/// for a different device cannot falsely report recovery.
 #[derive(Default)]
 pub(crate) struct ProbeFailures {
     target: Option<IpAddr>,
@@ -270,9 +228,10 @@ impl ProbeFailures {
     }
 }
 
-/// Request NUD probing using a learned MAC and recent kernel state.
-/// An ACK is not reachability confirmation. Active probes and static entries
-/// are left alone; only kernel REACHABLE observations may confirm a candidate.
+/// Request NUD probing from a learned MAC and recent kernel state; an ACK is not
+/// reachability confirmation. Using the known MAC lets the kernel resolve via unicast NS
+/// (some clients ignore multicast NS for addresses in a new prefix). Active probes/static
+/// entries are skipped; only REACHABLE confirms.
 pub(crate) async fn probe_known_neighbour(
     handle: &Handle,
     ifindex: u32,
@@ -303,7 +262,7 @@ pub(crate) async fn probe_known_neighbour(
     }
 }
 
-fn owner_matches(known: &[u8; 6], observed: Option<&[u8]>) -> bool {
+fn owner_matches(known: [u8; 6], observed: Option<&[u8]>) -> bool {
     observed.is_none_or(|mac| mac.is_empty() || mac == known.as_slice())
 }
 
@@ -317,8 +276,8 @@ fn advance_due(due: &mut Instant, now: Instant, interval: Duration) {
     }
 }
 
-/// DNS-registered probes. GUA keepalive has its own task.
-/// Returned count is requests accepted/sent, not successful responses.
+/// Probes DNS-registered entries; GUA keepalive has its own task. Returns the count
+/// of requests accepted/sent, not successful responses.
 #[must_use = "returns the number of probes sent"]
 pub(crate) async fn run_probe_scheduler(
     handle: &Handle,
@@ -361,7 +320,7 @@ pub(crate) async fn run_probe_scheduler(
                         .as_ref()
                         .and_then(|entry| link_layer_mac(&entry.message));
                     match known_unicast_mac_bytes(&entry.mac) {
-                        Ok(mac) if !owner_matches(&mac, kernel_mac) => Ok(false),
+                        Ok(mac) if !owner_matches(mac, kernel_mac) => Ok(false),
                         Err(error) => Err(error),
                         Ok(mac) => {
                             let state = observed.as_ref().map(|entry| entry.message.header.state);
@@ -393,7 +352,7 @@ pub(crate) async fn run_probe_scheduler(
                 );
             }
             Err(error) => {
-                trace!("registered probe failed for {}: {}", ip_str, error);
+                trace!("registered probe failed for {ip_str}: {error}");
                 entry.next_probe_due = completed_at + Duration::from_secs(5);
             }
         }
@@ -419,10 +378,10 @@ mod tests {
             );
         }
         assert_eq!(log.notice(b, &Ok(true), now), None);
-        assert_eq!(log.notice(a, &Ok(false), now), None); // skipped, not an ACK
+        assert_eq!(log.notice(a, &Ok(false), now), None);
         assert_eq!(log.notice(a, &Ok(true), now), Some(true));
         assert_eq!(log.notice(a, &Err("denied".into()), now), None);
-        assert_eq!(log.notice(a, &Ok(true), now), None); // no unreported recovery spam
+        assert_eq!(log.notice(a, &Ok(true), now), None);
         assert_eq!(
             log.notice(b, &Err("denied".into()), now + Duration::from_secs(60)),
             Some(false)
@@ -530,18 +489,22 @@ mod tests {
     fn learned_owner_change_blocks_stale_mac_reinstallation() {
         let old = [2, 0, 0, 0, 0, 1];
         let new = [2, 0, 0, 0, 0, 2];
-        assert!(owner_matches(&old, Some(&old)));
-        assert!(!owner_matches(&old, Some(&new)));
-        assert!(owner_matches(&old, None));
-        assert!(owner_matches(&old, Some(&[])));
+        assert!(owner_matches(old, Some(&old)));
+        assert!(!owner_matches(old, Some(&new)));
+        assert!(owner_matches(old, None));
+        assert!(owner_matches(old, Some(&[])));
     }
     #[test]
     fn servicing_a_healthy_entry_advances_its_deadline() {
-        let now = Instant::now();
-        let mut due = now - Duration::from_secs(2);
+        let now = Instant::now() + Duration::from_secs(120);
+        let mut due = now
+            .checked_sub(Duration::from_secs(2))
+            .expect("future-anchored test instant is 120s ahead");
         advance_due(&mut due, now, Duration::from_secs(15));
         assert_eq!(due, now + Duration::from_secs(13));
-        due = now - Duration::from_secs(100);
+        due = now
+            .checked_sub(Duration::from_secs(100))
+            .expect("future-anchored test instant is 120s ahead");
         advance_due(&mut due, now, Duration::from_secs(15));
         assert_eq!(due, now + Duration::from_secs(15));
     }

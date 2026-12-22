@@ -15,6 +15,9 @@ use crate::probe::{
 };
 use crate::types::{DEFAULT_TTL, HostIpMap, LanPrefix, Neigh, RegisteredEntry, format_mac};
 
+/// Maximum tracked orphans re-probed per reconcile run during grace.
+const MAX_ORPHAN_PROBES_PER_RECONCILE: usize = 2;
+
 pub(crate) async fn process_new_neigh(
     neigh: &Neigh,
     updater: &DnsUpdater,
@@ -31,10 +34,7 @@ pub(crate) async fn process_new_neigh(
         && private_subnet_v6
         && is_gua_ipv6(&addr)
     {
-        debug!(
-            "skipping GUA DNS publish for {} (private_subnet_v6)",
-            hostname
-        );
+        debug!("skipping GUA DNS publish for {hostname} (private_subnet_v6)");
         return false;
     }
 
@@ -46,19 +46,19 @@ pub(crate) async fn process_new_neigh(
     match result {
         Ok(()) => {
             info!("DNS update: added {} -> {}", hostname, neigh.inet);
+            // PTR update is best-effort after A/AAAA succeeds.
             if let Err(e) = updater.upsert_ptr(neigh.inet, hostname, DEFAULT_TTL).await {
                 warn!("PTR update failed for {} ({}): {}", hostname, neigh.inet, e);
             }
             true
         }
         Err(e) => {
-            error!("DNS update failed for {}: {}", hostname, e);
+            error!("DNS update failed for {hostname}: {e}");
             false
         }
     }
 }
 
-/// Delete a specific DNS record directly by hostname and address.
 pub(crate) async fn do_delete_dns(hostname: &str, ip: IpAddr, updater: &DnsUpdater) -> bool {
     let result = match ip {
         IpAddr::V6(addr) => updater.delete_aaaa(hostname, addr).await,
@@ -67,23 +67,21 @@ pub(crate) async fn do_delete_dns(hostname: &str, ip: IpAddr, updater: &DnsUpdat
 
     match result {
         Ok(()) => {
-            info!("DNS update: removed {} -> {}", hostname, ip);
+            info!("DNS update: removed {hostname} -> {ip}");
             if let Err(e) = updater.delete_ptr_if_target(ip, hostname).await {
-                warn!("PTR delete failed for {} ({}): {}", hostname, ip, e);
+                warn!("PTR delete failed for {hostname} ({ip}): {e}");
             }
             true
         }
         Err(e) => {
-            error!("DNS delete failed for {}: {}", hostname, e);
+            error!("DNS delete failed for {hostname}: {e}");
             false
         }
     }
 }
 
-/// Whether the device with `mac` already has max (or more) ULA AAAA entries registered.
-///
-/// The ULA quota is per device (MAC), not per hostname: several clients can
-/// share a sanitized DHCP name without competing for the same limit.
+/// Whether `mac` already has `max` ULA entries. Quota is per device MAC, not per
+/// hostname: several clients can share a sanitized DHCP name.
 #[must_use = "predicate result is discarded"]
 pub(crate) fn ula_at_limit(
     registered: &HostIpMap<RegisteredEntry>,
@@ -103,10 +101,7 @@ pub(crate) fn ula_at_limit(
             >= max
 }
 
-/// Whether new_addr should replace an already-registered ULA address.
-///
-/// True only when new_addr is the DHCPv6-assigned address for this MAC and
-/// that address is not already among the host's registered ULA entries.
+/// True only when `new_addr` is the DHCPv6-preferred address for `mac` and not yet registered.
 #[must_use = "predicate result is discarded"]
 pub(crate) fn prefers_new_ula(
     mac: [u8; 6],
@@ -125,27 +120,22 @@ pub(crate) fn prefers_new_ula(
         .any(|((_, ip), entry)| entry.mac == mac && ip.parse::<Ipv6Addr>().ok() == Some(preferred))
 }
 
-/// Entries whose MAC now maps to a different hostname in the lease table.
-///
-/// Keys whose new hostname is not registered yet are skipped here so the
-/// periodic cleanup does not repeatedly allocate keys that `prune_renamed`
-/// would discard.
-fn renamed_keys(
+/// Keys whose MAC maps to a different hostname; new hostname must already be registered
+/// so periodic cleanup does not allocate keys `prune_renamed` would discard.
+fn renamed_keys<'a>(
     registered: &HostIpMap<RegisteredEntry>,
-    leases: &HashMap<[u8; 6], String>,
-) -> Vec<((String, String), String)> {
+    leases: &'a HashMap<[u8; 6], String>,
+) -> Vec<((String, String), &'a str)> {
     registered
         .iter()
         .filter_map(|(key, entry)| {
             let current = leases.get(&entry.mac)?;
             (current.as_str() != key.0 && registered.contains_key(current.as_str(), key.1))
-                .then(|| ((key.0.to_owned(), key.1.to_owned()), current.clone()))
+                .then(|| ((key.0.to_owned(), key.1.to_owned()), current.as_str()))
         })
         .collect()
 }
 
-/// Delete the A/AAAA for a renamed host and remove its PTR only when it still
-/// points at the old name.
 pub(crate) async fn delete_owned_record(hostname: &str, ip: IpAddr, updater: &DnsUpdater) -> bool {
     let result = match ip {
         IpAddr::V6(addr) => updater.delete_aaaa(hostname, addr).await,
@@ -154,25 +144,18 @@ pub(crate) async fn delete_owned_record(hostname: &str, ip: IpAddr, updater: &Dn
     match result {
         Ok(()) => {
             if let Err(e) = updater.delete_ptr_if_target(ip, hostname).await {
-                warn!("PTR cleanup failed for {} ({}): {}", hostname, ip, e);
+                warn!("PTR cleanup failed for {hostname} ({ip}): {e}");
             }
             true
         }
         Err(e) => {
-            warn!(
-                "rename cleanup: failed to delete {} -> {}: {}",
-                hostname, ip, e
-            );
+            warn!("rename cleanup: failed to delete {hostname} -> {ip}: {e}");
             false
         }
     }
 }
 
-/// Remove DNS records for a host whose DHCP hostname changed.
-///
-/// The new (hostname, ip) key must already be registered before the old one is
-/// removed, so a rename does not create a DNS gap.  Failed deletes are retried
-/// on the next reconcile.
+/// Delete old-name DNS records; new key must be registered (no DNS gap); failed deletes retry.
 pub(crate) async fn prune_renamed(
     registered: &mut HostIpMap<RegisteredEntry>,
     leases: &HashMap<[u8; 6], String>,
@@ -186,18 +169,12 @@ pub(crate) async fn prune_renamed(
         let old_hostname = &old_key.0;
         if delete_owned_record(old_hostname.as_str(), ip, updater).await {
             registered.remove(old_hostname, ip_str);
-            info!(
-                "rename cleanup: removed {} -> {} (new name {})",
-                old_hostname, ip_str, new_hostname
-            );
+            info!("rename cleanup: removed {old_hostname} -> {ip_str} (new name {new_hostname})");
         }
     }
 }
 
-/// Select ULA AAAA keys to prune for the device `mac` so at most `max` remain.
-///
-/// Oldest entries (by `last_confirmed`) are selected first, and `protected`
-/// (the just-registered key) is never selected even when it is the oldest.
+/// Select excess ULA keys for `mac`, oldest `last_confirmed` first; `protected` is never chosen.
 fn ula_prune_keys(
     registered: &HostIpMap<RegisteredEntry>,
     mac: [u8; 6],
@@ -220,7 +197,6 @@ fn ula_prune_keys(
         return Vec::new();
     }
 
-    // Sort oldest first (by last_confirmed asc).
     ula_keys.sort_by_key(|(_, last_confirmed)| *last_confirmed);
     ula_keys
         .into_iter()
@@ -230,12 +206,7 @@ fn ula_prune_keys(
         .collect()
 }
 
-/// Enforce the per-device ULA AAAA limit after the new record is registered.
-///
-/// Prunes entries for `mac` down to `max`, oldest (`last_confirmed`) first,
-/// while never selecting `protected`.  Records are deleted from DNS with
-/// `do_delete_dns`; a failed delete is reinserted into `registered` so a
-/// transient DNS failure leaves only a temporary excess, never a gap.
+/// Prune `mac` ULA records to `max`; failed deletes are reinserted (temporary excess, no gap).
 pub(crate) async fn prune_ula_for_host(
     mac: [u8; 6],
     max: usize,
@@ -258,20 +229,12 @@ pub(crate) async fn prune_ula_for_host(
                 format_mac(&mac)
             );
         } else {
-            // DNS delete failed — reinsert so we don't leak an orphan.
             registered.insert(key, entry);
         }
     }
 }
 
-/// Probe a DNS orphan through the unicast NUD path when the cached kernel
-/// entry still carries a valid unicast MAC; otherwise retain the raw ICMP
-/// Echo fallback for entries the kernel no longer knows.
-///
-/// # Errors
-///
-/// Returns an error when the router interface index is unavailable or the
-/// fallback ICMP Echo send fails.
+/// Probe via unicast NUD when a cached kernel entry has a valid unicast MAC; else raw ICMP Echo.
 async fn probe_orphan(
     handle: &Handle,
     observer: &Observer,
@@ -299,18 +262,14 @@ async fn probe_orphan(
     result.map(|_| true).map_err(|error| error.to_string())
 }
 
-/// Reconcile the in-memory `registered` map against the live DNS zone obtained via AXFR.
-///
-/// Corrections are made on each call:
-/// 1. **Stale records** -- DNS records that fail prefix/subnet filtering are deleted
-///    immediately (they belong to a prefix that is no longer active on the router).
-/// 2. **DNS orphans** -- records present in DNS but absent from `registered`.
-///    These are probed first; only deleted after a grace period (2× probe_interval)
-///    of persistent absence, avoiding transient DNS churn.
-/// 3. **Registered orphans** -- entries in `registered` that are missing from DNS (e.g.
-///    because hickory-dns restarted and lost its in-memory state).  These are re-pushed
-///    via DNS UPDATE so the zone stays consistent.
-#[allow(clippy::too_many_arguments)]
+/// Reconcile `registered` against the AXFR zone: stale records are deleted immediately,
+/// DNS orphans are probed and deleted after the grace period, registered orphans re-pushed.
+/// TTL only bounds resolver caches, not authoritative records; hickory-dns restart can
+/// lose its journal, so records missing from DNS are re-pushed.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "single reconciliation entry point threads shared daemon state"
+)]
 pub(crate) async fn reconcile_dns(
     updater: &DnsUpdater,
     registered: &mut HostIpMap<RegisteredEntry>,
@@ -328,7 +287,6 @@ pub(crate) async fn reconcile_dns(
     last_axfr_hostnames: &mut HashSet<String>,
     reachable_entries: Option<&HashSet<(u32, IpAddr)>>,
 ) {
-    // Drop DNS records for hostnames that changed while keeping the new name.
     prune_renamed(registered, leases, updater).await;
 
     let now = Instant::now();
@@ -336,18 +294,14 @@ pub(crate) async fn reconcile_dns(
     let dns_records = match updater.axfr_records().await {
         Ok(r) => r,
         Err(e) => {
-            warn!("AXFR reconciliation failed: {}", e);
+            warn!("AXFR reconciliation failed: {e}");
             return;
         }
     };
 
-    // Only consider records whose hostname appears in the lease table; this avoids
-    // accidentally touching manually-added records or the router's own addresses.
+    // Only records under a leased hostname are touched (avoids manual/router records).
     let lease_hostnames: HashSet<&str> = leases.values().map(String::as_str).collect();
 
-    // Cache hostnames seen in AXFR for lease cleanup cross-reference.
-    // Leased hostnames may appear in several records, so clone them once here;
-    // hostnames not in the lease table are moved into the set in the loop below.
     last_axfr_hostnames.clear();
     for (hostname, _) in &dns_records {
         if lease_hostnames.contains(hostname.as_str())
@@ -357,9 +311,6 @@ pub(crate) async fn reconcile_dns(
         }
     }
 
-    // Sorted list of (hostname, ip_str) tuples for DNS records that pass all
-    // filters. A sorted vector supports allocation-free binary-search lookups
-    // by borrowed parts, unlike HashSet<(String, String)>.
     let mut dns_keys: Vec<(String, String)> = Vec::new();
 
     for (hostname, ip) in dns_records {
@@ -373,79 +324,54 @@ pub(crate) async fn reconcile_dns(
                 let prefix_ok = ipv6_passes_active_prefix(addr, active_prefixes);
                 subnet_ok && prefix_ok
             }
-            IpAddr::V4(addr) => !private_subnet_v4 || if_ipv4_in_private_subnet(&addr),
+            IpAddr::V4(addr) => !private_subnet_v4 || if_ipv4_in_private_subnet(addr),
         };
 
         if passes {
             dns_keys.push((hostname, ip.to_string()));
         } else {
-            // Stale record (wrong prefix / subnet) -- remove from DNS.
+            // Stale record (wrong prefix/subnet) -- delete immediately.
             let result = match ip {
                 IpAddr::V6(addr) => updater.delete_aaaa(&hostname, addr).await,
                 IpAddr::V4(addr) => updater.delete_a(&hostname, addr).await,
             };
             match result {
                 Ok(()) => {
-                    info!("reconcile: deleted stale DNS {} -> {}", hostname, ip);
+                    info!("reconcile: deleted stale DNS {hostname} -> {ip}");
                     if let Err(e) = updater.delete_ptr_if_target(ip, &hostname).await {
-                        warn!(
-                            "reconcile: PTR delete failed for stale {} {}: {}",
-                            hostname, ip, e
-                        );
+                        warn!("reconcile: PTR delete failed for stale {hostname} {ip}: {e}");
                     }
                 }
-                Err(e) => warn!(
-                    "reconcile: failed to delete stale DNS {} {}: {}",
-                    hostname, ip, e
-                ),
+                Err(e) => warn!("reconcile: failed to delete stale DNS {hostname} {ip}: {e}"),
             }
         }
     }
+    // Sorted so contains_dns_key can binary-search by borrowed (&str, &str) parts.
     dns_keys.sort_unstable();
     dns_keys.dedup();
 
-    // --- DNS orphans (in DNS but not in registered) ---
-    // Two-pass with limited repeat-probing during grace:
-    //  - First time: probe and start tracking.
-    //  - Within grace: up to MAX_ORPHAN_PROBES_PER_RECONCILE tracked orphans
-    //    are re-probed each reconcile run so a single dropped probe doesn't
-    //    cause premature deletion.
-    //  - Grace expired and still not registered: delete from DNS.
-    const MAX_ORPHAN_PROBES_PER_RECONCILE: usize = 2;
     let mut orphan_probe_sent = 0usize;
 
     for (hostname, ip_str) in &dns_keys {
         if registered.contains_key(hostname, ip_str) {
-            // No longer orphan — clear tracking.
             orphan_since.remove(hostname, ip_str);
             continue;
         }
 
-        let first_seen = match orphan_since.get(hostname, ip_str) {
-            Some(ts) => *ts,
-            None => {
-                // First time seeing this orphan — probe, don't delete yet.
-                info!("reconcile: DNS orphan {} -> {}, probing", hostname, ip_str);
-                if let Ok(ip) = ip_str.parse::<IpAddr>()
-                    && let Err(error) =
-                        probe_orphan(handle, observer, &mut *prober, failures, router_ifindex, ip)
-                            .await
-                {
-                    trace!(
-                        "reconcile: DNS orphan probe failed for {} -> {}: {}",
-                        hostname, ip_str, error
-                    );
-                }
-                let ts = Instant::now();
-                orphan_since.insert((hostname.clone(), ip_str.clone()), ts);
-                continue;
+        let Some(first_seen) = orphan_since.get(hostname, ip_str).copied() else {
+            info!("reconcile: DNS orphan {hostname} -> {ip_str}, probing");
+            if let Ok(ip) = ip_str.parse::<IpAddr>()
+                && let Err(error) =
+                    probe_orphan(handle, observer, &mut *prober, failures, router_ifindex, ip).await
+            {
+                trace!("reconcile: DNS orphan probe failed for {hostname} -> {ip_str}: {error}");
             }
+            let ts = Instant::now();
+            orphan_since.insert((hostname.clone(), ip_str.clone()), ts);
+            continue;
         };
 
-        // Already tracked — check if grace period expired.
         if now.duration_since(first_seen) < grace_period {
-            // Within grace: re-probe a limited number of tracked orphans per run
-            // so a single lost probe doesn't cause spurious deletion.
             if orphan_probe_sent < MAX_ORPHAN_PROBES_PER_RECONCILE {
                 if let Ok(ip) = ip_str.parse::<IpAddr>()
                     && let Err(error) =
@@ -453,24 +379,16 @@ pub(crate) async fn reconcile_dns(
                             .await
                 {
                     trace!(
-                        "reconcile: DNS orphan probe failed for {} -> {}: {}",
-                        hostname, ip_str, error
+                        "reconcile: DNS orphan probe failed for {hostname} -> {ip_str}: {error}"
                     );
                 }
                 orphan_probe_sent = orphan_probe_sent.saturating_add(1);
-                trace!(
-                    "reconcile: re-probed DNS orphan {} -> {} during grace",
-                    hostname, ip_str
-                );
+                trace!("reconcile: re-probed DNS orphan {hostname} -> {ip_str} during grace");
             }
             continue;
         }
 
-        // Grace period expired — delete from DNS.
-        info!(
-            "reconcile: DNS orphan {} -> {} expired grace, deleting",
-            hostname, ip_str
-        );
+        info!("reconcile: DNS orphan {hostname} -> {ip_str} expired grace, deleting");
         let del_result = match ip_str.parse::<IpAddr>() {
             Ok(IpAddr::V6(addr)) => updater.delete_aaaa(hostname, addr).await,
             Ok(IpAddr::V4(addr)) => updater.delete_a(hostname, addr).await,
@@ -478,30 +396,21 @@ pub(crate) async fn reconcile_dns(
         };
         match del_result {
             Ok(()) => {
-                info!("reconcile: deleted orphan DNS {} -> {}", hostname, ip_str);
+                info!("reconcile: deleted orphan DNS {hostname} -> {ip_str}");
                 if let Ok(ip) = ip_str.parse::<IpAddr>()
                     && let Err(e) = updater.delete_ptr_if_target(ip, hostname).await
                 {
-                    warn!(
-                        "reconcile: PTR delete failed for orphan {} {}: {}",
-                        hostname, ip_str, e
-                    );
+                    warn!("reconcile: PTR delete failed for orphan {hostname} {ip_str}: {e}");
                 }
             }
-            Err(e) => warn!(
-                "reconcile: failed to delete orphan {} {}: {}",
-                hostname, ip_str, e
-            ),
+            Err(e) => warn!("reconcile: failed to delete orphan {hostname} {ip_str}: {e}"),
         }
         orphan_since.remove(hostname, ip_str);
     }
 
-    // Prune orphan_since entries whose DNS record no longer appears in AXFR
-    // (e.g. deleted externally or the hostname fell out of the lease table).
-    // Without this, orphan_since would leak small entries indefinitely.
+    // Drop orphan_since entries whose DNS record vanished from AXFR (prevents leak).
     orphan_since.retain(|hostname, ip_str, _| contains_dns_key(&dns_keys, hostname, ip_str));
 
-    // --- Registered orphans (in registered but not in DNS) ---
     for ((hostname, ip_str), entry) in registered.iter() {
         if contains_dns_key(&dns_keys, hostname, ip_str) {
             continue;
@@ -517,17 +426,12 @@ pub(crate) async fn reconcile_dns(
                 .parse::<IpAddr>()
                 .is_ok_and(|ip| reachable.contains(&(entry.ifindex, ip)))
         {
-            trace!(
-                "reconcile: skip re-push {} -> {} (not currently Reachable)",
-                hostname, ip_str
-            );
+            // Skip re-push when not currently Reachable.
+            trace!("reconcile: skip re-push {hostname} -> {ip_str} (not currently Reachable)");
             continue;
         }
 
-        trace!(
-            "reconcile: registered orphan {} -> {}, re-pushing",
-            hostname, ip_str
-        );
+        trace!("reconcile: registered orphan {hostname} -> {ip_str}, re-pushing");
 
         let result = match ip_str.parse::<IpAddr>() {
             Ok(IpAddr::V6(addr)) => updater.upsert_aaaa(hostname, addr, DEFAULT_TTL).await,
@@ -536,20 +440,14 @@ pub(crate) async fn reconcile_dns(
         };
         match result {
             Ok(()) => {
-                info!("reconcile: re-pushed {} -> {}", hostname, ip_str);
+                info!("reconcile: re-pushed {hostname} -> {ip_str}");
                 if let Ok(ip) = ip_str.parse::<IpAddr>()
                     && let Err(e) = updater.upsert_ptr(ip, hostname, DEFAULT_TTL).await
                 {
-                    warn!(
-                        "reconcile: PTR re-push failed for {} {}: {}",
-                        hostname, ip_str, e
-                    );
+                    warn!("reconcile: PTR re-push failed for {hostname} {ip_str}: {e}");
                 }
             }
-            Err(e) => warn!(
-                "reconcile: failed to re-push {} {}: {}",
-                hostname, ip_str, e
-            ),
+            Err(e) => warn!("reconcile: failed to re-push {hostname} {ip_str}: {e}"),
         }
     }
 }
@@ -608,8 +506,10 @@ mod tests {
         leases.insert(test_mac("aa:aa:aa:aa:aa:aa"), "new".to_string());
         leases.insert(test_mac("bb:bb:bb:bb:bb:bb"), "same".to_string());
 
-        // The renamed-to hostname is not registered yet, so no key is returned.
-        assert!(renamed_keys(&registered, &leases).is_empty());
+        assert_eq!(
+            renamed_keys(&registered, &leases),
+            [] as [((String, String), &str); 0]
+        );
 
         registered.insert(
             ("new".to_string(), "10.0.0.5".to_string()),
@@ -699,8 +599,6 @@ mod tests {
             entry_at(mac, now + Duration::from_secs(2)),
         );
 
-        // The protected key is the oldest, but the next-oldest key is pruned
-        // instead so the newly registered address always survives.
         assert_eq!(
             ula_prune_keys(
                 &registered,
@@ -724,14 +622,14 @@ mod tests {
             entry_at(mac, now + Duration::from_secs(1)),
         );
 
-        assert!(
+        assert_eq!(
             ula_prune_keys(
                 &registered,
                 test_mac(mac),
                 2,
                 Some((protected.0.as_str(), protected.1.as_str()))
-            )
-            .is_empty()
+            ),
+            [] as [(String, String); 0]
         );
     }
 
@@ -741,7 +639,6 @@ mod tests {
         let other_mac = "bb:bb:bb:bb:bb:bb";
         let now = Instant::now();
         let mut registered = HostIpMap::new();
-        // IPv4 and other-device entries are never candidates.
         registered.insert(
             ("v4".to_string(), "10.0.0.5".to_string()),
             entry_at(mac, now),
@@ -763,7 +660,6 @@ mod tests {
             entry_at(mac, now + Duration::from_secs(3)),
         );
 
-        // Three ULA records for this MAC, max 1 -> excess 2, oldest first.
         assert_eq!(
             ula_prune_keys(&registered, test_mac(mac), 1, None),
             vec![

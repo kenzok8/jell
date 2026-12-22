@@ -11,7 +11,7 @@ use crate::db::DnsUpdater;
 use crate::filter::should_skip_v6;
 use crate::types::{DEFAULT_TTL, LanPrefix};
 
-/// Check whether an address message is deprecated (preferred lifetime expired).
+/// Deprecated when header/attribute flag is set or preferred lifetime (`ifa_preferred`) is 0.
 pub(crate) fn is_addr_deprecated(msg: &AddressMessage) -> bool {
     if msg.header.flags.contains(AddressHeaderFlags::Deprecated) {
         return true;
@@ -26,13 +26,6 @@ pub(crate) fn is_addr_deprecated(msg: &AddressMessage) -> bool {
     false
 }
 
-/// Look up the interface index and collect all address messages for `iface`.
-/// Shared between `get_active_lan_prefixes` and `register_router_addresses`
-/// to avoid duplicating the link-lookup + address-enumeration boilerplate.
-///
-/// # Errors
-///
-/// Returns an error if the interface is missing or address enumeration fails.
 async fn get_iface_addresses(
     handle: &Handle,
     iface: &str,
@@ -40,8 +33,8 @@ async fn get_iface_addresses(
     let mut links = handle.link().get().match_name(iface).execute();
     let link = match links.try_next().await {
         Ok(Some(l)) => l,
-        Ok(None) => return Err(format!("interface {} not found", iface)),
-        Err(e) => return Err(format!("failed to find interface {}: {}", iface, e)),
+        Ok(None) => return Err(format!("interface {iface} not found")),
+        Err(e) => return Err(format!("failed to find interface {iface}: {e}")),
     };
     let ifindex = link.header.index;
     let mut addr_stream = handle
@@ -56,8 +49,7 @@ async fn get_iface_addresses(
             Ok(None) => break,
             Err(error) => {
                 return Err(format!(
-                    "failed to enumerate addresses for interface {}: {}",
-                    iface, error
+                    "failed to enumerate addresses for interface {iface}: {error}"
                 ));
             }
         }
@@ -65,23 +57,16 @@ async fn get_iface_addresses(
     Ok((ifindex, msgs))
 }
 
-/// Look up the interface index for `iface` without collecting addresses.
-/// Used to obtain a fallback ifindex for DNS-orphan probes in `reconcile_dns`.
-///
-/// # Errors
-///
-/// Returns an error if the interface does not exist or the netlink lookup fails.
 pub(crate) async fn get_iface_index(handle: &Handle, iface: &str) -> Result<u32, String> {
     let mut links = handle.link().get().match_name(iface).execute();
     match links.try_next().await {
         Ok(Some(l)) => Ok(l.header.index),
-        Ok(None) => Err(format!("interface {} not found", iface)),
-        Err(e) => Err(format!("failed to find interface {}: {}", iface, e)),
+        Ok(None) => Err(format!("interface {iface} not found")),
+        Err(e) => Err(format!("failed to find interface {iface}: {e}")),
     }
 }
 
-/// Enumerate non-link-local IPv6 prefixes currently assigned to `iface`.
-/// Used during startup to filter out neighbour entries from expired/old prefixes.
+/// Startup active-prefix set: deprecated addresses from expired/old prefixes are excluded.
 pub(crate) async fn get_active_lan_prefixes(
     handle: &Handle,
     iface: &str,
@@ -90,7 +75,7 @@ pub(crate) async fn get_active_lan_prefixes(
     let (_ifindex, msgs) = match get_iface_addresses(handle, iface).await {
         Ok(v) => v,
         Err(error) => {
-            warn!("failed to enumerate LAN prefixes on {}: {}", iface, error);
+            warn!("failed to enumerate LAN prefixes on {iface}: {error}");
             return Vec::new();
         }
     };
@@ -116,7 +101,6 @@ pub(crate) async fn get_active_lan_prefixes(
     prefixes
 }
 
-/// Enumerate addresses on `iface`, register A/AAAA records for the router itself.
 pub(crate) async fn register_router_addresses(
     handle: &Handle,
     iface: &str,
@@ -129,7 +113,7 @@ pub(crate) async fn register_router_addresses(
     let (_ifindex, msgs) = match get_iface_addresses(handle, iface).await {
         Ok(v) => v,
         Err(e) => {
-            warn!("{}, skipping router address registration", e);
+            warn!("{e}, skipping router address registration");
             return;
         }
     };
@@ -139,13 +123,13 @@ pub(crate) async fn register_router_addresses(
     names.extend(aliases.iter().map(String::as_str));
 
     for msg in &msgs {
+        // Skip deprecated addresses so only active router addresses are registered.
         if is_addr_deprecated(msg) {
             continue;
         }
         for attr in &msg.attributes {
-            let ip = match attr {
-                AddressAttribute::Address(ip) => ip,
-                _ => continue,
+            let AddressAttribute::Address(ip) = attr else {
+                continue;
             };
             match ip {
                 IpAddr::V6(addr) => {
@@ -154,43 +138,42 @@ pub(crate) async fn register_router_addresses(
                     }
                     for &name in &names {
                         match updater.upsert_aaaa(name, *addr, DEFAULT_TTL).await {
-                            Ok(()) => info!("registered router {} AAAA {}", name, addr),
-                            Err(e) => warn!(
-                                "failed to register router AAAA {} for {}: {}",
-                                addr, name, e
-                            ),
+                            Ok(()) => info!("registered router {name} AAAA {addr}"),
+                            Err(e) => {
+                                warn!("failed to register router AAAA {addr} for {name}: {e}");
+                            }
                         }
                     }
                     if register_apex
                         && let Err(e) = updater.upsert_apex_aaaa(*addr, DEFAULT_TTL).await
                     {
-                        warn!("failed to register zone apex AAAA for {}: {}", addr, e);
+                        warn!("failed to register zone apex AAAA for {addr}: {e}");
                     }
                     if let Err(e) = updater
                         .upsert_ptr(IpAddr::V6(*addr), hostname, DEFAULT_TTL)
                         .await
                     {
-                        warn!("failed to register router PTR for {}: {}", addr, e);
+                        warn!("failed to register router PTR for {addr}: {e}");
                     }
                 }
                 IpAddr::V4(addr) => {
                     for &name in &names {
                         match updater.upsert_a(name, *addr, DEFAULT_TTL).await {
-                            Ok(()) => info!("registered router {} A {}", name, addr),
+                            Ok(()) => info!("registered router {name} A {addr}"),
                             Err(e) => {
-                                warn!("failed to register router A {} for {}: {}", addr, name, e)
+                                warn!("failed to register router A {addr} for {name}: {e}");
                             }
                         }
                     }
                     if register_apex && let Err(e) = updater.upsert_apex_a(*addr, DEFAULT_TTL).await
                     {
-                        warn!("failed to register zone apex A for {}: {}", addr, e);
+                        warn!("failed to register zone apex A for {addr}: {e}");
                     }
                     if let Err(e) = updater
                         .upsert_ptr(IpAddr::V4(*addr), hostname, DEFAULT_TTL)
                         .await
                     {
-                        warn!("failed to register router PTR for {}: {}", addr, e);
+                        warn!("failed to register router PTR for {addr}: {e}");
                     }
                 }
             }
@@ -198,21 +181,17 @@ pub(crate) async fn register_router_addresses(
     }
 }
 
-/// Block until a TCP connection to `addr` succeeds, retrying every 2 seconds.
-/// This ensures the DNS server is ready before we attempt any dynamic updates.
+/// Blocks until TCP connect succeeds, retrying every 2s; call before DNS updates.
 pub(crate) async fn wait_for_dns_server(addr: SocketAddr) {
     use tokio::net::TcpStream;
     loop {
         match TcpStream::connect(addr).await {
             Ok(_) => {
-                info!("DNS server at {} is reachable, proceeding", addr);
+                info!("DNS server at {addr} is reachable, proceeding");
                 return;
             }
             Err(e) => {
-                warn!(
-                    "DNS server at {} not ready ({}), retrying in 2s...",
-                    addr, e
-                );
+                warn!("DNS server at {addr} not ready ({e}), retrying in 2s...");
                 time::sleep(Duration::from_secs(2)).await;
             }
         }

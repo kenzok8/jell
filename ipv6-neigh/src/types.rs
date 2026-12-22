@@ -1,5 +1,6 @@
 use netlink_packet_route::neighbour::NeighbourState;
 use netlink_packet_route::route::RouteType;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::{self, Write};
@@ -10,21 +11,16 @@ use std::time::{Duration, Instant};
 pub(crate) const RTNLGRP_NEIGH: u32 = 3;
 pub(crate) const DEFAULT_TTL: u32 = 60;
 
-/// Convert a netlink multicast group number to the kernel bitmask.
-///
 /// # Panics
-///
-/// Panics when `group` is greater than 31; use
-/// `netlink_sys::Socket::add_membership()` for larger groups.
+/// Panics when `group` > 31; use `netlink_sys::Socket::add_membership()` for larger groups.
 pub(crate) const fn nl_mgrp(group: u32) -> u32 {
-    if group > 31 {
-        panic!("use netlink_sys::Socket::add_membership() for this group");
-    }
+    assert!(
+        group <= 31,
+        "use netlink_sys::Socket::add_membership() for this group"
+    );
     if group == 0 { 0 } else { 1u32 << (group - 1) }
 }
 
-/// Format raw MAC bytes as colon-separated hex string, e.g. "02:00:00:00:00:03".
-/// Shared across modules to avoid duplicate formatting logic.
 #[must_use = "formatted MAC address is discarded"]
 pub(crate) fn format_mac(mac: &[u8]) -> String {
     let mut s = String::with_capacity(mac.len() * 3);
@@ -37,13 +33,11 @@ pub(crate) fn format_mac(mac: &[u8]) -> String {
     s
 }
 
-/// Parse a colon-separated MAC address ("aa:bb:cc:dd:ee:ff", either case)
-/// into its six raw bytes. Returns `None` for malformed input.
 #[cfg(test)]
 pub(crate) fn parse_mac(s: &str) -> Option<[u8; 6]> {
     let mut out = [0u8; 6];
     let mut parts = s.split(':');
-    for byte in out.iter_mut() {
+    for byte in &mut out {
         let part = parts.next()?;
         if part.len() != 2 {
             return None;
@@ -56,11 +50,8 @@ pub(crate) fn parse_mac(s: &str) -> Option<[u8; 6]> {
     Some(out)
 }
 
-/// MAC address carried by a neighbour observation.
-///
-/// `Empty` preserves the legacy "missing or zero-length lladdr" sentinel,
-/// `Bytes` holds a six-byte address (which may still fail unicast validation),
-/// and `Invalid` marks an unusable non-empty length.
+/// Neighbour-observed MAC: `Empty` is the missing/zero-length legacy sentinel, `Bytes`
+/// holds six bytes that may still fail unicast validation, `Invalid` is another length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ObservedMac {
     Empty,
@@ -131,15 +122,8 @@ impl From<&str> for ObservedMac {
     }
 }
 
-/// Whether a neighbour is eligible for keepalive tracking.
-///
-/// Unlike DNS publication (REACHABLE only), keepalive tracks every NUD state in
-/// which the kernel still considers the device usable: a merely STALE/DELAY/
-/// PROBE device is alive, and dropping it would lose the unicast-NS fast path
-/// for a newly learned address.  PERMANENT/NOARP entries are static admin state,
-/// while FAILED/INCOMPLETE/NONE carry no usable reachability.  FAILED
-/// notifications usually arrive without a link-layer address, hence the
-/// empty-MAC guard.  Address-family admission is decided by the keepalive scope.
+/// Track live NUD states (Reachable/Stale/Delay/Probe); PERMANENT/NOARP are static admin
+/// state, FAILED/INCOMPLETE/NONE are unusable; FAILED usually omits lladdr.
 pub(crate) fn should_track_neighbour(state: NeighbourState, mac_present: bool) -> bool {
     mac_present
         && matches!(
@@ -161,31 +145,22 @@ pub(crate) struct Neigh {
     pub(crate) observed_at: Instant,
 }
 
-/// An IPv6 prefix (address + length) representing an active LAN prefix on the router interface.
+/// An IPv6 prefix (address + length) representing an active LAN prefix on the router.
 pub(crate) struct LanPrefix {
     pub(crate) addr: Ipv6Addr,
     pub(crate) prefix_len: u8,
 }
 
-/// State tracked for each (hostname, ip) pair that has been successfully registered in DNS.
-///
-/// Timestamp semantics:
-/// - last_confirmed: updated only by netlink Reachable events (or the periodic
-///   dump when the kernel reports Reachable) -- true reachability signal
-/// - next_probe_due: computed by the scheduler; next time this entry should be probed
+/// DNS entry; `last_confirmed` updates only on kernel Reachable; `next_probe_due` set by scheduler.
 pub(crate) struct RegisteredEntry {
-    /// MAC address from the neighbour entry; used to detect DHCP hostname renames.
     pub(crate) mac: [u8; 6],
     pub(crate) last_confirmed: Instant,
     pub(crate) next_probe_due: Instant,
     pub(crate) ifindex: u32,
 }
 
-/// Table keyed by `(hostname, ip)` pairs supporting allocation-free lookups by
-/// borrowed parts.
-///
-/// A nested map is used instead of `HashMap<(String, String), V>` because a
-/// tuple key cannot be borrowed as `(&str, &str)` for `get`/`remove` lookups.
+/// Table keyed by `(hostname, ip)` supporting allocation-free lookups by borrowed parts.
+/// Nested maps avoid tuple keys, which cannot be borrowed as `(&str, &str)`.
 pub(crate) struct HostIpMap<V> {
     entries: HashMap<String, HashMap<String, V>>,
 }
@@ -235,26 +210,23 @@ impl<V> HostIpMap<V> {
         value
     }
 
-    /// Remove an entry and return its stored `(hostname, ip)` key with the value.
-    ///
-    /// The stored inner IP key is moved out directly. The outer hostname key is
-    /// moved out when the hostname bucket becomes empty, and cloned only when
-    /// other IP entries keep the bucket alive.
-    pub(crate) fn remove_entry(
+    /// Moves the stored IP and, if the bucket empties, stored hostname; else clones/owns hostname.
+    pub(crate) fn remove_entry<'a>(
         &mut self,
-        hostname: &str,
+        hostname: impl Into<Cow<'a, str>>,
         ip: &str,
     ) -> Option<((String, String), V)> {
+        let hostname = hostname.into();
         let (by_ip_empty, ip_key, value) = {
-            let by_ip = self.entries.get_mut(hostname)?;
+            let by_ip = self.entries.get_mut(hostname.as_ref())?;
             let (ip_key, value) = by_ip.remove_entry(ip)?;
             (by_ip.is_empty(), ip_key, value)
         };
         let hostname_key = if by_ip_empty {
-            let (stored_hostname, _) = self.entries.remove_entry(hostname)?;
+            let (stored_hostname, _) = self.entries.remove_entry(hostname.as_ref())?;
             stored_hostname
         } else {
-            hostname.to_owned()
+            hostname.into_owned()
         };
         Some(((hostname_key, ip_key), value))
     }
@@ -283,16 +255,7 @@ impl<V> HostIpMap<V> {
     }
 }
 
-/// Compute a stable jitter offset for a (mac, ip) pair within the given interval window.
-/// Uses a deterministic hash so the phase is preserved across daemon restarts.
-/// Hashing the typed values directly avoids formatting MAC and IP strings.
-///
-/// interval_secs must be > 0; passing 0 will panic (the caller is expected to
-/// guard this via initial_next_probe_due() which returns a far-future sentinel).
-///
-/// # Panics
-///
-/// Panics when `interval_secs` is 0.
+/// Deterministic `(mac, ip)` jitter (phase survives restarts); panics when `interval_secs` is 0.
 #[must_use = "jitter offset is discarded"]
 pub(crate) fn stable_jitter_offset(mac: [u8; 6], ip: impl Hash, interval_secs: u64) -> Duration {
     assert!(
@@ -486,5 +449,19 @@ mod tests {
         assert_eq!((host.as_str(), ip.as_str()), ("host", "fd00::1"));
         assert_eq!(value, 2);
         assert!(map.iter().next().is_none());
+    }
+
+    #[test]
+    fn host_ip_map_remove_entry_accepts_owned_hostname() {
+        let mut map = HostIpMap::new();
+        map.insert(("host".to_owned(), "10.0.0.5".to_owned()), 1);
+        map.insert(("host".to_owned(), "fd00::1".to_owned()), 2);
+
+        let ((host, ip), value) = map
+            .remove_entry("host".to_owned(), "10.0.0.5")
+            .expect("entry exists");
+        assert_eq!((host.as_str(), ip.as_str()), ("host", "10.0.0.5"));
+        assert_eq!(value, 1);
+        assert!(map.contains_key("host", "fd00::1"));
     }
 }
