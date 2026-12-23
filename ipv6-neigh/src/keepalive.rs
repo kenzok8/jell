@@ -23,7 +23,6 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const NETLINK_TIMEOUT: Duration = Duration::from_secs(3);
 const TICK_WORK_BUDGET: Duration = Duration::from_secs(1);
 
-#[derive(Clone)]
 pub(crate) struct Config {
     pub iface: String,
     pub interval_secs: u64,

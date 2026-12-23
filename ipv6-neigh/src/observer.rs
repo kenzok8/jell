@@ -25,7 +25,7 @@ const MAX_NEIGHBOURS: usize = 16384;
 const EVENT_CAPACITY: usize = 256;
 type Key = (u32, IpAddr);
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Observed {
     pub message: NeighbourMessage,
     pub observed_at: Instant,

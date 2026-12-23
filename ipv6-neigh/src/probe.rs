@@ -291,20 +291,17 @@ pub(crate) async fn run_probe_scheduler(
         return 0;
     }
     let now = Instant::now();
-    let eligible = |ip: &str, entry: &RegisteredEntry| {
-        !ip.parse::<Ipv6Addr>()
-            .is_ok_and(|addr| managed.handles(entry.ifindex, addr, entry.mac))
-    };
+    let eligible = |ip: IpAddr, entry: &RegisteredEntry| !matches!(ip, IpAddr::V6(addr) if managed.handles(entry.ifindex, addr, entry.mac));
     let budget = per_tick_budget(
         registered
             .iter()
-            .filter(|((_, ip), entry)| eligible(ip, entry))
+            .filter(|((_, ip), entry)| eligible(*ip, entry))
             .count(),
         probe_interval,
     );
     let mut due: Vec<_> = registered
         .iter_mut()
-        .filter(|((_, ip), entry)| entry.next_probe_due <= now && eligible(ip, entry))
+        .filter(|((_, ip), entry)| entry.next_probe_due <= now && eligible(*ip, entry))
         .collect();
     due.sort_by_key(|(_, entry)| entry.next_probe_due);
     due.truncate(budget);
@@ -312,34 +309,30 @@ pub(crate) async fn run_probe_scheduler(
         return 0;
     }
     let mut sent: usize = 0;
-    for ((_hostname, ip_str), entry) in due {
-        let result = match ip_str.parse::<IpAddr>() {
-            Ok(addr) => match observer.lookup(entry.ifindex, addr) {
-                Ok(observed) => {
-                    let kernel_mac = observed
-                        .as_ref()
-                        .and_then(|entry| link_layer_mac(&entry.message));
-                    match known_unicast_mac_bytes(&entry.mac) {
-                        Ok(mac) if !owner_matches(mac, kernel_mac) => Ok(false),
-                        Err(error) => Err(error),
-                        Ok(mac) => {
-                            let state = observed.as_ref().map(|entry| entry.message.header.state);
-                            if let Some(observed) = &observed
-                                && observed.message.header.state == NeighbourState::Reachable
-                            {
-                                entry.last_confirmed = observed.observed_at;
-                            }
-                            let result =
-                                probe_known_neighbour(handle, entry.ifindex, addr, mac, state)
-                                    .await;
-                            failures.report(addr, &result);
-                            result
+    for ((_hostname, addr), entry) in due {
+        let result = match observer.lookup(entry.ifindex, addr) {
+            Ok(observed) => {
+                let kernel_mac = observed
+                    .as_ref()
+                    .and_then(|entry| link_layer_mac(&entry.message));
+                match known_unicast_mac_bytes(&entry.mac) {
+                    Ok(mac) if !owner_matches(mac, kernel_mac) => Ok(false),
+                    Err(error) => Err(error),
+                    Ok(mac) => {
+                        let state = observed.as_ref().map(|entry| entry.message.header.state);
+                        if let Some(observed) = &observed
+                            && observed.message.header.state == NeighbourState::Reachable
+                        {
+                            entry.last_confirmed = observed.observed_at;
                         }
+                        let result =
+                            probe_known_neighbour(handle, entry.ifindex, addr, mac, state).await;
+                        failures.report(addr, &result);
+                        result
                     }
                 }
-                Err(()) => Err("neighbour observer not synchronized".to_owned()),
-            },
-            Err(error) => Err(error.to_string()),
+            }
+            Err(()) => Err("neighbour observer not synchronized".to_owned()),
         };
         let completed_at = Instant::now();
         match result {
@@ -352,7 +345,7 @@ pub(crate) async fn run_probe_scheduler(
                 );
             }
             Err(error) => {
-                trace!("registered probe failed for {ip_str}: {error}");
+                trace!("registered probe failed for {addr}: {error}");
                 entry.next_probe_due = completed_at + Duration::from_secs(5);
             }
         }

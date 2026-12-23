@@ -159,10 +159,10 @@ pub(crate) struct RegisteredEntry {
     pub(crate) ifindex: u32,
 }
 
-/// Table keyed by `(hostname, ip)` supporting allocation-free lookups by borrowed parts.
-/// Nested maps avoid tuple keys, which cannot be borrowed as `(&str, &str)`.
+/// Table keyed by `(hostname, ip)` supporting allocation-free lookups by borrowed hostname.
+/// Nested maps avoid tuple keys, which cannot be borrowed as `(&str, IpAddr)`.
 pub(crate) struct HostIpMap<V> {
-    entries: HashMap<String, HashMap<String, V>>,
+    entries: HashMap<String, HashMap<IpAddr, V>>,
 }
 
 impl<V> Default for HostIpMap<V> {
@@ -178,30 +178,30 @@ impl<V> HostIpMap<V> {
         Self::default()
     }
 
-    pub(crate) fn get(&self, hostname: &str, ip: &str) -> Option<&V> {
-        self.entries.get(hostname).and_then(|by_ip| by_ip.get(ip))
+    pub(crate) fn get(&self, hostname: &str, ip: IpAddr) -> Option<&V> {
+        self.entries.get(hostname).and_then(|by_ip| by_ip.get(&ip))
     }
 
-    pub(crate) fn get_mut(&mut self, hostname: &str, ip: &str) -> Option<&mut V> {
+    pub(crate) fn get_mut(&mut self, hostname: &str, ip: IpAddr) -> Option<&mut V> {
         self.entries
             .get_mut(hostname)
-            .and_then(|by_ip| by_ip.get_mut(ip))
+            .and_then(|by_ip| by_ip.get_mut(&ip))
     }
 
     #[must_use = "lookup result is discarded"]
-    pub(crate) fn contains_key(&self, hostname: &str, ip: &str) -> bool {
+    pub(crate) fn contains_key(&self, hostname: &str, ip: IpAddr) -> bool {
         self.get(hostname, ip).is_some()
     }
 
-    pub(crate) fn insert(&mut self, key: (String, String), value: V) -> Option<V> {
+    pub(crate) fn insert(&mut self, key: (String, IpAddr), value: V) -> Option<V> {
         let (hostname, ip) = key;
         self.entries.entry(hostname).or_default().insert(ip, value)
     }
 
-    pub(crate) fn remove(&mut self, hostname: &str, ip: &str) -> Option<V> {
+    pub(crate) fn remove(&mut self, hostname: &str, ip: IpAddr) -> Option<V> {
         let (value, remove_hostname) = {
             let by_ip = self.entries.get_mut(hostname)?;
-            let value = by_ip.remove(ip);
+            let value = by_ip.remove(&ip);
             (value, by_ip.is_empty())
         };
         if remove_hostname {
@@ -210,16 +210,16 @@ impl<V> HostIpMap<V> {
         value
     }
 
-    /// Moves the stored IP and, if the bucket empties, stored hostname; else clones/owns hostname.
+    /// Moves the stored hostname when its bucket empties; otherwise clones/owns hostname.
     pub(crate) fn remove_entry<'a>(
         &mut self,
         hostname: impl Into<Cow<'a, str>>,
-        ip: &str,
-    ) -> Option<((String, String), V)> {
+        ip: IpAddr,
+    ) -> Option<((String, IpAddr), V)> {
         let hostname = hostname.into();
         let (by_ip_empty, ip_key, value) = {
             let by_ip = self.entries.get_mut(hostname.as_ref())?;
-            let (ip_key, value) = by_ip.remove_entry(ip)?;
+            let (ip_key, value) = by_ip.remove_entry(&ip)?;
             (by_ip.is_empty(), ip_key, value)
         };
         let hostname_key = if by_ip_empty {
@@ -231,25 +231,100 @@ impl<V> HostIpMap<V> {
         Some(((hostname_key, ip_key), value))
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = ((&str, &str), &V)> {
+    /// Removes the first entry matching `ip` and `predicate`, moving the stored hostname
+    /// without cloning when its bucket empties.
+    pub(crate) fn remove_first_entry_by_ip(
+        &mut self,
+        ip: IpAddr,
+        mut predicate: impl FnMut(&V) -> bool,
+    ) -> Option<((String, IpAddr), V)> {
+        let mut emptied: Option<(IpAddr, V)> = None;
+        let mut removed: Option<((String, IpAddr), V)> = None;
+        let emptied_hostname: Option<String> = self
+            .entries
+            .extract_if(|hostname, by_ip| {
+                if emptied.is_some() || removed.is_some() {
+                    return false;
+                }
+                if !by_ip.get(&ip).is_some_and(&mut predicate) {
+                    return false;
+                }
+                let Some((ip_key, value)) = by_ip.remove_entry(&ip) else {
+                    return false;
+                };
+                if by_ip.is_empty() {
+                    emptied = Some((ip_key, value));
+                    true
+                } else {
+                    removed = Some(((hostname.to_owned(), ip_key), value));
+                    false
+                }
+            })
+            .map(|(hostname, _)| hostname)
+            .next();
+        if let Some(hostname) = emptied_hostname {
+            let (ip_key, value) =
+                emptied.expect("emptied entry must exist when extract_if yields a bucket");
+            return Some(((hostname, ip_key), value));
+        }
+        removed
+    }
+
+    /// Removes every entry matching `predicate`, moving the stored hostname without cloning
+    /// when its bucket empties.
+    pub(crate) fn extract_if(
+        &mut self,
+        mut predicate: impl FnMut(&str, IpAddr, &mut V) -> bool,
+    ) -> Vec<((String, IpAddr), V)> {
+        let mut extracted: Vec<((String, IpAddr), V)> = Vec::new();
+        let mut emptied_items: Vec<Vec<(IpAddr, V)>> = Vec::new();
+        let emptied_hostnames: Vec<String> = self
+            .entries
+            .extract_if(|hostname, by_ip| {
+                let matched: Vec<(IpAddr, V)> = by_ip
+                    .extract_if(|ip, value| predicate(hostname.as_str(), *ip, value))
+                    .collect();
+                if by_ip.is_empty() {
+                    emptied_items.push(matched);
+                    return true;
+                }
+                for (ip, value) in matched {
+                    extracted.push(((hostname.to_owned(), ip), value));
+                }
+                false
+            })
+            .map(|(hostname, _)| hostname)
+            .collect();
+        for (hostname, mut items) in emptied_hostnames.into_iter().zip(emptied_items) {
+            if let Some((last_ip, last_value)) = items.pop() {
+                for (ip, value) in items {
+                    extracted.push(((hostname.clone(), ip), value));
+                }
+                extracted.push(((hostname, last_ip), last_value));
+            }
+        }
+        extracted
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = ((&str, IpAddr), &V)> {
         self.entries.iter().flat_map(|(hostname, by_ip)| {
             by_ip
                 .iter()
-                .map(move |(ip, value)| ((hostname.as_str(), ip.as_str()), value))
+                .map(move |(ip, value)| ((hostname.as_str(), *ip), value))
         })
     }
 
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = ((&str, &str), &mut V)> {
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = ((&str, IpAddr), &mut V)> {
         self.entries.iter_mut().flat_map(|(hostname, by_ip)| {
             by_ip
                 .iter_mut()
-                .map(move |(ip, value)| ((hostname.as_str(), ip.as_str()), value))
+                .map(move |(ip, value)| ((hostname.as_str(), *ip), value))
         })
     }
 
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&str, &str, &mut V) -> bool) {
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&str, IpAddr, &mut V) -> bool) {
         self.entries.retain(|hostname, by_ip| {
-            by_ip.retain(|ip, value| keep(hostname.as_str(), ip.as_str(), value));
+            by_ip.retain(|ip, value| keep(hostname.as_str(), *ip, value));
             !by_ip.is_empty()
         });
     }
@@ -390,78 +465,128 @@ mod tests {
 
     #[test]
     fn host_ip_map_supports_borrowed_lookup_and_empty_host_cleanup() {
+        let v4: IpAddr = "10.0.0.5".parse().unwrap();
+        let v6: IpAddr = "fd00::1".parse().unwrap();
         let mut map = HostIpMap::new();
-        assert_eq!(
-            map.insert(("host".to_owned(), "10.0.0.5".to_owned()), 1),
-            None
-        );
-        assert_eq!(
-            map.insert(("host".to_owned(), "fd00::1".to_owned()), 2),
-            None
-        );
-        assert_eq!(map.get("host", "10.0.0.5"), Some(&1));
-        assert!(map.contains_key("host", "fd00::1"));
-        assert!(!map.contains_key("other", "10.0.0.5"));
+        assert_eq!(map.insert(("host".to_owned(), v4), 1), None);
+        assert_eq!(map.insert(("host".to_owned(), v6), 2), None);
+        assert_eq!(map.get("host", v4), Some(&1));
+        assert!(map.contains_key("host", v6));
+        assert!(!map.contains_key("other", v4));
         assert_eq!(map.iter().count(), 2);
-        *map.get_mut("host", "10.0.0.5").expect("entry exists") = 3;
-        assert_eq!(map.get("host", "10.0.0.5"), Some(&3));
+        *map.get_mut("host", v4).expect("entry exists") = 3;
+        assert_eq!(map.get("host", v4), Some(&3));
         let entries: Vec<_> = map
             .iter()
             .map(|((host, ip), value)| (host, ip, *value))
             .collect();
         assert_eq!(entries.len(), 2);
-        assert!(entries.contains(&("host", "10.0.0.5", 3)));
-        assert_eq!(map.remove("host", "10.0.0.5"), Some(3));
-        assert_eq!(map.remove("host", "10.0.0.5"), None);
+        assert!(entries.contains(&("host", v4, 3)));
+        assert_eq!(map.remove("host", v4), Some(3));
+        assert_eq!(map.remove("host", v4), None);
         assert_eq!(map.iter().count(), 1);
-        map.retain(|_, ip, _| ip == "fd00::1");
-        assert_eq!(map.remove("host", "fd00::1"), Some(2));
+        map.retain(|_, ip, _| ip == v6);
+        assert_eq!(map.remove("host", v6), Some(2));
         assert_eq!(map.iter().count(), 0);
         assert!(map.iter().next().is_none());
     }
 
     #[test]
     fn host_ip_map_iter_mut_mutates_values_with_borrowed_keys() {
+        let v4: IpAddr = "10.0.0.5".parse().unwrap();
         let mut map = HostIpMap::new();
-        map.insert(("host".to_owned(), "10.0.0.5".to_owned()), 1);
+        map.insert(("host".to_owned(), v4), 1);
         for ((host, ip), value) in map.iter_mut() {
             assert_eq!(host, "host");
-            assert_eq!(ip, "10.0.0.5");
+            assert_eq!(ip, v4);
             *value += 1;
         }
-        assert_eq!(map.get("host", "10.0.0.5"), Some(&2));
+        assert_eq!(map.get("host", v4), Some(&2));
     }
 
     #[test]
     fn host_ip_map_remove_entry_returns_stored_keys_and_cleans_up() {
+        let v4: IpAddr = "10.0.0.5".parse().unwrap();
+        let v6: IpAddr = "fd00::1".parse().unwrap();
         let mut map = HostIpMap::new();
-        map.insert(("host".to_owned(), "10.0.0.5".to_owned()), 1);
-        map.insert(("host".to_owned(), "fd00::1".to_owned()), 2);
+        map.insert(("host".to_owned(), v4), 1);
+        map.insert(("host".to_owned(), v6), 2);
 
-        let ((host, ip), value) = map.remove_entry("host", "10.0.0.5").expect("entry exists");
-        assert_eq!((host.as_str(), ip.as_str()), ("host", "10.0.0.5"));
+        let ((host, ip), value) = map.remove_entry("host", v4).expect("entry exists");
+        assert_eq!((host.as_str(), ip), ("host", v4));
         assert_eq!(value, 1);
-        assert!(map.contains_key("host", "fd00::1"));
-        assert_eq!(map.remove_entry("host", "10.0.0.5"), None);
-        assert!(map.contains_key("host", "fd00::1"));
+        assert!(map.contains_key("host", v6));
+        assert_eq!(map.remove_entry("host", v4), None);
+        assert!(map.contains_key("host", v6));
 
-        let ((host, ip), value) = map.remove_entry("host", "fd00::1").expect("entry exists");
-        assert_eq!((host.as_str(), ip.as_str()), ("host", "fd00::1"));
+        let ((host, ip), value) = map.remove_entry("host", v6).expect("entry exists");
+        assert_eq!((host.as_str(), ip), ("host", v6));
         assert_eq!(value, 2);
         assert!(map.iter().next().is_none());
     }
 
     #[test]
     fn host_ip_map_remove_entry_accepts_owned_hostname() {
+        let v4: IpAddr = "10.0.0.5".parse().unwrap();
+        let v6: IpAddr = "fd00::1".parse().unwrap();
         let mut map = HostIpMap::new();
-        map.insert(("host".to_owned(), "10.0.0.5".to_owned()), 1);
-        map.insert(("host".to_owned(), "fd00::1".to_owned()), 2);
+        map.insert(("host".to_owned(), v4), 1);
+        map.insert(("host".to_owned(), v6), 2);
 
         let ((host, ip), value) = map
-            .remove_entry("host".to_owned(), "10.0.0.5")
+            .remove_entry("host".to_owned(), v4)
             .expect("entry exists");
-        assert_eq!((host.as_str(), ip.as_str()), ("host", "10.0.0.5"));
+        assert_eq!((host.as_str(), ip), ("host", v4));
         assert_eq!(value, 1);
-        assert!(map.contains_key("host", "fd00::1"));
+        assert!(map.contains_key("host", v6));
+    }
+
+    #[test]
+    fn host_ip_map_remove_first_entry_by_ip_handles_empty_and_shared_buckets() {
+        let v4: IpAddr = "10.0.0.5".parse().unwrap();
+        let v6: IpAddr = "fd00::1".parse().unwrap();
+        let mut map = HostIpMap::new();
+        map.insert(("single".to_owned(), v4), 1);
+        map.insert(("shared".to_owned(), v4), 2);
+        map.insert(("shared".to_owned(), v6), 3);
+
+        let ((host, ip), value) = map
+            .remove_first_entry_by_ip(v4, |&v| v == 1)
+            .expect("single entry removed");
+        assert_eq!((host.as_str(), ip, value), ("single", v4, 1));
+        assert!(map.get("single", v4).is_none());
+
+        let ((host, ip), value) = map
+            .remove_first_entry_by_ip(v4, |&v| v == 2)
+            .expect("shared entry removed");
+        assert_eq!((host.as_str(), ip, value), ("shared", v4, 2));
+        assert_eq!(map.get("shared", v6), Some(&3));
+        assert!(map.remove_first_entry_by_ip(v4, |_| true).is_none());
+    }
+
+    #[test]
+    fn host_ip_map_extract_if_cleans_emptied_buckets_and_keeps_others() {
+        let v4: IpAddr = "10.0.0.5".parse().unwrap();
+        let v6: IpAddr = "fd00::1".parse().unwrap();
+        let mut map = HostIpMap::new();
+        map.insert(("gone".to_owned(), v4), 1);
+        map.insert(("gone".to_owned(), v6), 2);
+        map.insert(("partial".to_owned(), v4), 3);
+        map.insert(("partial".to_owned(), v6), 4);
+        map.insert(("stay".to_owned(), v4), 5);
+
+        let mut extracted = map.extract_if(|host, ip, _| host == "gone" || ip == v6);
+        extracted.sort_by_key(|((host, ip), _)| (host.clone(), *ip));
+        assert_eq!(
+            extracted,
+            vec![
+                (("gone".to_owned(), v4), 1),
+                (("gone".to_owned(), v6), 2),
+                (("partial".to_owned(), v6), 4),
+            ]
+        );
+        assert_eq!(map.iter().count(), 2);
+        assert_eq!(map.get("partial", v4), Some(&3));
+        assert_eq!(map.get("stay", v4), Some(&5));
     }
 }

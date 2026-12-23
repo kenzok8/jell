@@ -261,7 +261,7 @@ mod tests {
         tokio::fs::write(&regular, b"keep").await.unwrap();
         let (requests, _responses) = mpsc::channel(1);
         assert!(start_listener(&regular, requests).await.is_err());
-        assert_eq!(tokio::fs::read(&regular).await.unwrap(), b"keep".to_vec());
+        assert_eq!(tokio::fs::read(&regular).await.unwrap(), b"keep");
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 

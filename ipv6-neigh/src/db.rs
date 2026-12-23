@@ -602,7 +602,7 @@ fn ipv4_zone_name(net: Ipv4Addr, prefix_len: u8) -> Name {
         24..=32 => format!("{o2}.{o1}.{o0}.in-addr.arpa."),
         16..=23 => format!("{o1}.{o0}.in-addr.arpa."),
         8..=15 => format!("{o0}.in-addr.arpa."),
-        _ => "in-addr.arpa.".to_string(),
+        _ => return Name::from_ascii("in-addr.arpa.").expect("always valid"),
     };
     Name::from_ascii(&s).expect("always valid")
 }
