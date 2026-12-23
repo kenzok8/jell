@@ -159,8 +159,8 @@ getinfo() {
 	# Versions
 	rawhtml="$(curl --connect-timeout 10 --retry 3 -sSL "$download_url/")"
 	stables="$( \
-	echo "$rawhtml" | sed -n '/Stable Release/,/Development Snapshots/p' \
-	| sed -n '/<ul>/,/<\/ul>/p' | grep 'OpenWrt' \
+	echo "$rawhtml" | sed -n '/Stable/,/Development/p' \
+	| sed -n '/<h2>/,/<\/h2>/p' | grep 'OpenWrt' \
 	| sed -E "s|.+\breleases/([^/]+)/.+|\1|g" \
 	)"
 	releases="$( \
