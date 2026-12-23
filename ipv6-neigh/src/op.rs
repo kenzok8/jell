@@ -121,25 +121,23 @@ fn normalize_mac(raw: &str) -> Option<[u8; 6]> {
 
 /// Lowercase into a DNS label: invalid chars -> '-', collapse/trim '-', truncate to 63 chars.
 fn sanitize_hostname(raw: &str) -> String {
-    let sanitized: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let collapsed: String = sanitized
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<&str>>()
-        .join("-");
-    let mut truncated: String = collapsed.chars().take(63).collect();
-    let trimmed_len: usize = truncated.trim_end_matches('-').len();
-    truncated.truncate(trimmed_len);
-    truncated
+    let mut out = String::with_capacity(raw.len().min(63));
+    for ch in raw.chars() {
+        if out.len() == 63 {
+            break;
+        }
+        let ch = if ch.is_ascii_alphanumeric() {
+            ch.to_ascii_lowercase()
+        } else {
+            '-'
+        };
+        if ch != '-' || (!out.is_empty() && !out.ends_with('-')) {
+            out.push(ch);
+        }
+    }
+    let trimmed_len: usize = out.trim_end_matches('-').len();
+    out.truncate(trimmed_len);
+    out
 }
 
 /// Decode DUID-LLT (type 1, 28 hex) or DUID-LL (type 3, 20 hex) with Ethernet

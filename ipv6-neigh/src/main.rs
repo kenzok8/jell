@@ -659,7 +659,7 @@ fn status_leases(
         .map(|(mac, addr)| {
             serde_json::json!({
                 "mac": format_mac(mac),
-                "addr": addr.to_string(),
+                "addr": addr,
             })
         })
         .collect();
@@ -678,7 +678,7 @@ fn status_keepalive(enabled: bool, managed: &keepalive::Managed) -> serde_json::
         .into_iter()
         .map(|candidate| {
             serde_json::json!({
-                "ip": candidate.ip.to_string(),
+                "ip": candidate.ip,
                 "mac": format_mac(&candidate.mac),
                 "state": candidate.state.map(|state| state.to_string()),
                 "last_confirmed_ago_secs": candidate.last_confirmed_ago_secs,
@@ -882,14 +882,13 @@ async fn main() -> anyhow::Result<()> {
                                 continue;
                             }
 
-                            let ip_str = neigh.inet.to_string();
-
                             // Skip IPv6 outside active LAN prefixes and prune stale entries.
                             if let IpAddr::V6(addr) = neigh.inet
                                 && !ipv6_passes_active_prefix(addr, &active_prefixes) {
                                     trace!(
                                         "event: skipping {addr} -- not in any active LAN prefix"
                                     );
+                                    let ip_str = neigh.inet.to_string();
                                     if let Some((key, entry)) = remove_registered_key(
                                         &mut registered,
                                         &leases,
@@ -907,6 +906,8 @@ async fn main() -> anyhow::Result<()> {
                                 && is_gua_ipv6(&addr) && private_subnet_v6 {
                                 continue;
                             }
+
+                            let ip_str = neigh.inet.to_string();
 
                             if first_seen && needs_discovery_probe(neigh.state) {
                                 match neigh.inet {
@@ -1825,6 +1826,23 @@ mod tests {
         assert_eq!(entries[0]["hostname"], "laptop");
         assert_eq!(entries[1]["mac"], "02:00:00:00:00:02");
         assert_eq!(status["preferred_v6"][0]["mac"], "02:00:00:00:00:02");
+        assert_eq!(status["preferred_v6"][0]["addr"], "fd00::2");
+    }
+
+    #[test]
+    fn status_keepalive_formats_candidate_ip_as_canonical_string() {
+        let managed = keepalive::Managed::default();
+        managed.insert_test_candidate(
+            "2001:db8::2".parse().unwrap(),
+            test_mac("02:00:00:00:00:09"),
+            NeighbourState::Reachable,
+        );
+
+        let status = status_keepalive(true, &managed);
+        assert_eq!(status["enabled"], true);
+        assert_eq!(status["candidates_count"], 1);
+        assert_eq!(status["candidates"][0]["ip"], "2001:db8::2");
+        assert_eq!(status["candidates"][0]["mac"], "02:00:00:00:00:09");
     }
 
     #[test]

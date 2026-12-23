@@ -303,21 +303,15 @@ pub(crate) async fn reconcile_dns(
     let lease_hostnames: HashSet<&str> = leases.values().map(String::as_str).collect();
 
     last_axfr_hostnames.clear();
-    for (hostname, _) in &dns_records {
-        if lease_hostnames.contains(hostname.as_str())
-            && !last_axfr_hostnames.contains(hostname.as_str())
-        {
-            last_axfr_hostnames.insert(hostname.clone());
-        }
-    }
 
-    let mut dns_keys: Vec<(String, String)> = Vec::new();
+    let mut dns_keys: Vec<(&str, String)> = Vec::new();
 
     for (hostname, ip) in dns_records {
-        if !lease_hostnames.contains(hostname.as_str()) {
-            last_axfr_hostnames.insert(hostname);
+        let Some(&lease_hostname) = lease_hostnames.get(hostname.as_str()) else {
             continue;
-        }
+        };
+        // Only leased hostnames are tracked for DHCP lease retention.
+        last_axfr_hostnames.insert(hostname);
         let passes = match ip {
             IpAddr::V6(addr) => {
                 let subnet_ok = !private_subnet_v6 || if_ipv6_in_private_subnet(&addr);
@@ -328,21 +322,21 @@ pub(crate) async fn reconcile_dns(
         };
 
         if passes {
-            dns_keys.push((hostname, ip.to_string()));
+            dns_keys.push((lease_hostname, ip.to_string()));
         } else {
             // Stale record (wrong prefix/subnet) -- delete immediately.
             let result = match ip {
-                IpAddr::V6(addr) => updater.delete_aaaa(&hostname, addr).await,
-                IpAddr::V4(addr) => updater.delete_a(&hostname, addr).await,
+                IpAddr::V6(addr) => updater.delete_aaaa(lease_hostname, addr).await,
+                IpAddr::V4(addr) => updater.delete_a(lease_hostname, addr).await,
             };
             match result {
                 Ok(()) => {
-                    info!("reconcile: deleted stale DNS {hostname} -> {ip}");
-                    if let Err(e) = updater.delete_ptr_if_target(ip, &hostname).await {
-                        warn!("reconcile: PTR delete failed for stale {hostname} {ip}: {e}");
+                    info!("reconcile: deleted stale DNS {lease_hostname} -> {ip}");
+                    if let Err(e) = updater.delete_ptr_if_target(ip, lease_hostname).await {
+                        warn!("reconcile: PTR delete failed for stale {lease_hostname} {ip}: {e}");
                     }
                 }
-                Err(e) => warn!("reconcile: failed to delete stale DNS {hostname} {ip}: {e}"),
+                Err(e) => warn!("reconcile: failed to delete stale DNS {lease_hostname} {ip}: {e}"),
             }
         }
     }
@@ -353,6 +347,7 @@ pub(crate) async fn reconcile_dns(
     let mut orphan_probe_sent = 0usize;
 
     for (hostname, ip_str) in &dns_keys {
+        let hostname = *hostname;
         if registered.contains_key(hostname, ip_str) {
             orphan_since.remove(hostname, ip_str);
             continue;
@@ -367,7 +362,7 @@ pub(crate) async fn reconcile_dns(
                 trace!("reconcile: DNS orphan probe failed for {hostname} -> {ip_str}: {error}");
             }
             let ts = Instant::now();
-            orphan_since.insert((hostname.clone(), ip_str.clone()), ts);
+            orphan_since.insert((hostname.to_owned(), ip_str.clone()), ts);
             continue;
         };
 
@@ -452,10 +447,10 @@ pub(crate) async fn reconcile_dns(
     }
 }
 
-fn contains_dns_key(dns_keys: &[(String, String)], hostname: &str, ip_str: &str) -> bool {
+fn contains_dns_key(dns_keys: &[(&str, String)], hostname: &str, ip_str: &str) -> bool {
     dns_keys
         .binary_search_by(|(candidate_hostname, candidate_ip)| {
-            (candidate_hostname.as_str(), candidate_ip.as_str()).cmp(&(hostname, ip_str))
+            (*candidate_hostname, candidate_ip.as_str()).cmp(&(hostname, ip_str))
         })
         .is_ok()
 }
@@ -672,9 +667,9 @@ mod tests {
     #[test]
     fn sorted_dns_keys_support_borrowed_part_lookup() {
         let mut dns_keys = vec![
-            ("b".to_string(), "192.0.2.2".to_string()),
-            ("a".to_string(), "192.0.2.1".to_string()),
-            ("a".to_string(), "192.0.2.1".to_string()),
+            ("b", "192.0.2.2".to_string()),
+            ("a", "192.0.2.1".to_string()),
+            ("a", "192.0.2.1".to_string()),
         ];
         dns_keys.sort_unstable();
         dns_keys.dedup();

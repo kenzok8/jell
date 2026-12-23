@@ -111,6 +111,27 @@ impl Managed {
             tombstones_count: table.tombstones.len(),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_candidate(
+        &self,
+        addr: Ipv6Addr,
+        mac: [u8; 6],
+        state: NeighbourState,
+    ) {
+        let now = Instant::now();
+        self.lock().entries.insert(
+            addr,
+            Candidate {
+                mac,
+                state: Some(state),
+                first_seen: now,
+                last_confirmed: Some(now),
+                next_due: now,
+                attempts: 1,
+            },
+        );
+    }
 }
 
 impl Candidates {
@@ -406,16 +427,13 @@ async fn scope(
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("interface {iface} not available"))?;
         let ifindex = link.header.index;
-        let messages: Vec<_> = handle
+        let mut addr_stream = handle
             .address()
             .get()
             .set_link_index_filter(ifindex)
-            .execute()
-            .try_collect()
-            .await
-            .map_err(|e| e.to_string())?;
+            .execute();
         let mut prefixes = Vec::new();
-        for message in messages {
+        while let Some(message) = addr_stream.try_next().await.map_err(|e| e.to_string())? {
             if is_addr_deprecated(&message) {
                 continue;
             }

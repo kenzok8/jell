@@ -6,7 +6,7 @@ use hickory_proto::op::{
     Message, MessageType, OpCode, Query, ResponseCode, UpdateMessage, update_message,
 };
 use hickory_proto::rr::rdata::PTR as PtrRData;
-use hickory_proto::rr::{Name, RData, Record, RecordSet, RecordType, TSigner};
+use hickory_proto::rr::{Label, Name, RData, Record, RecordSet, RecordType, TSigner};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -95,10 +95,8 @@ fn ptr_upsert_update(ptr_name: Name, rev_zone: Name, target: Name, ttl: u32) -> 
     message
 }
 
-/// Read one length-prefixed message; zero-length frames are rejected (DNS needs a header).
-async fn read_tcp_message<R>(
-    reader: &mut R,
-) -> Result<(Vec<u8>, Message), Box<dyn std::error::Error>>
+/// Read one length-prefixed TCP frame; zero-length frames are rejected (DNS needs a header).
+async fn read_tcp_frame<R>(reader: &mut R) -> Result<Vec<u8>, Box<dyn std::error::Error>>
 where
     R: AsyncRead + Unpin,
 {
@@ -108,6 +106,17 @@ where
     }
     let mut buf = vec![0u8; len];
     reader.read_exact(&mut buf).await?;
+    Ok(buf)
+}
+
+#[cfg(test)]
+async fn read_tcp_message<R>(
+    reader: &mut R,
+) -> Result<(Vec<u8>, Message), Box<dyn std::error::Error>>
+where
+    R: AsyncRead + Unpin,
+{
+    let buf = read_tcp_frame(reader).await?;
     let message = Message::from_vec(&buf)?;
     Ok((buf, message))
 }
@@ -495,7 +504,7 @@ impl DnsUpdater {
             stream.write_all(&len_bytes).await?;
             stream.write_all(&bytes).await?;
             stream.flush().await?;
-            let (response_bytes, _) = read_tcp_message(&mut stream).await?;
+            let response_bytes = read_tcp_frame(&mut stream).await?;
             let response = verifier.verify(&response_bytes)?.into_message();
             validate_response_header(&response, request_id, request_op_code)?;
             check_response(&response)?;
@@ -538,8 +547,8 @@ impl DnsUpdater {
 
             let mut collector = AxfrCollector::new(Cow::Borrowed(zone), request_id);
             while !collector.is_complete() {
-                let (response_bytes, _) = match read_tcp_message(&mut stream).await {
-                    Ok(frame) => frame,
+                let response_bytes = match read_tcp_frame(&mut stream).await {
+                    Ok(bytes) => bytes,
                     Err(error) => {
                         return Err(format!(
                             "AXFR transfer incomplete before closing SOA: {error}"
@@ -600,15 +609,24 @@ fn ipv4_zone_name(net: Ipv4Addr, prefix_len: u8) -> Name {
 
 /// Extract lowercased relative name under the zone apex; None for apex or out-of-zone names.
 fn extract_hostname(name: &Name, zone: &Name) -> Option<String> {
-    let n = name.to_ascii().to_lowercase();
-    let z = zone.to_ascii().to_lowercase();
-    let n = n.trim_end_matches('.');
-    let z = z.trim_end_matches('.');
-    if n == z {
+    let zone_labels: usize = zone.iter().len();
+    let rel_labels: usize = name.iter().len().checked_sub(zone_labels)?;
+    if zone_labels == 0 || rel_labels == 0 || !zone.zone_of(name) {
         return None;
     }
-    let suffix = format!(".{z}");
-    n.strip_suffix(&suffix).map(str::to_string)
+
+    let mut out = String::with_capacity(name.len());
+    for (index, bytes) in name.iter().take(rel_labels).enumerate() {
+        if index > 0 {
+            out.push('.');
+        }
+        Label::from_raw_bytes(bytes)
+            .ok()?
+            .write_ascii(&mut out)
+            .ok()?;
+    }
+    out.make_ascii_lowercase();
+    Some(out)
 }
 
 #[cfg(test)]
@@ -791,6 +809,18 @@ mod tests {
         assert_eq!(
             extract_hostname(&Name::from_ascii("foo.example.").unwrap(), &zone),
             None
+        );
+    }
+
+    #[test]
+    fn extract_hostname_rejects_root_zone_and_accepts_non_fqdn() {
+        assert_eq!(
+            extract_hostname(&Name::from_ascii("foo.lan.").unwrap(), &Name::root()),
+            None
+        );
+        assert_eq!(
+            extract_hostname(&Name::from_ascii("foo.lan").unwrap(), &test_zone()).as_deref(),
+            Some("foo")
         );
     }
 
