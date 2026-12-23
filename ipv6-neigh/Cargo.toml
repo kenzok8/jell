@@ -13,7 +13,7 @@ futures = "0.3.34"
 netlink-packet-route = { version = "0.34" }
 netlink-packet-core = { version = "0.9" }
 clap = { version = "4.6.10", default-features = false, features = ["cargo", "derive", "help", "std", "suggestions"] }
-hickory-proto = { git = "https://github.com/hickory-dns/hickory-dns.git", rev = "515a047819057f7f48100fdbd2b11231938db829", features = ["dnssec-aws-lc-rs"] }
+hickory-proto = { git = "https://github.com/hickory-dns/hickory-dns.git", rev = "76fde4a3860e29547609d34f389a1c2c0f74d9a2", features = ["dnssec-aws-lc-rs"] }
 ubus = "0.99.0"
 serde_json = "1.0.154"
 log = "0.4.35"

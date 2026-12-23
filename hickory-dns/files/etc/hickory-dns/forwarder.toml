@@ -213,12 +213,12 @@ enable_per_name_server_metrics = true
 positive_min_ttl = 60
 negative_min_ttl = 30
 negative_max_ttl = 300
-case_randomization = true
 edns_payload_len = 1232
 
 # Network-level settings live outside the resolver options since the
 # 0.27.0-alpha.1 refactor moved them into NetworkConfig.
 [zones.stores.network]
+case_randomization = true
 # Worst case a query can hold an upstream slot is
 # (attempts + 1) * max(timeout, connect_timeout): (1+1) * max(2s, 2s) = 4s
 # before, (0+1) * max(1s, 1s) = 1s now. The server spawns one task per inbound
