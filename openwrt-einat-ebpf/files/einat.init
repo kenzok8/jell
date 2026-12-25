@@ -90,7 +90,7 @@ einat_instance() {
 		#json_add_string target 'ACCEPT'
 		#json_add_string name "Relax input limits"
 		#json_add_string family 'ipv4'
-		#json_add_string proto "${l4:-udp tcp}"
+		#json_add_string proto 'tcp udp'
 		#json_add_string src "$(fw4 -q device $ifname)"
 		#json_add_string dest_port "$ports"
 		#json_close_object
