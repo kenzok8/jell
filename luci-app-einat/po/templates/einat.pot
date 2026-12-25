@@ -1,55 +1,55 @@
 msgid ""
 msgstr "Content-Type: text/plain; charset=UTF-8"
 
-#: htdocs/luci-static/resources/view/einat.js:114
+#: htdocs/luci-static/resources/view/einat.js:122
 msgid "BPF loading backend"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:105
+#: htdocs/luci-static/resources/view/einat.js:113
 msgid "BPF tracing log level"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:83
+#: htdocs/luci-static/resources/view/einat.js:91
 msgid "Collecting data ..."
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:42
+#: htdocs/luci-static/resources/view/einat.js:48
 msgid "Command failed"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:111
+#: htdocs/luci-static/resources/view/einat.js:119
 msgid "Debug"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:115
+#: htdocs/luci-static/resources/view/einat.js:123
 msgid "Default"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:107
+#: htdocs/luci-static/resources/view/einat.js:115
 msgid "Disable"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:97
+#: htdocs/luci-static/resources/view/einat.js:105
 msgid "Enable"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:149
+#: htdocs/luci-static/resources/view/einat.js:165
 msgid "Enable hairpin"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:108
+#: htdocs/luci-static/resources/view/einat.js:116
 msgid "Error"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:133
+#: htdocs/luci-static/resources/view/einat.js:149
 msgid "External TCP/UDP port ranges"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:127
+#: htdocs/luci-static/resources/view/einat.js:143
 msgid "External interface"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:46
+#: htdocs/luci-static/resources/view/einat.js:52
 msgid "Failed to execute \"/etc/init.d/%s %s\" action: %s"
 msgstr ""
 
@@ -57,77 +57,89 @@ msgstr ""
 msgid "Grant access to LuCI app einat"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:154
+#: htdocs/luci-static/resources/view/einat.js:170
 msgid "Hairpin internal interfaces"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:110
+#: htdocs/luci-static/resources/view/einat.js:118
 msgid "Info"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:139
+#: htdocs/luci-static/resources/view/einat.js:155
 msgid "Internal interfaces"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:144
+#: htdocs/luci-static/resources/view/einat.js:160
 msgid "Internal subnets"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:150
+#: htdocs/luci-static/resources/view/einat.js:166
 msgid "May conflict with other policy routing-based applications"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:119
+#: htdocs/luci-static/resources/view/einat.js:129
 msgid "NAT44"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:140
-#: htdocs/luci-static/resources/view/einat.js:145
+#: htdocs/luci-static/resources/view/einat.js:156
+#: htdocs/luci-static/resources/view/einat.js:161
 msgid "Perform source NAT for these internal networks only."
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:134
+#: htdocs/luci-static/resources/view/einat.js:150
 msgid "Please avoid conflicts with external ports used by other applications"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:90
-#: htdocs/luci-static/resources/view/einat.js:91
+#: htdocs/luci-static/resources/view/einat.js:137
+msgid "Protocol"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/einat.js:98
+#: htdocs/luci-static/resources/view/einat.js:99
 msgid "Reload"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:66
+#: htdocs/luci-static/resources/view/einat.js:73
 msgid "SERVER NOT RUNNING"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:64
+#: htdocs/luci-static/resources/view/einat.js:71
 msgid "SERVER RUNNING"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:101
-msgid "To enable you need install <b>einat-ebpf</b> first"
-msgstr ""
-
-#: htdocs/luci-static/resources/view/einat.js:112
-msgid "Trace"
+#: htdocs/luci-static/resources/view/einat.js:140
+msgid "TCP"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/einat.js:109
+msgid "To enable you need install <b>einat-ebpf</b> first"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/einat.js:120
+msgid "Trace"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/einat.js:139
+msgid "UDP"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/einat.js:117
 msgid "Warn"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:116
+#: htdocs/luci-static/resources/view/einat.js:125
 msgid "aya"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:77
+#: htdocs/luci-static/resources/view/einat.js:85
 msgid "eBPF-based Endpoint-Independent NAT"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:77
+#: htdocs/luci-static/resources/view/einat.js:85
 #: root/usr/share/luci/menu.d/luci-app-einat.json:3
 msgid "einat-ebpf"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/einat.js:117
+#: htdocs/luci-static/resources/view/einat.js:127
 msgid "libbpf"
 msgstr ""

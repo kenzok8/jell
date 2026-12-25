@@ -38,6 +38,7 @@ validate_section_config() {
 		'bpf_loader:or("aya", "libbpf")' \
 		'nat44:bool:1' \
 		'nat66:bool:0' \
+		'l4:list(or("udp", "tcp"))' \
 		'ifname:network' \
 		'ports:portrange:20000-29999' \
 		'internal_ifaces:list(network)' \
@@ -89,7 +90,7 @@ einat_instance() {
 		#json_add_string target 'ACCEPT'
 		#json_add_string name "Relax input limits"
 		#json_add_string family 'ipv4'
-		#json_add_string proto 'tcp udp'
+		#json_add_string proto "${l4:-udp tcp}"
 		#json_add_string src "$(fw4 -q device $ifname)"
 		#json_add_string dest_port "$ports"
 		#json_close_object
@@ -99,7 +100,7 @@ einat_instance() {
 		json_add_string target 'ACCEPT'
 		json_add_string name "Forward wan 2 lan"
 		json_add_string family 'ipv4'
-		json_add_string proto 'tcp udp icmp'
+		json_add_string proto "${l4:-udp tcp} icmp"
 		json_add_string src "$(fw4 -q device $ifname)"
 		json_add_string dest "$(fw4 -q device br-lan)"
 		json_close_object
@@ -109,7 +110,7 @@ einat_instance() {
 		json_add_string target 'ACCEPT'
 		json_add_string name "Disable Masquerade"
 		json_add_string family 'ipv4'
-		json_add_string proto 'tcp udp icmp'
+		json_add_string proto "${l4:-udp tcp} icmp"
 		json_add_string src "$(fw4 -q device $ifname)"
 		json_close_object
 	json_close_array
@@ -137,7 +138,7 @@ launcher() {
 
 	# review
 	[ -n "$EINAT_DEBUG" ] && {
-		local v ucivv="enabled bpf_log_level bpf_loader nat44 nat66 ifname ports internal_ifaces internal_subnets hairpin_enabled hairpinif"
+		local v ucivv="enabled bpf_log_level bpf_loader nat44 nat66 l4 ifname ports internal_ifaces internal_subnets hairpin_enabled hairpinif"
 		for v in $ucivv; do eval "echo $1 $v=\'\$$v\'"; done # ash not support ${!v}
 	}
 	[ "$error" -gt 0 ] && return 1

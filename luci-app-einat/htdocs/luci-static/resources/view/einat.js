@@ -134,6 +134,12 @@ return view.extend({
 		//o.default = o.disabled;
 		//o.rmempty = false;
 
+		o = s.option(form.MultiValue, 'l4', _('Protocol'));
+		o.default = ['udp', 'tcp'];
+		o.value('udp', _('UDP'));
+		o.value('tcp', _('TCP'));
+		o.rmempty = false;
+
 		o = s.option(widgets.DeviceSelect, 'ifname', _('External interface'));
 		o.multiple = false;
 		o.noaliases = true;
