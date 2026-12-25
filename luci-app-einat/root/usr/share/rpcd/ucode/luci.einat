@@ -32,6 +32,24 @@ const methods = {
 
 			return features;
 		}
+	},
+
+	get_local_port_range: {
+		call: function() {
+			let range = '';
+
+			const fd = popen('cat /proc/sys/net/ipv4/ip_local_port_range');
+			if (fd) {
+				let line = fd.read('all');
+				let ports = match(trim(line), /^(\d+)\s+(\d+)$/);
+				if (ports)
+					range = `${ports[1]}-${ports[2]}`;
+
+				fd.close();
+			}
+
+			return { range };
+		}
 	}
 };
 

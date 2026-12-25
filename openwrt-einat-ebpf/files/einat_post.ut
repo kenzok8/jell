@@ -1,0 +1,110 @@
+#!/usr/bin/utpl -S
+
+{%-
+	import { readfile } from 'fs';
+	import { cursor } from 'uci';
+
+	const fw4 = require('fw4');
+
+	const uci = cursor();
+
+	function isEmpty(res) {                                             // no false, 0, NaN
+		if (res == null || res in ['']) return true;                    // null, ''
+		if (type(res) in ['array', 'object']) return length(res) === 0; // empty Array/Object
+		return false;
+	}
+
+	/* Thanks to homeproxy */
+	function resolve_mark(str) {
+		if (isEmpty(str))
+			return null;
+
+		let mark = fw4.parse_mark(str);
+		if (isEmpty(mark))
+			return null;
+
+		if (mark.mask === 0xffffffff)
+			return fw4.hex(mark.mark);
+		else if (mark.mark === 0)
+			return `mark and ${fw4.hex(~mark.mask & 0xffffffff)}`;
+		else if (mark.mark === mark.mask)
+			return `mark or ${fw4.hex(mark.mark)}`;
+		else if (mark.mask === 0)
+			return `mark xor ${fw4.hex(mark.mark)}`;
+		else
+			return `mark and ${fw4.hex(~mark.mask & 0xffffffff)} xor ${fw4.hex(mark.mark)}`;
+	}
+
+	/* UCI config start */
+	const cfgname = 'einat';
+	uci.load(cfgname);
+
+	const input_enabled = uci.get(cfgname, 'config', 'input_enabled') || '0';
+	const input_mark = resolve_mark(uci.get(cfgname, 'config', 'input_mark')) || resolve_mark(ARGV[1]);
+	const input_l4 = uci.get(cfgname, 'config', 'input_l4') || [ 'udp',  'tcp' ];
+	const input_ports = uci.get(cfgname, 'config', 'input_ports')
+		|| replace(trim(readfile('/proc/sys/net/ipv4/ip_local_port_range')), /\s+/, '-');
+	const ifname = uci.get(cfgname, 'config', 'ifname') || ARGV[0];
+
+	if (input_enabled === '1' && !input_mark)
+		die('Invalid fwmark/fwmask');
+
+	if (!match(ifname, /^[A-Za-z0-9_.:-]{1,15}$/))
+		die('Invalid WAN interface');
+
+	const range = match(input_ports || '', /^(\d{1,5})-(\d{1,5})$/);
+
+	if (!range ||
+		+range[1] < 1 ||
+		+range[2] > 65535 ||
+		+range[1] > +range[2])
+		die('Invalid local port range');
+	/* UCI config end */
+-%}
+
+{% if (input_enabled === '1'): %}
+{# fw4 reloads the ruleset-post include independently of einat. Keep learned set elements. #}
+table inet einat
+flush table inet einat
+
+table inet einat {
+	set einat_inet4_tcp {
+		type ipv4_addr . inet_service
+		flags dynamic,timeout
+		timeout 5m
+		size 8192
+	}
+
+	set einat_inet4_udp {
+		type ipv4_addr . inet_service
+		flags dynamic,timeout
+		timeout 5m
+		size 8192
+	}
+
+	{#- ipv6 is not implemented #}
+
+	chain einat_input {
+		type filter hook input priority -5; policy accept;
+
+		{% for (let l4 in input_l4): %}
+		iifname {{ ifname }} meta nfproto ipv4 \
+			ct state new \
+            ip daddr . {{ l4 }} dport @einat_inet4_{{ l4 }} \
+            meta mark set {{ input_mark }} counter
+			{#- accept #}
+		{% endfor %}
+	}
+
+	chain einat_output {
+		type filter hook output priority -5; policy accept;
+
+		{% for (let l4 in input_l4): %}
+		oifname {{ ifname }} meta nfproto ipv4 \
+			ct state != invalid \
+			{{ l4 }} sport {{ input_ports }} counter \
+			update @einat_inet4_{{ l4 }} { ip saddr . {{ l4 }} sport }
+		{% endfor %}
+	}
+}
+{% endif %}

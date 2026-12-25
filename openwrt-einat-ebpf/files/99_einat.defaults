@@ -1,0 +1,13 @@
+#!/bin/sh
+
+# Initialize default firewall table
+uci -q batch <<-EOF >"/dev/null"
+	delete firewall.einat_post
+	set firewall.einat_post=include
+	set firewall.einat_post.type=nftables
+	set firewall.einat_post.path="/var/run/einat/einat_post.nft"
+	set firewall.einat_post.position="ruleset-post"
+	commit firewall
+EOF
+
+exit 0

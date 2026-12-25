@@ -9,7 +9,7 @@ PKG_UPSTREAM_GITHASH:=
 
 PKG_NAME:=einat-ebpf
 PKG_VERSION:=$(PKG_UPSTREAM_VERSION)$(if $(PKG_UPSTREAM_GITHASH),~$(call version_abbrev,$(PKG_UPSTREAM_GITHASH)))
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_UPSTREAM_VERSION)
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_SOURCE_SUBDIR)
@@ -130,6 +130,12 @@ define Package/$(PKG_NAME)/install
 	$(INSTALL_DIR) $(1)/usr/bin/
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/bin/einat $(1)/usr/bin/
 
+	$(INSTALL_DIR) $(1)/usr/share/einat/
+	$(INSTALL_DATA) $(CURDIR)/files/einat_post.ut $(1)/usr/share/einat/einat_post.ut
+
+	$(INSTALL_DIR) $(1)/etc/uci-defaults/
+	$(INSTALL_BIN) $(CURDIR)/files/99_einat.defaults $(1)/etc/uci-defaults/99_einat
+
 	$(INSTALL_DIR) $(1)/etc/init.d/
 	$(INSTALL_BIN) $(CURDIR)/files/einat.init $(1)/etc/init.d/einat
 
@@ -138,6 +144,13 @@ define Package/$(PKG_NAME)/install
 
 	$(INSTALL_DIR) $(1)/etc/capabilities/
 	$(INSTALL_CONF) $(CURDIR)/files/capabilities.json $(1)/etc/capabilities/einat.json
+endef
+
+define Package/$(PKG_NAME)/prerm
+#!/bin/sh
+/etc/init.d/einat stop 2>/dev/null
+uci delete firewall.einat_post
+uci commit firewall
 endef
 
 $(eval $(call RustBinPackage,$(PKG_NAME)))

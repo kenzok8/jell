@@ -11,6 +11,9 @@ CONF=einat
 CONFIGSECTION=config
 PROG=/usr/bin/einat
 
+SDL_DIR="/usr/share/einat"
+RUN_DIR="/var/run/einat"
+
 config_load "$CONF"
 
 network_find_wan DEF_WAN true
@@ -36,6 +39,10 @@ validate_section_config() {
 		'enabled:bool:0' \
 		'bpf_log_level:range(0, 5):0' \
 		'bpf_loader:or("aya", "libbpf")' \
+		'input_enabled:bool:0' \
+		'input_mark:string:0x28000000/0xff000000' \
+		'input_l4:list(or("udp", "tcp"))' \
+		'input_ports:portrange' \
 		'nat44:bool:1' \
 		'nat66:bool:0' \
 		'l4:list(or("udp", "tcp"))' \
@@ -65,7 +72,7 @@ einat_instance() {
 		internal_subnets="${subnets:+$subnets }$internal_subnets"
 	done
 	[ -z "$internal_subnets" ] || procd_append_param command --internal $internal_subnets
-		
+
 	procd_append_param netdev "$ifname"
 
 	if [ "$hairpin_enabled" = 1 -a -n "$hairpinif" ]; then
@@ -85,15 +92,17 @@ einat_instance() {
 	# configure firewall
 	json_add_array firewall
 		# IPv4 input (Optional. Relax the localhost firewall)
-		#json_add_object ''
-		#json_add_string type rule
-		#json_add_string target 'ACCEPT'
-		#json_add_string name "Relax input limits"
-		#json_add_string family 'ipv4'
-		#json_add_string proto 'tcp udp'
-		#json_add_string src "$(fw4 -q device $ifname)"
-		#json_add_string dest_port "$ports"
-		#json_close_object
+		if [ "$input_enabled" = 1 ]; then
+			json_add_object ''
+			json_add_string type rule
+			json_add_string target 'ACCEPT'
+			json_add_string name 'Dynamic input pass'
+			json_add_string family 'ipv4'
+			json_add_string proto "${input_l4:-udp tcp}"
+			json_add_string src "$(fw4 -q device $ifname)"
+			json_add_string mark "$input_mark"
+			json_close_object
+		fi
 		# IPv4 accept forward wan -> lan
 		json_add_object ''
 		json_add_string type rule
@@ -117,11 +126,18 @@ einat_instance() {
 	procd_close_data
 
 	procd_close_instance
+
+	if [ "$input_enabled" = 1 ]; then
+		# Setup Nftables rules
+		utpl -S "$SDL_DIR/einat_post.ut" "$ifname" "$input_mark" > "$RUN_DIR/einat_post.nft"
+	fi
 }
 
 launcher() {
 	[ "$2" = 0 ] || { >&2 echo "$(basename $0): section $1 validation failed"; return 1; }
 	[ "$enabled" = 0 ] && return 0
+
+	mkdir -p "$RUN_DIR"
 
 	local error=0
 	local wanifname
@@ -135,10 +151,13 @@ launcher() {
 	esac
 	local ifname="${ifname:-$wanifname}"
 	[ -z "$ifname" ] && >&2 echo "$(basename $0): section $1 option ifname parsing failed, there may be no network connection" && let error++
+	
+	echo "$input_mark" | grep -qE '^0x[[:xdigit:]]{1,8}(/0x[[:xdigit:]]{1,8})?$' || { >&2 echo "$(basename $0): section $1 option input_mark parsing failed"; let error++; }
+	echo "$input_ports" | grep -qE '^(|\d+-\d+)$' || { >&2 echo "$(basename $0): section $1 option input_ports parsing failed"; let error++; }
 
 	# review
 	[ -n "$EINAT_DEBUG" ] && {
-		local v ucivv="enabled bpf_log_level bpf_loader nat44 nat66 l4 ifname ports internal_ifaces internal_subnets hairpin_enabled hairpinif"
+		local v ucivv="enabled bpf_log_level bpf_loader input_enabled input_mark input_l4 input_ports nat44 nat66 l4 ifname ports internal_ifaces internal_subnets hairpin_enabled hairpinif"
 		for v in $ucivv; do eval "echo $1 $v=\'\$$v\'"; done # ash not support ${!v}
 	}
 	[ "$error" -gt 0 ] && return 1
@@ -165,6 +184,13 @@ service_triggers() {
 
 start_service() {
 	validate_section_config "$CONFIGSECTION" launcher
+}
+
+stop_service() {
+	# Remove Nftables rules
+	nft flush  table inet einat 2>"/dev/null"
+	nft delete table inet einat 2>"/dev/null"
+	echo 2>"/dev/null" > "$RUN_DIR/einat_post.nft"
 }
 
 reload_service() {

@@ -31,6 +31,12 @@ const callGetFeatures = rpc.declare({
 	expect: { '': {} }
 });
 
+const callGetLocalPortrange = rpc.declare({
+	object: 'luci.einat',
+	method: 'get_local_port_range',
+	expect: { '': {} }
+});
+
 function getServiceStatus() {
 	return L.resolveDefault(callServiceList(conf), {})
 		.then((res) => {
@@ -59,6 +65,7 @@ return view.extend({
 		getServiceStatus(),
 		L.resolveDefault(fs.stat('/usr/bin/einat'), null),
 		callGetFeatures(),
+		callGetLocalPortrange(),
 		uci.load('einat')
 	]);
 	},
@@ -79,6 +86,7 @@ return view.extend({
 		const isRunning = res[0];
 		const has_einat = res[1] ? res[1].path : null;
 		const features = res[2];
+		const local_portrange = res[3];
 
 		let m, s, o;
 
@@ -125,6 +133,26 @@ return view.extend({
 			o.value('aya', _('aya'));
 		if (features.features.includes('libbpf'))
 			o.value('libbpf', _('libbpf'));
+
+		o = s.option(form.Flag, 'input_enabled', _('Relax localhost firewall'));
+		o.default = o.disabled;
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'input_mark', _('Fwmark/fwmask'));
+		o.placeholder = '0x28000000/0x28000000';
+		o.default = '0x28000000/0xff000000';
+		o.rmempty = false;
+
+		o = s.option(form.MultiValue, 'input_l4', _('Protocol'));
+		o.default = ['udp', 'tcp'];
+		o.value('udp', _('UDP'));
+		o.value('tcp', _('TCP'));
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'input_ports', _('Local ephemeral port ranges'));
+		o.datatype = 'portrange';
+		o.placeholder = local_portrange.range;
+		o.rmempty = true;
 
 		o = s.option(form.Flag, 'nat44', _('NAT44'));
 		o.default = o.disabled;
