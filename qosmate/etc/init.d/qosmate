@@ -19,7 +19,7 @@ EXTRA_HELP="
         validate_custom_rules      Validate custom rules
         health_check               Check if QoSmate is properly configured and running"
 
-REQUIRED_PACKAGES="kmod-sched ip-full kmod-veth tc-full kmod-netem kmod-sched-ctinfo kmod-ifb kmod-sched-cake kmod-sched-red luci-lib-jsonc lua jq coreutils-sleep"
+REQUIRED_PACKAGES="kmod-sched ip-full kmod-veth tc-full kmod-netem kmod-sched-ctinfo kmod-ifb kmod-sched-cake kmod-sched-red coreutils-sleep"
 
 if [ "$UPD_CHANNEL" = package ]; then
     EXTRA_COMMANDS="activate check_version auto_setup auto_setup_noninteractive auto_setup_detached service_detached validate_custom_rules health_check"
@@ -2516,19 +2516,25 @@ is_setup_current() {
 # 2 - Upload|Download
 # I/O via STDIN/STDOUT
 parse_speedtest_output() {
-    local speedtest_cmd="$1" direction="$2"
+    local speedtest_cmd="$1" direction="$2" speed
     case "$speedtest_cmd" in
         speedtest-go*)
-            grep "${direction}:" | grep -oE '[0-9]+\.[0-9]+' | head -n1
+            speed=$(grep "${direction}:" | grep -oE '[0-9]+\.[0-9]+' | head -n1)
             ;;
         "speedtest --simple"*)
             # match to (Upload:|Download:).*, print field 2. if no match, return 1
-            awk "BEGIN{rv=1} \$0~/$direction:/ {print \$2; rv=0; exit} END{exit rv}"
+            speed=$(awk "BEGIN{rv=1} \$0~/$direction:/ {print \$2; rv=0; exit} END{exit rv}")
             ;;
         *)
             error_out "Unexpected speedtest command '$speedtest_cmd'."
             false
             ;;
+    esac &&
+    # speedtest-go exits with 0 after a fatal error, and both tools report a failed test as 0.00
+    case "$speed" in
+        *[!0-9.]*|*.*.*) false ;;
+        *[1-9]*) printf '%s\n' "$speed" ;;
+        *) false ;;
     esac || {
         error_out "Failed to get the $direction speed."
         echo "0"
@@ -2580,9 +2586,18 @@ warn_if_overreported() {
 }
 
 auto_setup() {
+    local stopped_for_speedtest='' # set by try_auto_setup
     try_auto_setup "$@" && return 0
     error_out "auto-setup failed."
     uci revert qosmate 2>/dev/null
+    if [ -n "$stopped_for_speedtest" ]; then
+        # Quietly: LuCI shows only the last lines of the output, and they must still give the reason
+        if start_service >/dev/null 2>&1; then
+            print_msg "qosmate has been started again with the previous settings."
+        else
+            error_out "Failed to start qosmate again, see 'logread -e qosmate'."
+        fi
+    fi
     return 1
 }
 
@@ -2620,10 +2635,11 @@ try_auto_setup() {
     FINAL_INTERFACE=${L3_DEVICE:-$WAN_INTERFACE}
     print_msg "Detected WAN interface: $FINAL_INTERFACE"
 
-    # Stop qosmate if it's running
+    # Stop qosmate if it's running, but leave it enabled: auto_setup starts it again on failure
     if is_qosmate_active "$FINAL_INTERFACE"; then
         print_msg "Stopping qosmate for accurate speed test results..."
-        stop_service
+        DISABLE_ON_STOP=0 stop_service
+        stopped_for_speedtest=1
         sleep 5  # Give some time for the network to stabilize
     fi
 

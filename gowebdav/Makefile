@@ -6,12 +6,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=gowebdav
-PKG_VERSION:=6.0.0
+PKG_VERSION:=6.0.1
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/hacdias/webdav/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=7a6024c94ab788af63b690cb896270e4e89dea396e3d771dd25f38b4fde6c7c4
+PKG_HASH:=556fac37bc3e5e4e7dcc5d97cd288f0e50a0d7aa62aadc33dea95a02ca8488a4
 
 PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE
