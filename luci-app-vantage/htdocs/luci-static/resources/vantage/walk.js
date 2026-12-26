@@ -24,7 +24,7 @@ var lowPower = kit.lowPower;
 
 /* an unfinished walk, for a phone that reloads the tab (login.js of the
    theme drops it with the dashboard's history) */
-var KEY = 'vantage.walk.v1';
+var KEY = kit.WALK_KEY;
 /* what a walk holds at most: 2 h 46 min at a sample every 5 s, 66 min at
    one every 2 s. A full one stops by itself */
 var MAX_SAMPLES = 2000;
@@ -429,7 +429,7 @@ var METHODS = {
 		var current = raw.collector && raw.collectorAsked >= since;
 		var aps = current ? model.collectorAps(raw.collector) : [];
 		var took = note(w, { now: Date.now(), low: lowPower(), idle: this.walkIdle(w), localMissing: !!raw.wifiMissing,
-			missing: !!raw.wifiMissing || aps.some(function(a) { return a.state !== 'ok'; }) || (!current && this.walkOnAp()),
+			missing: !!raw.wifiMissing || aps.some(function(a) { return a.state !== 'ok' || a.incomplete; }) || (!current && this.walkOnAp()),
 			local: localCands(w.mac, this.m, raw.assoc, raw.started), aps: apCands(w.mac, aps, raw.collectorAt) });
 		if (took || w.open) keep(w);
 	},
@@ -545,13 +545,6 @@ var METHODS = {
 	walkClient: function(mac) {
 		var m = this.m || {};
 		return (m.clients || []).concat(m.wiredHosts || [], m.offline || []).filter(function(c) { return c.mac === mac; })[0] || null;
-	},
-
-	/* The button in a client's details */
-	walkButton: function(c) {
-		var self = this, w = this.walkNow();
-		return E('button', { 'type': 'button', 'class': 'vt-btn vt-btn-ghost', 'click': function() { self.openDrawer('walk', c.mac); } }, [
-			icon('signal'), E('span', {}, [ w && !w.done && w.mac === c.mac ? _('Resume walk test') : _('Walk test') ]) ]);
 	},
 
 	/* The frame (its buttons and the room field) is built anew only when
@@ -746,5 +739,18 @@ return baseclass.extend({
 	exported: exported,
 	parse: parse,
 	full: full,
+	/* Only install the walk's known methods on the requesting view.
+	   The module contract test checks this list against METHODS. */
+	attach: function(view) {
+		Object.assign(view, {
+			walkNow: METHODS.walkNow, walkPoll: METHODS.walkPoll, walkOnAp: METHODS.walkOnAp,
+			walkIdle: METHODS.walkIdle, walkMayFast: METHODS.walkMayFast, walkWants: METHODS.walkWants,
+			walkFast: METHODS.walkFast, walkShown: METHODS.walkShown, walkHidden: METHODS.walkHidden,
+			walkPause: METHODS.walkPause, walkDo: METHODS.walkDo, walkMark: METHODS.walkMark,
+			walkExport: METHODS.walkExport, walkClient: METHODS.walkClient, paintWalk: METHODS.paintWalk,
+			walkRooms: METHODS.walkRooms, walkFastBox: METHODS.walkFastBox, walkExportBox: METHODS.walkExportBox,
+			walkLive: METHODS.walkLive, walkLine: METHODS.walkLine, walkSum: METHODS.walkSum
+		});
+	},
 	methods: METHODS
 });

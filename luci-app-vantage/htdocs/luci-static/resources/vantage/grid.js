@@ -149,6 +149,7 @@ var METHODS = {
 		/* Paint the latest sample before measuring a revealed tile. */
 		var clientsBack = this.hiddenClients && on.clients, chartBack = this.hiddenChart && on.chart;
 		this.hiddenClients = !on.clients;
+		this.hiddenHero = !on.hero;
 		this.hiddenChart = !on.chart;
 		if (clientsBack) this.paintClients();
 		/* Wide layouts ignore the saved fold. Only skip rendering when
