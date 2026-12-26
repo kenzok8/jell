@@ -8,26 +8,28 @@ USE_PROCD=1
 VERSION="dev"
 UPD_CHANNEL="release"
 
-EXTRA_COMMANDS="check_version update auto_setup auto_setup_noninteractive auto_setup_detached validate_custom_rules health_check"
+EXTRA_COMMANDS="check_version update auto_setup auto_setup_noninteractive auto_setup_detached service_detached validate_custom_rules health_check"
 EXTRA_HELP="
         check_version              Check for updates
         update                     Update qosmate
         auto_setup                 Automatically configure qosmate
         auto_setup_noninteractive  Automatically configure qosmate with no interaction
         auto_setup_detached        Start the non-interactive auto-setup in the background
+        service_detached           Run start, stop, restart, reload or activate in the background
         validate_custom_rules      Validate custom rules
         health_check               Check if QoSmate is properly configured and running"
 
 REQUIRED_PACKAGES="kmod-sched ip-full kmod-veth tc-full kmod-netem kmod-sched-ctinfo kmod-ifb kmod-sched-cake kmod-sched-red luci-lib-jsonc lua jq coreutils-sleep"
 
 if [ "$UPD_CHANNEL" = package ]; then
-    EXTRA_COMMANDS="activate check_version auto_setup auto_setup_noninteractive auto_setup_detached validate_custom_rules health_check"
+    EXTRA_COMMANDS="activate check_version auto_setup auto_setup_noninteractive auto_setup_detached service_detached validate_custom_rules health_check"
     EXTRA_HELP="
         activate                   Enable qosmate and start it (start and restart act only once it is enabled)
         check_version              Show installed package versions
         auto_setup                 Automatically configure qosmate
         auto_setup_noninteractive  Automatically configure qosmate with no interaction
         auto_setup_detached        Start the non-interactive auto-setup in the background
+        service_detached           Run start, stop, restart, reload or activate in the background
         validate_custom_rules      Validate custom rules
         health_check               Check if QoSmate is properly configured and running"
 fi
@@ -76,7 +78,12 @@ QOSMATE_RUN_DIR=/tmp/qosmate
 QOSMATE_WAN_FILE=/tmp/qosmate_wan
 # ifindex of the WAN device at the last successful setup (the hotplug script repeats this path)
 QOSMATE_WAN_IFINDEX_FILE=${QOSMATE_RUN_DIR}/wan_ifindex
+# Kind and handle of the qdiscs that setup has created (the hotplug script repeats this path)
+QOSMATE_QDISCS_FILE=${QOSMATE_RUN_DIR}/qdiscs
+# Checksums of the files the running setup was made from
+QOSMATE_CONFIG_STATE_FILE=${QOSMATE_RUN_DIR}/config_state
 QOSMATE_AUTO_SETUP_OUTPUT=/tmp/qosmate_auto_setup_output.txt
+QOSMATE_SERVICE_OUTPUT=/tmp/qosmate_service_output.txt
 
 # Local path of JS files
 QOSMATE_UPD_DIR=/var/run/qosmate-update
@@ -488,7 +495,7 @@ get_gh_ref_data() {
     }
 
     local branches='' main_branch grep_ptrn='' \
-        gh_ref='' gh_ver_type='' gh_url_api ref_fetch_tmp_dir="/tmp/qosmate-gh" ref_fetch_rv=0 \
+        gh_ref='' gh_ver_type='' gh_url_api ref_fetch_tmp_dir="/tmp/qosmate-gh-$$" ref_fetch_rv=0 \
         prev_ref prev_ver_type prev_upd_channel prev_version \
         component="$1" gh_channel="$2" version="$3"
     
@@ -735,6 +742,10 @@ check_version() {
         apk --no-network list --installed qosmate luci-app-qosmate
         return $?
     fi
+    # Waiting for GitHub can take long. Release the lock rc.common has taken for this script, so that
+    # a restart by the hotplug script or by LuCI does not have to wait as well.
+    case "$action" in check_version|status) flock -u 1000 2>/dev/null; esac
+
     local origin notify_origin components='' components_arg='' component notify_component cv_version cv_upd_channel local_version \
         upd_avail='' no_print_tip=
 
@@ -1706,7 +1717,7 @@ try_migrate_config() {
 # 250 - error
 is_qosmate_active() {
     [ -n "$1" ] || { error_out "is_qosmate_active: specify WAN device"; return 250; }
-    tc qdisc show dev "$1" 2>/dev/null | grep -qE "hfsc|cake|htb" && \
+    list_qdiscs "$1" 2>/dev/null | grep -qE "hfsc|cake|htb" && \
         nft -t list table inet dscptag >/dev/null 2>&1
 }
 
@@ -1725,7 +1736,10 @@ validate_nft_file() {
     
     case "$file_type" in
         "full table rules")
-            if nft --check --file "$file_path" >> "$tmp_file" 2>&1; then
+            # Drop the loaded table within the same dry run: the new definitions can clash with
+            # its sets and meters. The loaded rules stay active.
+            if printf '%s\n' "table inet qosmate_custom" "delete table inet qosmate_custom" "include \"$file_path\"" |
+                    nft --check --file - >> "$tmp_file" 2>&1; then
                 echo "  - Syntax check PASSED." >> "$tmp_file"
                 return 0
             else
@@ -1778,6 +1792,8 @@ validate_inline_rules() {
     fi
 }
 
+# 1 - (optional) file with custom rules to check instead of the installed one
+# 2 - (optional) file with inline rules to check instead of the installed one
 validate_custom_rules() {
     local tmp_file="/tmp/qosmate_custom_rules_validation.txt"
     local fail=0
@@ -1785,16 +1801,12 @@ validate_custom_rules() {
     # Clear previous validation results
     true > "$tmp_file"
     
-    # Delete existing table before validation to avoid conflicts with existing sets/meters
-    echo "Deleting existing qosmate_custom table before validation..." >> "$tmp_file"
-    nft destroy table inet qosmate_custom
-    
     # Validate both rule types
-    if ! validate_nft_file "$QOSMATE_CUSTOM_RULES_FILE" "full table rules" "$tmp_file"; then
+    if ! validate_nft_file "${1:-"$QOSMATE_CUSTOM_RULES_FILE"}" "full table rules" "$tmp_file"; then
         fail=$((fail + 1))
     fi
     
-    if ! validate_nft_file "$QOSMATE_INLINE_RULES_FILE" "inline rules" "$tmp_file"; then
+    if ! validate_nft_file "${2:-"$QOSMATE_INLINE_RULES_FILE"}" "inline rules" "$tmp_file"; then
         fail=$((fail + 1))
     fi
     
@@ -1943,45 +1955,56 @@ create_hotplug_script() {
 [ "$ACTION" = ifup ] && [ -n "$DEVICE" ] || exit 0
 
 . /lib/functions.sh
-config_load qosmate || {
-    logger -t qosmate -p user.err "Failed to load config."
-    exit 1
+
+# Ends the script unless qosmate has to be set up again
+check_setup() {
+    local qosmate_enabled wan ifindex='' setup_ifindex='' running_wan='' qdiscs
+
+    config_load qosmate || {
+        logger -t qosmate -p user.err "Failed to load config."
+        exit 1
+    }
+    config_get qosmate_enabled global enabled
+    [ "$qosmate_enabled" = 1 ] || {
+        logger -t qosmate "qosmate is disabled in the configuration. Not executing the script."
+        exit 0
+    }
+
+    # Not started since boot: leave the first start to the init script if the service is enabled.
+    # This file survives a reboot, so the first ifups arrive before the init script has run.
+    [ -d /tmp/qosmate ] || ! /etc/init.d/qosmate enabled || exit 0
+
+    # Decide on the WAN device, not on $DEVICE: several interfaces share one device (wan and wan_6
+    # on pppoe-wan), and WAN can be a lower device that no ifup names (eth1.7 under pppoe-wan).
+    # A reconnect or a network restart recreates the device with a new ifindex and without qdiscs.
+    config_get wan settings WAN
+    [ -r "/sys/class/net/$wan/ifindex" ] && read -r ifindex < "/sys/class/net/$wan/ifindex"
+    # No WAN device yet: the ifup of the interface on top of it follows once it exists
+    [ -n "$ifindex" ] || exit 0
+    [ -s /tmp/qosmate_wan ] && read -r running_wan < /tmp/qosmate_wan
+    [ -s /tmp/qosmate/wan_ifindex ] && read -r setup_ifindex < /tmp/qosmate/wan_ifindex
+
+    # The qdiscs must still be the ones qosmate set up: another tool may have replaced them
+    qdiscs=$(tc qdisc show dev "$wan" | cut -d' ' -f2,3; tc qdisc show dev "ifb-$wan" 2>/dev/null | cut -d' ' -f2,3)
+    [ "$qdiscs" = "$(cat /tmp/qosmate/qdiscs 2>/dev/null)" ] || setup_ifindex=''
+
+    # Custom or inline rules that are bound to a device (iif, oif, netdev hooks, flowtables) go stale
+    # when another device is recreated, so the ifup of any other device still restarts for them
+    if [ "$running_wan" = "$wan" ] && [ "$ifindex" = "$setup_ifindex" ] &&
+        { [ "$DEVICE" = "$wan" ] ||
+            ! grep -qsw -e iif -e oif -e device -e devices \
+                /etc/qosmate.d/custom_rules.nft /etc/qosmate.d/inline_dscptag.nft; }; then
+        [ "$DEVICE" = "$wan" ] &&
+            logger -t qosmate "Ignoring $ACTION of $INTERFACE ($DEVICE): qosmate is already set up on this device"
+        exit 0
+    fi
 }
-config_get qosmate_enabled global enabled
-[ "$qosmate_enabled" = 1 ] || {
-    logger -t qosmate "qosmate is disabled in the configuration. Not executing the script."
-    exit 0
-}
 
-# Not started since boot: leave the first start to the init script if the service is enabled.
-# This file survives a reboot, so the first ifups arrive before the init script has run.
-[ -d /tmp/qosmate ] || ! /etc/init.d/qosmate enabled || exit 0
-
-# Decide on the WAN device, not on $DEVICE: several interfaces share one device (wan and wan_6
-# on pppoe-wan), and WAN can be a lower device that no ifup names (eth1.7 under pppoe-wan).
-# A reconnect or a network restart recreates the device with a new ifindex and without qdiscs.
-config_get wan settings WAN
-ifindex='' setup_ifindex='' running_wan=''
-[ -r "/sys/class/net/$wan/ifindex" ] && read -r ifindex < "/sys/class/net/$wan/ifindex"
-# No WAN device yet: the ifup of the interface on top of it follows once it exists
-[ -n "$ifindex" ] || exit 0
-[ -s /tmp/qosmate_wan ] && read -r running_wan < /tmp/qosmate_wan
-[ -s /tmp/qosmate/wan_ifindex ] && read -r setup_ifindex < /tmp/qosmate/wan_ifindex
-
-# The qdiscs must still be the ones qosmate set up: another tool may have replaced them
-qdiscs=$(tc qdisc show dev "$wan" | cut -d' ' -f2,3; tc qdisc show dev "ifb-$wan" 2>/dev/null | cut -d' ' -f2,3)
-[ "$qdiscs" = "$(cat /tmp/qosmate/qdiscs 2>/dev/null)" ] || setup_ifindex=''
-
-# Custom or inline rules that are bound to a device (iif, oif, netdev hooks, flowtables) go stale
-# when another device is recreated, so the ifup of any other device still restarts for them
-if [ "$running_wan" = "$wan" ] && [ "$ifindex" = "$setup_ifindex" ] &&
-    { [ "$DEVICE" = "$wan" ] ||
-        ! grep -qsw -e iif -e oif -e device -e devices \
-            /etc/qosmate.d/custom_rules.nft /etc/qosmate.d/inline_dscptag.nft; }; then
-    [ "$DEVICE" = "$wan" ] &&
-        logger -t qosmate "Ignoring $ACTION of $INTERFACE ($DEVICE): qosmate is already set up on this device"
-    exit 0
-fi
+check_setup
+# While qosmate starts or stops, its setup looks incomplete as well. Wait for procd's lock on the
+# service and check again. The restart inherits the lock.
+exec 1000>/var/lock/procd_qosmate.lock && flock 1000
+check_setup
 
 logger -t qosmate "Reloading qosmate.sh due to $ACTION of $INTERFACE ($DEVICE)"
 /etc/init.d/qosmate restart
@@ -2073,8 +2096,7 @@ activate() {
         uci -q revert qosmate.global.enabled
         return 1
     fi
-    # rc.common's start wrapper reports procd registration, even when setup fails.
-    start_service && return 0
+    run_registered start_service && return 0
     rv=$?
     uci set "qosmate.global.enabled=$previous" && uci commit qosmate ||
         error_out "Failed to restore qosmate.global.enabled after activation failed."
@@ -2094,7 +2116,7 @@ start_service() {
             [ -s "$QOSMATE_WAN_FILE" ] || return 0
             # qosmate is running: restart it with the new files. Only errors are shown, the rest
             # would fill several screens in the middle of apk's output.
-            pkgname='' restart >/dev/null
+            pkgname='' restart_service >/dev/null
             return $?
         fi
         try_mkdir -p "$QOSMATE_RUN_DIR"
@@ -2106,6 +2128,12 @@ start_service() {
         prepare_legacy_installation || return 1
         [ -n "$SERVICE_RESTARTED" ] && return 0 # see prepare_legacy_installation()
     fi
+
+    # Before the config is read, so that a change made from now on counts as not applied. procd has to
+    # report it, but rc.common registers the trigger only when the start is finished.
+    local cfg_state
+    ( procd_open_service qosmate "$QOSMATE_SERVICE_PATH"; procd_close_service )
+    cfg_state=$(config_state)
 
     load_and_fix_config || return 1
 
@@ -2145,8 +2173,7 @@ start_service() {
 
     [ -n "$wan_ifindex" ] && printf '%s\n' "$wan_ifindex" > "$QOSMATE_WAN_IFINDEX_FILE"
     # The qdiscs as set up, by kind and handle (the hotplug script compares them the same way)
-    { tc qdisc show dev "$WAN" | cut -d' ' -f2,3; tc qdisc show dev "ifb-$WAN" 2>/dev/null | cut -d' ' -f2,3; } \
-        > "${QOSMATE_RUN_DIR}/qdiscs"
+    list_qdiscs "$WAN" > "$QOSMATE_QDISCS_FILE"
 
     if [ "$UPD_CHANNEL" = package ]; then
         # A failed reload fails the start, so that activate can roll back
@@ -2168,6 +2195,7 @@ start_service() {
     # qosmate.sh has logged why it left the include out
     [ -s "$QOSMATE_NFT_INCLUDE" ] || { error_out "Service started without DSCP marking."; return 1; }
 
+    printf '%s\n' "$cfg_state" > "$QOSMATE_CONFIG_STATE_FILE"
     log_msg "Service started"
 }
 
@@ -2429,13 +2457,59 @@ status_service() {
 }
 
 restart() {
+    run_registered restart_service
+}
+
+# 'restart' without the registration, for a start that rc.common has already wrapped
+restart_service() {
     FROM_RESTART=1 DISABLE_ON_STOP=0 stop_service
     sleep 1 # Ensure all processes have been properly terminated
     start_service
 }
 
+# Runs a function like rc.common's start does, which registers the reload trigger with procd.
+# rc.common returns the result of the registration, this returns the result of the function.
+# 1 - function
+run_registered() {
+    local rv
+    procd_open_service qosmate "$QOSMATE_SERVICE_PATH"
+    "$1"
+    rv=$?
+    procd_close_service
+    return "$rv"
+}
+
+# LuCI announces every applied change of a config, procd then runs 'reload'
+service_triggers() {
+    procd_add_reload_trigger qosmate
+}
+
 reload_service() {
-    restart
+    if [ "$(uci -q get qosmate.global.enabled)" != 1 ]; then
+        # A stopped qosmate reads the config at its next start
+        [ -s "$QOSMATE_WAN_FILE" ] || return 0
+        stop
+        return $?
+    fi
+    is_setup_current || restart
+}
+
+# What a setup is made from
+config_state() {
+    md5sum "$QOSMATE_CFG_FILE" "$QOSMATE_CUSTOM_RULES_FILE" "$QOSMATE_INLINE_RULES_FILE" 2>/dev/null
+}
+
+# 1 - WAN device
+list_qdiscs() {
+    { tc qdisc show dev "$1"; tc qdisc show dev "ifb-$1"; } 2>/dev/null | cut -d' ' -f2,3
+}
+
+# The hotplug script or a manual restart may have applied the change already
+is_setup_current() {
+    [ -s "$QOSMATE_WAN_FILE" ] && [ -s "$QOSMATE_CONFIG_STATE_FILE" ] && [ -s "$QOSMATE_QDISCS_FILE" ] &&
+        [ "$(config_state)" = "$(cat "$QOSMATE_CONFIG_STATE_FILE")" ] &&
+        [ "$(list_qdiscs "$(cat "$QOSMATE_WAN_FILE")")" = "$(cat "$QOSMATE_QDISCS_FILE")" ] &&
+        nft -t list table inet dscptag >/dev/null 2>&1
 }
 
 # 1 - speedtest command
@@ -2556,6 +2630,9 @@ try_auto_setup() {
     if [ -n "$noninteractive" ]; then
         speedtest_req=1
     else
+        # The answers can take long. Release the lock rc.common has taken for this script: a reload of
+        # qosmate would wait for it, and procd starts no reload of another service meanwhile.
+        flock -u 1000 2>/dev/null
         while :; do
             print_msg "Do you want to run a speed test or enter speeds manually? [test/manual]"
             read -r speed_choice
@@ -2813,6 +2890,23 @@ auto_setup_detached() {
         auto_setup_noninteractive "$1" >/dev/null 2>&1
     fi
     echo "$QOSMATE_AUTO_SETUP_OUTPUT"
+}
+
+# Runs an action in the background and prints the path of its output file right away. LuCI needs this,
+# because rpcd kills a command after 30 s and could hit a restart between stop and start. The file
+# gets the error messages and ends with the marker SERVICE_DONE and the exit code.
+# 1 - start, stop, restart, reload or activate
+service_detached() {
+    case "$1" in
+        start|stop|restart|reload|activate) ;;
+        *) error_out "Unexpected action '$1'."; return 1 ;;
+    esac
+    : > "$QOSMATE_SERVICE_OUTPUT" || return 1
+    {
+        "$QOSMATE_SERVICE_PATH" "$1"
+        echo "SERVICE_DONE rv=$?" >&2
+    } </dev/null >/dev/null 2>>"$QOSMATE_SERVICE_OUTPUT" &
+    echo "$QOSMATE_SERVICE_OUTPUT"
 }
 
 health_check() {
