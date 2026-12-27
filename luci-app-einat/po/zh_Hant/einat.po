@@ -114,7 +114,7 @@ msgstr "協定"
 
 #: htdocs/luci-static/resources/view/einat.js:137
 msgid "Relax localhost firewall"
-msgstr "放寬本機主機防火牆"
+msgstr "放寬本機防火牆"
 
 #: htdocs/luci-static/resources/view/einat.js:106
 #: htdocs/luci-static/resources/view/einat.js:107
