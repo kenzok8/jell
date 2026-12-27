@@ -25,6 +25,11 @@ const callWirelessDevices = rpc.declare({ object: 'luci-rpc', method: 'getWirele
 
 const THEME_KEY = 'vantage.theme';
 const RAIL_KEY = 'vantage.rail';
+/* Hover-to-expand for the collapsed desktop sidebar (#345): off by default
+   (click-to-open). Stored in this browser only, never in vantage_theme. */
+const RAIL_HOVER_KEY = 'vantage.rail.hover';
+const RAIL_HOVER_OPEN_MS = 90;
+const RAIL_HOVER_CLOSE_MS = 220;
 const PINS_KEY = 'vantage.nav.pins';
 const BRANCH_KEY = 'vantage.nav.branches';
 const LOGIN_KEY = 'vantage.login';      /* read by the login page's login.js */
@@ -1707,7 +1712,7 @@ return baseclass.extend({
 		draw(item, parent, tree, wasOpen ?? !!item._keepOpen);
 	},
 
-	pageList(cat, inline) {
+	pageList(cat, inline, expandSubs) {
 		const ul = E('ul', { 'class': inline ? 'vt-rail-sub' : 'vt-fly-list', 'role': 'list' });
 		const parentId = 'vt-pages-' + this.cats.indexOf(cat);
 		if (inline) ul.setAttribute('id', parentId);
@@ -1759,7 +1764,7 @@ return baseclass.extend({
 				top.appendChild(button);
 				item.classList.add('vt-has-kids');
 				item.appendChild(sub);
-				this.branch(item, top, button, sub, cur, false);
+				this.branch(item, top, button, sub, cur || (!inline && !!expandSubs), false);
 			}
 			else connect(item, top, page);
 			ul.appendChild(item);
@@ -1882,6 +1887,7 @@ return baseclass.extend({
 				link = E('a', { 'class': 'vt-rail-link', 'href': L.url('admin', cat.name), 'aria-current': active ? 'page' : null, 'aria-label': cat.title }, [
 					svg(cat.icon), E('span', { 'class': 'vt-rail-label' }, [ cat.title ])
 				]);
+				li.addEventListener('pointerenter', ev => { if (!ev.pointerType || ev.pointerType === 'mouse') this.scheduleRailHoverClose(); });
 			}
 			else {
 				link = E('button', {
@@ -1891,6 +1897,8 @@ return baseclass.extend({
 				link.lastChild.setAttribute('class', 'vt-rail-caret');
 
 				link.addEventListener('click', ev => this.handleRailClick(ev, cat, li, link));
+				li.addEventListener('pointerenter', ev => { if (this.canRailHover(ev)) this.scheduleRailHoverOpen(cat, li, link); });
+				li.addEventListener('pointerleave', ev => { if (!ev.pointerType || ev.pointerType === 'mouse') this.scheduleRailHoverClose(); });
 				const sub = this.pageList(cat, true);
 				this.branch(li, link, link, sub, active, true);
 				li.appendChild(link);
@@ -1928,6 +1936,8 @@ return baseclass.extend({
 		list.addEventListener('keydown', ev => this.handleRailKeys(ev, list));
 
 		fly.addEventListener('keydown', ev => this.handleFlyKeys(ev));
+		fly.addEventListener('pointerenter', ev => { if (!ev.pointerType || ev.pointerType === 'mouse') this.clearRailHover(); });
+		fly.addEventListener('pointerleave', ev => { if (!ev.pointerType || ev.pointerType === 'mouse') this.scheduleRailHoverClose(); });
 		/* the switcher closes once focus moves on past it (a null target is
 		   a click on nothing focusable, which the document click handles) */
 		fly.addEventListener('focusout', ev => this.leaveSwitch(ev.relatedTarget));
@@ -2003,16 +2013,71 @@ return baseclass.extend({
 		list.scrollLeft += (r.left + r.right - l.left - l.right) / 2;
 	},
 
+	railHoverPref() {
+		return storageGet(RAIL_HOVER_KEY) === 'on' ? 'on' : 'off';
+	},
+
+	setRailHoverPref(pref) {
+		storageSet(RAIL_HOVER_KEY, pref === 'on' ? 'on' : null);
+		this.applyRailHover();
+	},
+
+	applyRailHover() {
+		this.clearRailHover();
+		if (this.railHoverPref() !== 'on' && this.flyHover) this.closeFlyout(false);
+		this.syncAppearance();
+	},
+
+	canRailHover(ev) {
+		if (this.railHoverPref() !== 'on' || this.isPinned() || this.mqMobile.matches) return false;
+		if (this.switchOpen() || this.appearBtn || this.pal) return false;
+		return !ev || !ev.pointerType || ev.pointerType === 'mouse';
+	},
+
+	clearRailHover() {
+		if (this.railHoverOpenTimer) { window.clearTimeout(this.railHoverOpenTimer); this.railHoverOpenTimer = 0; }
+		if (this.railHoverCloseTimer) { window.clearTimeout(this.railHoverCloseTimer); this.railHoverCloseTimer = 0; }
+	},
+
+	scheduleRailHoverOpen(cat, li, link) {
+		this.clearRailHover();
+		if (this.fly && !this.fly.hidden && !this.switchOpen()) {
+			if (this.fly.getAttribute('data-cat') !== cat.name) this.openFlyout(cat, li, link, false, true);
+			return;
+		}
+		this.railHoverOpenTimer = window.setTimeout(() => {
+			this.railHoverOpenTimer = 0;
+			if (!this.canRailHover()) return;
+			this.openFlyout(cat, li, link, false, true);
+		}, RAIL_HOVER_OPEN_MS);
+	},
+
+	scheduleRailHoverClose() {
+		if (this.railHoverOpenTimer) { window.clearTimeout(this.railHoverOpenTimer); this.railHoverOpenTimer = 0; }
+		if (!this.flyHover || !this.fly || this.fly.hidden || this.switchOpen()) return;
+		if (this.railHoverCloseTimer) window.clearTimeout(this.railHoverCloseTimer);
+		this.railHoverCloseTimer = window.setTimeout(() => {
+			this.railHoverCloseTimer = 0;
+			if (this.flyHover && !this.switchOpen()) this.closeFlyout(false);
+		}, RAIL_HOVER_CLOSE_MS);
+	},
+
 	handleRailClick(ev, cat, li, link) {
+		this.clearRailHover();
 		if (this.isPinned()) {
 			li._reveal(!li._expanded);
 			return;
 		}
 		if (!this.fly.hidden && this.fly.getAttribute('data-cat') === cat.name) {
+			/* Clicking a hover-opened flyout pins it open instead of closing it on the first click. */
+			if (this.flyHover && ev.detail !== 0) {
+				this.flyHover = false;
+				return;
+			}
 			this.closeFlyout(true);
 			return;
 		}
-		this.openFlyout(cat, li, link, ev.detail === 0);
+		this.openFlyout(cat, li, link, ev.detail === 0, false);
 	},
 
 	handleRailKeys(ev, list) {
@@ -2117,20 +2182,25 @@ return baseclass.extend({
 		(next || el).focus();
 	},
 
-	openFlyout(cat, li, link, focusFirst) {
+	openFlyout(cat, li, link, focusFirst, fromHover) {
 		const fly = this.fly;
+		const expandSubs = !!fromHover;
+		const wantExpand = expandSubs ? '1' : '0';
+		this.clearRailHover();
 		this.endSwitch();
-		if (fly.getAttribute('data-cat') !== cat.name || fly.hidden) {
+		if (fly.getAttribute('data-cat') !== cat.name || fly.getAttribute('data-expand') !== wantExpand || fly.hidden) {
 			fly.textContent = '';
 			fly.appendChild(E('div', { 'class': 'vt-fly-head' }, [
 				E('span', { 'class': 'vt-fly-title', 'id': 'vt-fly-title' }, [ cat.title ])
 			]));
-			const ul = this.pageList(cat, false);
+			const ul = this.pageList(cat, false, expandSubs);
 			fly.appendChild(ul);
 			fly.setAttribute('data-cat', cat.name);
+			fly.setAttribute('data-expand', wantExpand);
 			fly.setAttribute('role', 'region');
 			fly.setAttribute('aria-labelledby', 'vt-fly-title');
 		}
+		this.flyHover = !!fromHover;
 
 		document.querySelectorAll('.vt-rail-item.is-open').forEach(n => {
 			if (n === li) return;
@@ -2164,6 +2234,8 @@ return baseclass.extend({
 	},
 
 	closeFlyout(refocus) {
+		this.clearRailHover();
+		this.flyHover = false;
 		if (!this.fly || this.fly.hidden) return;
 		this.fly.hidden = true;
 		if (this.scrim) this.scrim.hidden = true;
@@ -2181,6 +2253,7 @@ return baseclass.extend({
 	openSwitch(cat, page, btn, focusFirst) {
 		const fly = this.fly;
 		if (!fly) return;
+		this.clearRailHover();
 		this.closeFlyout(false);
 		fly.textContent = '';
 		fly.appendChild(E('div', { 'class': 'vt-fly-head' }, [
@@ -2884,8 +2957,9 @@ return baseclass.extend({
 		const keys = [ LOOK_SYNC ];
 		Object.keys(LOOK).forEach(n => keys.push(LOOK[n].own, LOOK[n].before));
 		window.addEventListener('storage', ev => {
-			/* the daily check, switched or answered in another tab */
+			/* the daily check and per-browser sidebar hover, switched in another tab */
 			if (ev.key === UPDATE_AUTO_KEY || ev.key === UPDATE_LAST_KEY) this.applyUpdate();
+			if (ev.key === RAIL_HOVER_KEY) this.applyRailHover();
 			if (keys.indexOf(ev.key) < 0) return;
 			if (ev.key === LOOK_SYNC) {
 				let m = null;
@@ -2950,7 +3024,7 @@ return baseclass.extend({
 			input.addEventListener('click', () => { if (input.checked && (this.lookFailed || {})[look]) set(o[0]); });
 			return E('label', { 'class': 'vt-appear-opt' }, [ input ].concat(o[2] ? [ svg(o[2], 16) ] : [], [ E('span', { 'data-text': o[1] }, [ o[1] ]) ]));
 		}));
-		if (![ 'vt-power', 'vt-unfocused', 'vt-update' ].includes(name))
+		if (![ 'vt-power', 'vt-unfocused', 'vt-rail-hover', 'vt-update' ].includes(name))
 			return E('fieldset', { 'class': 'vt-appear-set' }, [ E('legend', {}, [ legend ]), track ]);
 
 		track.hidden = true;
@@ -2971,7 +3045,16 @@ return baseclass.extend({
 			if (retry) retry.hidden = !(this.lookFailed || {})[look];
 		};
 		if (name === 'vt-update') toggle.setAttribute('aria-describedby', 'vt-update-help');
+		else if (name === 'vt-rail-hover') toggle.setAttribute('aria-describedby', 'vt-rail-hover-help');
 		return field;
+	},
+
+	railHoverGroup() {
+		const set = this.appearGroup('vt-rail-hover', _('Hover to open sidebar', 'vantage-theme'), [ [ 'off', _('Off') ], [ 'on', _('On') ] ], v => this.setRailHoverPref(v));
+		set.setAttribute('aria-describedby', 'vt-rail-hover-help');
+		set.appendChild(E('p', { 'class': 'vt-appear-note', 'id': 'vt-rail-hover-help' }, [
+			_('Open the collapsed desktop sidebar on hover with its submenus expanded. For this browser only.', 'vantage-theme') ]));
+		return set;
 	},
 
 	/* Text size, with a line under it where the window holds the size down */
@@ -3259,7 +3342,8 @@ return baseclass.extend({
 				[ 'none', _('Logo only') ], [ 'hostname', _('Hostname') ], [ 'model', _('Model') ]
 			], v => this.setBrandPref(v)),
 			group('vt-login', _('Login background'), [ [ 'grid', login.grid ], [ 'stars', login.stars ], [ 'none', login.none ] ], v => this.setLoginPref(v)),
-			group('vt-unfocused', _('Motion when unfocused', 'vantage-theme'), [ [ 'still', _('Off') ], [ 'moving', _('On') ] ], v => this.setUnfocusedPref(v))
+			group('vt-unfocused', _('Motion when unfocused', 'vantage-theme'), [ [ 'still', _('Off') ], [ 'moving', _('On') ] ], v => this.setUnfocusedPref(v)),
+			this.railHoverGroup()
 		]);
 		add('colors', 'palette', _('Colors', 'vantage-theme'), this.colorsGroups());
 		this.appearDashboard = add('dashboard', 'dashboard', _('Dashboard', 'vantage-theme'), []);
@@ -3520,7 +3604,7 @@ return baseclass.extend({
 
 	syncAppearance() {
 		if (!this.appear) return;
-		const now = { 'vt-colour': this.themePref(), 'vt-palette': this.palettePref(), 'vt-clr-scope': this.colorScope || 'auto', 'vt-text': this.textPref(), 'vt-logo-name': this.brandPref(), 'vt-login': this.loginPref(), 'vt-backdrop': this.backdropPref(), 'vt-units': this.unitsPref(), 'vt-rates': this.ratesPref(), 'vt-power': this.powerPref(), 'vt-unfocused': this.unfocusedPref(), 'vt-update': this.updatePref() };
+		const now = { 'vt-colour': this.themePref(), 'vt-palette': this.palettePref(), 'vt-clr-scope': this.colorScope || 'auto', 'vt-text': this.textPref(), 'vt-logo-name': this.brandPref(), 'vt-login': this.loginPref(), 'vt-backdrop': this.backdropPref(), 'vt-units': this.unitsPref(), 'vt-rates': this.ratesPref(), 'vt-power': this.powerPref(), 'vt-unfocused': this.unfocusedPref(), 'vt-rail-hover': this.railHoverPref(), 'vt-update': this.updatePref() };
 		Array.prototype.forEach.call(this.appear.querySelectorAll('input[type="radio"]'), r => {
 			r.checked = (now[r.name] === r.value);
 			if (r._syncSwitch) r._syncSwitch();
@@ -3549,6 +3633,7 @@ return baseclass.extend({
 
 	/* `back`: what had the focus before a Text size pick closed the panel (applyText) */
 	openAppearance(btn, back) {
+		this.clearRailHover();
 		this.closeActMenu(false);
 		this.closeHelp(false);
 		const box = this.appearanceEl();

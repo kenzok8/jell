@@ -78,12 +78,12 @@ msgstr "Über die Client-Datenraten"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Accent"
-msgstr ""
+msgstr "Akzent"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Accent presets"
-msgstr ""
+msgstr "Akzent-Vorgaben"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
@@ -107,12 +107,12 @@ msgstr "Aktionen"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Active"
-msgstr ""
+msgstr "Aktiv"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Amber"
-msgstr ""
+msgstr "Bernstein"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "nft match any traffic"
@@ -142,7 +142,7 @@ msgstr "Auto"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Auto adapts each color for dark and light modes. Switch to Dark or Light to override one mode."
-msgstr ""
+msgstr "Auto passt jede Farbe an den dunklen und hellen Modus an. Wechseln Sie zu Dunkel oder Hell, um nur einen Modus zu überschreiben."
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Back"
@@ -170,7 +170,7 @@ msgstr "Bit/s"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Blue"
-msgstr ""
+msgstr "Blau"
 
 #: luci-theme-vantage/ucode/template/themes/vantage/header.ut
 msgctxt "vantage-theme"
@@ -219,7 +219,7 @@ msgstr "Zugriffsspeicher"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Catppuccin"
-msgstr ""
+msgstr "Catppuccin"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
@@ -263,7 +263,7 @@ msgstr "Navigation einklappen"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Colors"
-msgstr ""
+msgstr "Farben"
 
 #: luci-theme-vantage/ucode/template/themes/vantage/header.ut
 msgid "Colour theme"
@@ -312,12 +312,12 @@ msgstr "Die Einstellung konnte nicht für alle Browser gespeichert werden. Versu
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Custom colors"
-msgstr ""
+msgstr "Eigene Farben"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Cyan"
-msgstr ""
+msgstr "Cyan"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
@@ -386,12 +386,12 @@ msgstr "Verwirft den Rest"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Editing dark mode overrides while light mode is active."
-msgstr ""
+msgstr "Bearbeitet Überschreibungen für den dunklen Modus, während der helle Modus aktiv ist."
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Editing light mode overrides while dark mode is active."
-msgstr ""
+msgstr "Bearbeitet Überschreibungen für den hellen Modus, während der dunkle Modus aktiv ist."
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgid "Egress"
@@ -400,12 +400,12 @@ msgstr "Egress"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Emerald"
-msgstr ""
+msgstr "Smaragd"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Error"
-msgstr ""
+msgstr "Fehler"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Every 2 s"
@@ -491,7 +491,7 @@ msgstr "Raster"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Gruvbox"
-msgstr ""
+msgstr "Gruvbox"
 
 #: luci-theme-vantage/ucode/template/themes/vantage/header.ut
 msgctxt "vantage-theme"
@@ -506,6 +506,11 @@ msgstr "Hostname"
 msgctxt "vantage-theme"
 msgid "Hostnames"
 msgstr "Rechnernamen"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgctxt "vantage-theme"
+msgid "Hover to open sidebar"
+msgstr "Seitenleiste bei Zeigerkontakt öffnen"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
@@ -552,7 +557,7 @@ msgstr "Belegt"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Info"
-msgstr ""
+msgstr "Info"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgid "Ingress"
@@ -587,7 +592,7 @@ msgstr "Zu einer Seite oder Aktion springen…"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Jump to a page, device or action…"
-msgstr ""
+msgstr "Zu einer Seite, einem Gerät oder einer Aktion springen…"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
@@ -612,7 +617,7 @@ msgstr "Hell"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Lime"
-msgstr ""
+msgstr "Limette"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
@@ -760,7 +765,7 @@ msgstr "Keiner"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Nord"
-msgstr ""
+msgstr "Nord"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Not copied"
@@ -783,7 +788,7 @@ msgstr "DNS-Auflösung"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "OLED"
-msgstr ""
+msgstr "OLED"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Off"
@@ -803,13 +808,18 @@ msgid "Open from the internet"
 msgstr "Aus dem Internet erreichbar"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgctxt "vantage-theme"
+msgid "Open the collapsed desktop sidebar on hover with its submenus expanded. For this browser only."
+msgstr "Öffnet die eingeklappte Desktop-Seitenleiste beim Überfahren mit bereits aufgeklappten Untermenüs. Nur für diesen Browser."
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Open updater"
 msgstr "Aktualisierung öffnen"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Orange"
-msgstr ""
+msgstr "Orange"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Other pages in %s"
@@ -840,7 +850,7 @@ msgstr "Seiten und Aktionen"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Palette"
-msgstr ""
+msgstr "Farbpalette"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
@@ -908,12 +918,12 @@ msgstr "Relais"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Reset"
-msgstr ""
+msgstr "Zurücksetzen"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Reset %s"
-msgstr ""
+msgstr "%s zurücksetzen"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
@@ -943,12 +953,12 @@ msgstr "Quelle umschreiben"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Rose"
-msgstr ""
+msgstr "Rosé"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Rosé Pine"
-msgstr ""
+msgstr "Rosé Pine"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
@@ -986,7 +996,7 @@ msgstr "Seiten durchsuchen"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Search pages and devices"
-msgstr ""
+msgstr "Seiten und Geräte durchsuchen"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "See the latest release"
@@ -1027,7 +1037,7 @@ msgstr "Software"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Solarized"
-msgstr ""
+msgstr "Solarized"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Speed units"
@@ -1064,7 +1074,7 @@ msgstr "Speicher"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Surface"
-msgstr ""
+msgstr "Oberfläche"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
@@ -1115,7 +1125,7 @@ msgstr "Zeitsynchronisation"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Tokyo Night"
-msgstr ""
+msgstr "Tokyo Night"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
@@ -1184,7 +1194,7 @@ msgstr "VC"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Vantage"
-msgstr ""
+msgstr "Vantage"
 
 #: luci-theme-vantage/root/usr/share/rpcd/acl.d/luci-theme-vantage.json
 msgid "Vantage theme: save its Appearance (colour mode, login and network path backgrounds) and the dashboard's chart style and layouts for every browser, in /etc/config/vantage_theme only"
@@ -1207,12 +1217,12 @@ msgstr "Ansicht"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Violet"
-msgstr ""
+msgstr "Violett"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "Warning"
-msgstr ""
+msgstr "Warnung"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "What's new"
@@ -1273,7 +1283,7 @@ msgstr "frei"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
 msgid "hex"
-msgstr ""
+msgstr "Hex"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "navigate"
