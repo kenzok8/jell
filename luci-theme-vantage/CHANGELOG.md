@@ -9,6 +9,36 @@ packages are listed at
 
 ## Unreleased
 
+- **Theme palettes and custom colours.** Appearance now includes a
+  Colors tab with eight paired light/dark predefined palettes (Vantage,
+  OLED, Nord, Catppuccin, Tokyo Night, Gruvbox, Rosé Pine and
+  Solarized), quick accent presets, and custom colour overrides for
+  Accent, Active, Warning, Error, Info and Surface. Custom picks can
+  auto-adapt across dark and light modes (maintaining >= 4.5:1 contrast
+  for text, inks and hovered rows) or override Dark and Light
+  separately, apply on the login page before first paint, and save
+  router-wide in `/etc/config/vantage_theme` with no ACL changes.
+- **Proxies in the network path** (#7). Known proxy suites (OpenClash,
+  PassWall, PassWall 2, Mihomo, Nikki, HomeProxy and sing-box) now
+  appear with their running state on the main uplink in the Network path
+  and in the Uplink drawer, linking to their LuCI page when your login
+  has access. Adds one read-only, argument-free rpcd method
+  (`luci.vantage proxies`) that reads procd's `service list` inside rpcd
+  and returns only allowlisted `{ id, running }` pairs (no command
+  arguments, environment variables or other services).
+- **Support summary.** Open Support summary from the System tile footer
+  or Device details to preview and copy a local plain-text summary of
+  software versions, sampling mode, observed capabilities and aggregate
+  counts for bug reports. Addresses, SSIDs, names, error details and
+  provider text are excluded, and permission-hidden data is labelled
+  unavailable.
+- **Clients on phones.** When narrow tiles switch the Clients table to
+  cards, a sort bar now offers order, direction and a "By network"
+  grouping toggle (when two or more networks are present), reusing each
+  list's saved sort order.
+- **Command palette.** Pages that answer device search (such as the
+  dashboard) now mention devices in the command palette prompt and its
+  accessible label.
 - **Network path** (#344). See the active connection count and limit
   when your login can read LuCI's status counters. IPv4 and IPv6 now
   show their own addresses, gateways, DNS and uptime on each uplink.
