@@ -842,7 +842,7 @@ function addGroupMatchTab(s) {
 		uci.set('smartdns', sid, 'domain', value.split(/\s+/).filter(Boolean));
 	};
 	o.validate = function (sid, value) {
-		return String(value).split(/\s+/).every(function (domain) { return /^[^\/'"#]*$/.test(domain) }) || _('Invalid domain.');
+		return String(value).split(/\s+/).every(function (domain) { return (/^[^\/'"#]*$/.test(domain)) }) || _('Invalid domain.');
 	};
 
 	o = addFileUpload(s, 'match', 'domain_file', _('Domain List File'), null, 'domain-set');
