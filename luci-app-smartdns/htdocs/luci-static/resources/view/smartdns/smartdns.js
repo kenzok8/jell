@@ -178,13 +178,13 @@ function validateServerGroup(section_id, value) {
 		|| _('Server Group %s does not exist').format(value);
 }
 
-function serverGroupNames() {
+function addServerGroups(option) {
 	var names = new Set();
 	uci.sections('smartdns', 'server').forEach(function (server) {
 		if (server.server_group != undefined)
 			names.add(server.server_group);
 	});
-	return Array.from(names);
+	names.forEach(function (name) { option.value(name, name); });
 }
 
 // an option of a section, on a tab when the section has tabs
@@ -390,7 +390,7 @@ function addServerOptions(s, owner) {
 			return E('span', {}, [group, ' ', warning(_('also used for other domains'))]);
 		};
 		o.datatype = "hostname";
-		serverGroupNames().forEach(L.bind(o.value, o));
+		addServerGroups(o);
 	}
 
 	// certificate and host name options, shown for the types that use them
@@ -751,7 +751,7 @@ function addUpstreamTab(s, section_id) {
 	o.placeholder = _('Default');
 	o.datatype = 'hostname';
 	o.validate = validateServerGroup;
-	serverGroupNames().forEach(L.bind(o.value, o));
+	addServerGroups(o);
 	var groupOption = o;
 
 	o = s.taboption('upstream', form.SectionValue, '__group_servers__', form.GridSection, 'server', null,
@@ -1103,7 +1103,7 @@ function addDomainRuleList(parent) {
 	o.placeholder = _("Default")
 	o.datatype = "hostname"
 	o.modalonly = true;
-	serverGroupNames().forEach(L.bind(o.value, o));
+	addServerGroups(o);
 	o.validate = validateServerGroup;
 
 	o = s.option(form.ListValue, "block_domain_type", _("Block domain"), _("Block domain."));
