@@ -141,7 +141,7 @@ function validateSpeedCheck(section_id, value) {
 		if (check_mode[i] == "ping")
 			continue;
 
-		if (check_mode[i].indexOf("tcp:") == 0) {
+		if (/^tcp(-syn)?:/.test(check_mode[i])) {
 			if (check_mode[i].split(":")[1] == "")
 				return _("TCP port is empty");
 
