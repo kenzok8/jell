@@ -686,6 +686,14 @@ msgstr "網際網路上的任何主機都能存取該網路。除非有意如此
 msgid "Ascending, reverse order"
 msgstr "遞增，反轉排序"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
+msgid "At least %d moves between paired access points in the last 5 minutes"
+msgstr "過去 5 分鐘內在已配對的存取點之間至少切換 %d 次"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "At least %d moves between paired access points in the last 5 minutes."
+msgstr "過去 5 分鐘內在已配對的存取點之間至少切換 %d 次。"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Automatic"
 msgstr "自動"
@@ -1046,6 +1054,7 @@ msgid "Down"
 msgstr "已中斷"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 msgctxt "vantage"
 msgid "Download"
 msgstr "下載"
@@ -1421,6 +1430,10 @@ msgstr "使用中"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
 msgid "Include the client's name and MAC address and the Wi-Fi names"
 msgstr "包含用戶端名稱、MAC 位址和 Wi-Fi 網路名稱"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Inferred between paired access points over the last 30 minutes; this router’s own Wi-Fi is not included."
+msgstr "根據過去 30 分鐘內已配對存取點的回報推斷；不包含此路由器自身的 Wi-Fi。"
 
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgctxt "vantage"
@@ -1883,6 +1896,10 @@ msgstr "找不到面向網際網路的區域"
 msgid "No link"
 msgstr "無連結"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "No moves recorded in the last 30 minutes."
+msgstr "過去 30 分鐘內未記錄到切換。"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "No network interface with a route is up"
 msgstr "沒有具路由的網路介面處於啟用狀態"
@@ -2156,6 +2173,10 @@ msgstr "暫停"
 msgid "Paused"
 msgstr "已暫停"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Paused for %s while no dashboard was open"
+msgstr "未開啟儀表板期間已暫停 %s"
+
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "Paused while hidden"
 msgstr "隱藏時暫停"
@@ -2313,6 +2334,10 @@ msgstr "已接收"
 msgid "Received %s, sent %s"
 msgstr "接收 %s，傳送 %s"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Recent moves"
+msgstr "近期切換"
+
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgctxt "vantage"
 msgid "Reconnecting…"
@@ -2368,6 +2393,11 @@ msgstr "繼續走測"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Reverse DNS of its address"
 msgstr "其位址的反向 DNS"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
+msgctxt "vantage"
+msgid "Roaming"
+msgstr "頻繁漫遊"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Robot vacuum"
@@ -2443,6 +2473,18 @@ msgstr "%d 台裝置共用"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 msgid "Shared port"
 msgstr "共用連接埠"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Shared with a LAN VLAN and flow offloading status could not be checked"
+msgstr "與 LAN VLAN 共用連接埠，且無法檢查流量卸載狀態"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Shared with a LAN VLAN while hardware flow offloading is on: offloaded traffic bypasses the VLAN counters"
+msgstr "與 LAN VLAN 共用連接埠且已啟用硬體流量卸載：卸載流量會繞過 VLAN 計數器"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Shared with a LAN VLAN while software flow offloading is on: upload is counted as download too"
+msgstr "與 LAN VLAN 共用連接埠且已啟用軟體流量卸載：上傳流量也會一併計入下載"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Show %s"
@@ -2923,6 +2965,13 @@ msgstr "UPnP"
 msgid "UPnP is installed: devices on your network can open ports on their own while it runs, and those are not listed here."
 msgstr "已安裝 UPnP：它執行時，您網路中的裝置可自行開放連接埠，這些連接埠不會在此列出。"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Unavailable"
+msgstr "無法使用"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/names.js
 msgctxt "vantage"
@@ -2979,6 +3028,7 @@ msgid "Uplink · %s"
 msgstr "上行連線 · %s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 msgctxt "vantage"
 msgid "Upload"
 msgstr "上傳"
@@ -3022,8 +3072,8 @@ msgid "Vantage dashboard: name stations and ports, and keep a station's weak sig
 msgstr "Vantage 儀表板：為站點與連接埠命名，並避免站點的弱訊號出現在警告中（luci.vantage set_alias、set_port 與 set_quiet：僅將驗證過的名稱與靜音 MAC 寫入 /etc/config/vantage，最多 512 個站點名稱、64 個連接埠名稱與 512 個靜音 MAC）"
 
 #: luci-app-vantage/root/usr/share/rpcd/acl.d/luci-app-vantage.json
-msgid "Vantage dashboard: read-only status of the device, uplink, radios and stations (wireless configuration without keys, through luci.vantage wireless), its temperature sensors (luci.vantage thermal), the cause of the last kernel crashes kept in /sys/fs/pstore (luci.vantage crash: kind, panic reason, function and module, never the log), the wired hosts its bridges have learned and, on a network without a bridge, those in the kernel's neighbour table (luci.vantage wired: MAC, port or device and when last heard, and which switch ports a port's VLAN has), the link state of those switch ports (luci getSwconfigPortState), the default route the kernel takes to the internet (luci.vantage routes: family, device and metric, no gateways), the running state of allowlisted proxy suites (luci.vantage proxies: id and running boolean only, never command arguments, environment or other services), each radio's noise floor (luci.vantage survey: the channel survey read through nl80211), on Qualcomm qcawificfg80211 radios the stations' byte and packet counters (luci.vantage stations: one nl80211 station request a station), and the byte counters a switch chip keeps for its ports (luci.vantage.ports counters: starts ethtool -S for each of the device's own DSA ports, where ethtool is installed, or swconfig to read the WAN port's counters of an older switch)"
-msgstr "Vantage 儀表板：唯讀取得裝置、上行連線、無線電與站點的狀態（透過 luci.vantage wireless 取得不含金鑰的無線設定）、溫度感測器（luci.vantage thermal）、保存在 /sys/fs/pstore 的最近幾次核心當機原因（luci.vantage crash：類型、panic 原因、函式與模組，不含日誌）、其橋接所學到的有線主機，以及在沒有橋接的網路上核心鄰居表中的主機（luci.vantage wired：MAC、連接埠或裝置、最後一次收到訊號的時間，以及連接埠的 VLAN 所屬的交換器連接埠）、這些交換器連接埠的連結狀態（luci getSwconfigPortState）、核心前往網際網路所使用的預設路由（luci.vantage routes：位址族、裝置與計量，不含閘道）、允許清單中代理套件的執行狀態（luci.vantage proxies：僅含 ID 與執行布林值，不含命令參數、環境變數或其他服務）、各無線電的雜訊底限（luci.vantage survey：透過 nl80211 讀取的頻道調查）、在 Qualcomm qcawificfg80211 無線電上取得站點的位元組與封包計數器（luci.vantage stations：每個站點一次 nl80211 站點請求），以及交換器晶片為其連接埠保存的位元組計數器（luci.vantage.ports counters：在已安裝 ethtool 的情況下，對裝置自身的每個 DSA 連接埠執行 ethtool -S，或使用 swconfig 讀取舊型交換器的 WAN 連接埠計數器）"
+msgid "Vantage dashboard: read-only status of the device, uplink, radios and stations (wireless configuration without keys, through luci.vantage wireless), its temperature sensors (luci.vantage thermal), the cause of the last kernel crashes kept in /sys/fs/pstore (luci.vantage crash: kind, panic reason, function and module, never the log), the wired hosts its bridges have learned and, on a network without a bridge, those in the kernel's neighbour table (luci.vantage wired: MAC, port or device and when last heard, and which switch ports a port's VLAN has), the link state of those switch ports (luci getSwconfigPortState), the default route the kernel takes to the internet and whether flow offloading is active (luci.vantage routes: family, device, metric and offload state, no gateways or firewall rules), the running state of allowlisted proxy suites (luci.vantage proxies: id and running boolean only, never command arguments, environment or other services), each radio's noise floor (luci.vantage survey: the channel survey read through nl80211), on Qualcomm qcawificfg80211 radios the stations' byte and packet counters (luci.vantage stations: one nl80211 station request a station), and the byte counters a switch chip keeps for its ports (luci.vantage.ports counters: starts ethtool -S for each of the device's own DSA ports, where ethtool is installed, or swconfig to read the WAN port's counters of an older switch)"
+msgstr "Vantage 儀表板：唯讀取得裝置、上行連線、無線電與站點的狀態（透過 luci.vantage wireless 取得不含金鑰的無線設定）、溫度感測器（luci.vantage thermal）、保存在 /sys/fs/pstore 的最近幾次核心當機原因（luci.vantage crash：類型、panic 原因、函式與模組，不含日誌）、其橋接所學到的有線主機，以及在沒有橋接的網路上核心鄰居表中的主機（luci.vantage wired：MAC、連接埠或裝置、最後一次收到訊號的時間，以及連接埠的 VLAN 所屬的交換器連接埠）、這些交換器連接埠的連結狀態（luci getSwconfigPortState）、核心前往網際網路所使用的預設路由以及流量卸載是否啟用（luci.vantage routes：位址族、裝置、計量與卸載狀態，不含閘道或防火牆規則）、允許清單中代理套件的執行狀態（luci.vantage proxies：僅含 ID 與執行布林值，不含命令參數、環境變數或其他服務）、各無線電的雜訊底限（luci.vantage survey：透過 nl80211 讀取的頻道調查）、在 Qualcomm qcawificfg80211 無線電上取得站點的位元組與封包計數器（luci.vantage stations：每個站點一次 nl80211 站點請求），以及交換器晶片為其連接埠保存的位元組計數器（luci.vantage.ports counters：在已安裝 ethtool 的情況下，對裝置自身的每個 DSA 連接埠執行 ethtool -S，或使用 swconfig 讀取舊型交換器的 WAN 連接埠計數器）"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 msgid "Vantage's access point add-on is not installed on it"
@@ -3380,6 +3430,10 @@ msgstr "裝置"
 msgid "down"
 msgstr "已中斷"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "download unavailable"
+msgstr "下載速率無法使用"
+
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgctxt "vantage"
 msgid "drop"
@@ -3563,8 +3617,16 @@ msgid "now"
 msgstr "現在"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "now %s down"
+msgstr "目前下行 %s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "now %s down, %s up"
 msgstr "目前下行 %s，上行 %s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "now %s up"
+msgstr "目前上行 %s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "older than the radio (%s)"
@@ -3598,6 +3660,10 @@ msgstr "印表機"
 msgid "range %s … %s"
 msgstr "範圍 %s … %s"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "rates unavailable"
+msgstr "速率無法使用"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "received on %s"
 msgstr "在 %s 上接收"
@@ -3625,6 +3691,14 @@ msgstr "執行中"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "sent on %s"
 msgstr "在 %s 上傳送"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/kit.js
+msgid "shared port · flow offload"
+msgstr "共用連接埠 · 流量卸載"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/kit.js
+msgid "shared port · offload unknown"
+msgstr "共用連接埠 · 卸載未知"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/wifi.js
 msgid "short GI"
@@ -3696,6 +3770,10 @@ msgstr "電視"
 msgid "up %s"
 msgstr "已上線 %s"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "upload unavailable"
+msgstr "上傳速率無法使用"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
@@ -3723,6 +3801,9 @@ msgstr "區域 %s 和 %s（若兩者共用裝置）"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
 msgid "−%d min"
 msgstr "−%d 分鐘"
+
+#~ msgid "Vantage dashboard: read-only status of the device, uplink, radios and stations (wireless configuration without keys, through luci.vantage wireless), its temperature sensors (luci.vantage thermal), the cause of the last kernel crashes kept in /sys/fs/pstore (luci.vantage crash: kind, panic reason, function and module, never the log), the wired hosts its bridges have learned and, on a network without a bridge, those in the kernel's neighbour table (luci.vantage wired: MAC, port or device and when last heard, and which switch ports a port's VLAN has), the link state of those switch ports (luci getSwconfigPortState), the default route the kernel takes to the internet (luci.vantage routes: family, device and metric, no gateways), the running state of allowlisted proxy suites (luci.vantage proxies: id and running boolean only, never command arguments, environment or other services), each radio's noise floor (luci.vantage survey: the channel survey read through nl80211), on Qualcomm qcawificfg80211 radios the stations' byte and packet counters (luci.vantage stations: one nl80211 station request a station), and the byte counters a switch chip keeps for its ports (luci.vantage.ports counters: starts ethtool -S for each of the device's own DSA ports, where ethtool is installed, or swconfig to read the WAN port's counters of an older switch)"
+#~ msgstr "Vantage 儀表板：唯讀取得裝置、上行連線、無線電與站點的狀態（透過 luci.vantage wireless 取得不含金鑰的無線設定）、溫度感測器（luci.vantage thermal）、保存在 /sys/fs/pstore 的最近幾次核心當機原因（luci.vantage crash：類型、panic 原因、函式與模組，不含日誌）、其橋接所學到的有線主機，以及在沒有橋接的網路上核心鄰居表中的主機（luci.vantage wired：MAC、連接埠或裝置、最後一次收到訊號的時間，以及連接埠的 VLAN 所屬的交換器連接埠）、這些交換器連接埠的連結狀態（luci getSwconfigPortState）、核心前往網際網路所使用的預設路由（luci.vantage routes：位址族、裝置與計量，不含閘道）、允許清單中代理套件的執行狀態（luci.vantage proxies：僅含 ID 與執行布林值，不含命令參數、環境變數或其他服務）、各無線電的雜訊底限（luci.vantage survey：透過 nl80211 讀取的頻道調查）、在 Qualcomm qcawificfg80211 無線電上取得站點的位元組與封包計數器（luci.vantage stations：每個站點一次 nl80211 站點請求），以及交換器晶片為其連接埠保存的位元組計數器（luci.vantage.ports counters：在已安裝 ethtool 的情況下，對裝置自身的每個 DSA 連接埠執行 ethtool -S，或使用 swconfig 讀取舊型交換器的 WAN 連接埠計數器）"
 
 #~ msgid "Vantage dashboard: read-only status of the device, uplink, radios and stations (wireless configuration without keys, through luci.vantage wireless), its temperature sensors (luci.vantage thermal), the cause of the last kernel crashes kept in /sys/fs/pstore (luci.vantage crash: kind, panic reason, function and module, never the log), the wired hosts its bridges have learned and, on a network without a bridge, those in the kernel's neighbour table (luci.vantage wired: MAC, port or device and when last heard, and which switch ports a port's VLAN has), the link state of those switch ports (luci getSwconfigPortState), the default route the kernel takes to the internet (luci.vantage routes: family, device and metric, no gateways), each radio's noise floor (luci.vantage survey: the channel survey read through nl80211), on Qualcomm qcawificfg80211 radios the stations' byte and packet counters (luci.vantage stations: one nl80211 station request a station), and the byte counters a switch chip keeps for its ports (luci.vantage.ports counters: starts ethtool -S for each of the device's own DSA ports, where ethtool is installed, or swconfig to read the WAN port's counters of an older switch)"
 #~ msgstr "Vantage 儀表板：唯讀取得裝置、上行連線、無線電與站點的狀態（透過 luci.vantage wireless 取得不含金鑰的無線設定）、溫度感測器（luci.vantage thermal）、保存在 /sys/fs/pstore 的最近幾次核心當機原因（luci.vantage crash：類型、panic 原因、函式與模組，不含日誌）、其橋接所學到的有線主機，以及在沒有橋接的網路上核心鄰居表中的主機（luci.vantage wired：MAC、連接埠或裝置、最後一次收到訊號的時間，以及連接埠的 VLAN 所屬的交換器連接埠）、這些交換器連接埠的連結狀態（luci getSwconfigPortState）、核心前往網際網路所使用的預設路由（luci.vantage routes：位址族、裝置與計量，不含閘道）、各無線電的雜訊底限（luci.vantage survey：透過 nl80211 讀取的頻道調查）、在 Qualcomm qcawificfg80211 無線電上取得站點的位元組與封包計數器（luci.vantage stations：每個站點一次 nl80211 站點請求），以及交換器晶片為其連接埠保存的位元組計數器（luci.vantage.ports counters：在已安裝 ethtool 的情況下，對裝置自身的每個 DSA 連接埠執行 ethtool -S，或使用 swconfig 讀取舊型交換器的 WAN 連接埠計數器）"

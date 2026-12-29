@@ -5,6 +5,7 @@
 'require vantage.series as series';
 'require vantage.layout as layout';
 'require vantage.backdrop as backdrop';
+'require vantage.insight as insight';
 
 /* Shared UI primitives, SVG kit, DOM helpers and browser preference storage
    for the Vantage dashboard view and its feature modules. */
@@ -211,7 +212,11 @@ function sparkline(data, cols, vmax, cls, opts) {
 		s.appendChild(svgPath('M0 0H' + W, 'vt-spark-grid'));
 		s.appendChild(svgPath('M0 ' + H + 'H' + W, 'vt-spark-base'));
 	}
-	if (!data || data.length < 2) {
+	var validN = 0;
+	if (data) data.forEach(function(p) {
+		if (Array.isArray(p) && cols.some(function(ci) { return typeof p[ci] === 'number' && isFinite(p[ci]); })) validN++;
+	});
+	if (!data || validN < 2) {
 		wrap.classList.add('vt-sk-empty');
 		if (!opts.quiet) wrap.appendChild(E('span', { 'class': 'vt-sk-note' }, [ _('collecting…') ]));
 		return wrap;
@@ -226,6 +231,8 @@ function sparkline(data, cols, vmax, cls, opts) {
 		s.appendChild(svgPath('M0 ' + ty.toFixed(1) + 'H' + W, 'vt-spark-thresh'));
 		if (opts.threshLabel) wrap.appendChild(pos(E('span', { 'class': 'vt-sk-thresh' }, [ opts.threshLabel ]), 100, ty / H * 100));
 	}
+	var dotted = false, newest = data[data.length - 1];
+	cols.forEach(function(ci) { if (dotted === false && typeof newest[ci] === 'number' && isFinite(newest[ci])) dotted = ci; });
 	cols.slice().reverse().forEach(function(ci) {
 		var k = cols.indexOf(ci);
 		var segs = series.segments(data, ci, t0, t1, max, W, H, gapMs());
@@ -238,7 +245,7 @@ function sparkline(data, cols, vmax, cls, opts) {
 		}
 		g.appendChild(svgPath(series.linePath(segs), 'vt-spark-line'));
 		s.appendChild(g);
-		if (k === 0) {
+		if (ci === dotted) {
 			var last = segs.length ? segs[segs.length - 1] : null, pt = last && last[last.length - 1];
 			if (pt && !opts.bare) wrap.appendChild(pos(E('span', { 'class': 'vt-sk-dot' }), pt[0] / W * 100, pt[1] / H * 100));
 		}
@@ -453,6 +460,25 @@ function spanAgo(ms) {
 function spanShort(ms) {
 	var s = Math.max(0, Math.round(ms / 1000));
 	return s >= 60 ? _('%d min', 'vantage').format(Math.floor(s / 60)) : _('%d s', 'vantage').format(s);
+}
+
+function rateFinite(v) { return typeof v === 'number' && isFinite(v); }
+function rateSum(r) { return (r && rateFinite(r.rx) ? r.rx : 0) + (r && rateFinite(r.tx) ? r.tx : 0); }
+
+/* A line's per-direction unreliability when no dedicated switch port
+   counter is active for it (#166) */
+function lineBad(line, st, main) {
+	if (!line) return null;
+	var byChip = !!(st && (main ? st.chip : st.extraChips && st.extraChips[lineKey(line)]));
+	return (!byChip && line.unreliable) || null;
+}
+
+var explainUnreliable = insight.explainUnreliable;
+
+function shortUnreliable(reason) {
+	return reason === 'sw' || reason === 'hw'
+		? _('shared port · flow offload')
+		: _('shared port · offload unknown');
 }
 
 /* Sections that fold on narrow screens; the choice is remembered per
@@ -830,6 +856,11 @@ return baseclass.extend({
 	bitsLabel: bitsLabel,
 	spanAgo: spanAgo,
 	spanShort: spanShort,
+	rateFinite: rateFinite,
+	rateSum: rateSum,
+	lineBad: lineBad,
+	explainUnreliable: explainUnreliable,
+	shortUnreliable: shortUnreliable,
 	readFolds: readFolds,
 	writeFolds: writeFolds,
 	readSorts: readSorts,

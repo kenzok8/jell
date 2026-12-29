@@ -671,10 +671,21 @@ function counterId(from, ifname) {
 	return (from || 'iwinfo') + ' ' + ifname;
 }
 
-/* A physical counter can outlive the line that owned it. Kernel and
-   switch readings keep separate baselines even on the same line. */
+/* A physical counter can outlive the line that owned it. Kernel, switch
+   and offload-reliability transitions keep separate baselines even on
+   the same line. */
 function lineSource(x) {
-	return x ? JSON.stringify([ x.iface, x.l3dev, x.dev, x.underDev, x.statsDev, (x.minus || []).slice().sort() ]) : null;
+	var u = x && x.unreliable;
+	return x ? JSON.stringify([ x.iface, x.l3dev, x.dev, x.underDev, x.statsDev, (x.minus || []).slice().sort(), u ? [ u.rx || '', u.tx || '' ] : null ]) : null;
+}
+
+function hasRate(r) {
+	return !!(r && (kit.rateFinite(r.rx) || kit.rateFinite(r.tx)));
+}
+
+function parseOffload(reply) {
+	var o = reply && typeof reply === 'object' ? reply.offload : null;
+	return o === 'none' || o === 'sw' || o === 'hw' ? o : null;
 }
 
 /* LuCI dispatches both samplers synchronously on a shared tick. Never
@@ -740,8 +751,8 @@ function forgetLane(st, reset, prefix, order) {
 /* Ignore counter, uptime and lease timer changes. Include every port:
    a DSA conduit can stay up while its WAN loses carrier, and a secondary
    line going down changes whether we can show multipath weights. */
-function networkKey(ifaces, devs, routes) {
-	if (!Array.isArray(ifaces) || !record(devs) || !Array.isArray(routes)) return null;
+function networkKey(ifaces, devs, routes, offload) {
+	if (!Array.isArray(ifaces) || !record(devs) || !Array.isArray(routes) || !offload) return null;
 	function addresses(list) {
 		return Array.isArray(list) ? list.map(function(a) { return a && [ a.address, a.mask ]; }) : null;
 	}
@@ -757,7 +768,7 @@ function networkKey(ifaces, devs, routes) {
 			var d = devs[n];
 			return d && [ n, d.up, d.carrier, d.speed, d.duplex, d.type, d.devtype, d.parent,
 				d.conduit, d['hw-tc-offload'], d['bridge-members'] ];
-		}), routes
+		}), routes, offload
 	]);
 }
 
@@ -1483,6 +1494,7 @@ return view.extend(Object.assign({
 			/* Keep ties and tunnel identity through a failed lookup. Only
 			   a current answer can override a metric or supply weights. */
 			var routes = r[8] && Array.isArray(r[8].routes) ? r[8].routes : null;
+			var offload = parseOffload(r[8]);
 			if (routes) {
 				self.kernelRoutes = routes.map(function(x) {
 					return x && { family: x.family, dev: x.dev, metric: x.metric, stale: true };
@@ -1640,7 +1652,7 @@ return view.extend(Object.assign({
 				var raw = { info: info, lost: lost, stat: r[1] || '', ifaces: r[2] || [], devs: r[3] || {}, wifi: wifiDevs, hints: self.hintsCache || {},
 					wifiMissing: wifiMissing, wiredPartial: wiredPartial, clientsPartial: wifiMissing || wiredPartial, thermal: r[6] || [],
 					fdb: Array.isArray(wiredReply.hosts) ? wiredReply.hosts : [], neigh: neigh, fdbCrowded: wiredReply.crowded === true, wiredOk: switches === wiredReply.switches, switches: switches, switchState: switchState,
-					routes: routes, proxies: self.proxiesCache || null,
+					routes: routes, offload: offload, proxies: self.proxiesCache || null,
 					collector: null, wg: null, upnp: null, provided: null, traffic: traffic,
 					assoc: assoc, hapd: hapd, hapdStatus: hapdStatus, iwinfo: iwinfo, survey: survey, at: Date.now(), started: started, order: order };
 				return Promise.all([ collected, tunnels, provided, counted, mapped ]).then(function(x) {
@@ -1664,7 +1676,7 @@ return view.extend(Object.assign({
 		if (stored.net && typeof stored.net === 'object')
 			Object.keys(stored.net).forEach(function(k) {
 				/* 'uplink' (before #88) belongs to an interface nobody noted */
-				if (/^[A-Za-z0-9_.:-]{1,40}$/.test(k) && k !== 'uplink') net[k] = series.valid(stored.net[k], 3, histMax(k), now, model.MAX_BPS);
+				if (/^[A-Za-z0-9_.:-]{1,40}$/.test(k) && k !== 'uplink') net[k] = series.valid(stored.net[k], 3, histMax(k), now, model.MAX_BPS, true);
 			});
 		var clientHist = Object.create(null);
 		if (stored.clients && typeof stored.clients === 'object')
@@ -1696,7 +1708,7 @@ return view.extend(Object.assign({
 			/* read once, with the system info of the same moment (model.crash) */
 			crash: model.crash(data.crash, data.raw && data.raw.info),
 			/* the main line counted by its switch port's chip (ingest): { key, sw, num, source, rate, since, map } */
-			chip: null,
+			chip: null, extraChips: Object.create(null), netSource: Object.create(null),
 			lastOk: 0, lastErr: null, paused: false
 		};
 		this.ui = { sorts: readSorts(), kind: 'wifi', filter: '', chip: 'all', drawer: null, editing: null, hover: null, wgOpen: Object.create(null), upnpOpen: false };
@@ -1735,7 +1747,7 @@ return view.extend(Object.assign({
 		return {
 			board: this.board, info: raw.info, ifaces: raw.ifaces, devs: raw.devs, wifi: raw.wifi, iwinfo: raw.iwinfo,
 			assoc: raw.assoc, hapd: raw.hapd, hapdStatus: raw.hapdStatus, survey: raw.survey, hints: raw.hints, fdb: raw.fdb, neigh: raw.neigh,
-			switches: raw.switches, switchState: raw.switchState, routes: raw.routes, proxies: raw.proxies, collector: raw.collector,
+			switches: raw.switches, switchState: raw.switchState, hw: raw.hw, routes: raw.routes, offload: raw.offload, proxies: raw.proxies, collector: raw.collector,
 			aliases: this.aliases, rdns: st.rdns, mdns: st.mdns,
 			vendor: st.oui ? function(k) { return k ? st.oui.lookup(k) : null; } : null
 		};
@@ -1787,7 +1799,10 @@ return view.extend(Object.assign({
 		   poll's clock: they come in a request of their own, up to
 		   SWITCH_WAIT_MS later, and when says nothing of when ethtool ran */
 		var hw = raw.hw && raw.hw.counters, lineSources = Object.create(null);
-		m.uplinks.forEach(function(x) { lineSources[x.statsDev] = lineSource(x); });
+		m.uplinks.forEach(function(x) {
+			var ls = lineSources[x.statsDev] = lineSource(x);
+			(x.minus || []).forEach(function(mn) { if (!lineSources[mn]) lineSources[mn] = ls; });
+		});
 		var devCounters = Object.create(null);
 		this.switchChanged = false;
 		Object.keys(raw.devs || {}).forEach(function(n) {
@@ -1800,24 +1815,41 @@ return view.extend(Object.assign({
 			if (c) devCounters[n] = { rx: c.rx, tx: c.tx, src: 'switch', at: c.at };
 			else if (model.bytePair(s)) devCounters[n] = { rx: s.rx_bytes, tx: s.tx_bytes, src: lineSources[n] };
 		});
-		/* the main line to the internet, where it is one port of a
-		   swconfig switch that the port has to itself (model.lineChip,
-		   #166), is counted by that port's chip, under the port's own
-		   name among the devices'. It keeps its port while the switch
-		   map is out (no answer says nothing of the port), for
-		   CHIP_HOLD_MS since the map last named it */
+		/* A line to the internet that maps to one dedicated switch port
+		   (model.lineChip, or a DSA WAN port whose conduit shares a LAN VLAN,
+		   #166) is counted by that port's chip, under the port's own name
+		   among the devices'. It keeps its port while the switch map is out
+		   (no answer says nothing of the port), for CHIP_HOLD_MS since the
+		   map last named it. */
 		var sp = raw.hw && raw.hw.swports, up = m.uplink, own = st.chip;
+		function chipRead(c) {
+			if (!c) return null;
+			if (c.dsa) return (hw && hw[c.dsa]) || null;
+			return (sp && sp[c.sw] && sp[c.sw][c.num]) || null;
+		}
 		var source = up ? lineSources[up.statsDev] : null;
-		var kept = own && up && !up.chip && !raw.wiredOk && own.source === source && now - own.map < CHIP_HOLD_MS ? own : null;
+		var kept = own && up && !up.chip && !own.dsa && !raw.wiredOk && own.source === source && now - own.map < CHIP_HOLD_MS ? own : null;
 		var chip = up ? up.chip || kept : null;
-		var read = chip && sp && sp[chip.sw] ? sp[chip.sw][chip.num] || null : null;
+		var read = chipRead(chip);
 		if (read) devCounters[chip.key] = { rx: read.rx, tx: read.tx, src: source, at: read.at };
+		var prevExChips = st.extraChips || Object.create(null), exMeta = Object.create(null);
+		this.extraLines(m).forEach(function(x) {
+			var ek = lineKey(x), esrc = lineSources[x.statsDev], eown = prevExChips[ek];
+			var ekept = eown && !x.chip && !eown.dsa && !raw.wiredOk && eown.source === esrc && now - eown.map < CHIP_HOLD_MS ? eown : null;
+			var ec = x.chip || ekept, er = chipRead(ec);
+			if (er) devCounters[ec.key] = { rx: er.rx, tx: er.tx, src: esrc, at: er.at };
+			exMeta[ek] = { chip: ec, own: eown, kept: ekept, read: er, source: esrc };
+		});
 		var dr = model.rates(st.devPrev, devCounters, at, order);
 		forgetLane(st, dr.reset, 'dev ', order);
 		st.devRates = displayedRates(dr, st.devRates);
 		/* a poll without its reading keeps the last one, so that the
 		   next rate is across both polls and not a start over */
 		if (chip && !read && st.devPrev && st.devPrev[chip.key]) dr.next[chip.key] = st.devPrev[chip.key];
+		Object.keys(exMeta).forEach(function(ek) {
+			var em = exMeta[ek];
+			if (em.chip && !em.read && st.devPrev && st.devPrev[em.chip.key]) dr.next[em.chip.key] = st.devPrev[em.chip.key];
+		});
 		st.devPrev = dr.next;
 
 		/* station counters */
@@ -1879,18 +1911,32 @@ return view.extend(Object.assign({
 		   last one measured for this port, none before the first, never
 		   another line's, for CHIP_HOLD_MS; then the line is the
 		   kernel's again */
-		var fresh = chip ? dr.rates[chip.key] || null : null, same = !!(own && chip && own.key === chip.key && own.source === source);
-		/* since: when its rate was measured (the port taken, before the first); map: when the switch map last named the port */
-		var held = !fresh && same && now - own.since < CHIP_HOLD_MS, named = kept ? own.map : now;
-		if (fresh) st.chip = { key: chip.key, sw: chip.sw, num: chip.num, source: source, rate: fresh, since: now, map: named };
-		else if (held) st.chip = { key: own.key, sw: own.sw, num: own.num, source: source, rate: own.rate, since: own.since, map: named };
-		else if (read && !same) st.chip = { key: chip.key, sw: chip.sw, num: chip.num, source: source, rate: null, since: now, map: named };
-		else st.chip = null;
-		if (st.chip || st.fastSource !== source) {
+		function nextChip(c, prev, isKept, got, src) {
+			var cFresh = c ? dr.rates[c.key] || null : null, cSame = !!(prev && c && prev.key === c.key && prev.source === src);
+			var cHeld = !cFresh && cSame && now - prev.since < CHIP_HOLD_MS, cNamed = isKept ? prev.map : now;
+			var state = null;
+			if (cFresh) state = { key: c.key, sw: c.sw, num: c.num, dsa: c.dsa || null, source: src, rate: cFresh, since: now, map: cNamed };
+			else if (cHeld) state = { key: prev.key, sw: prev.sw, num: prev.num, dsa: prev.dsa || null, source: src, rate: prev.rate, since: prev.since, map: cNamed };
+			else if (got && !cSame) state = { key: c.key, sw: c.sw, num: c.num, dsa: c.dsa || null, source: src, rate: null, since: now, map: cNamed };
+			return { state: state, held: cHeld };
+		}
+		var mainChip = nextChip(chip, own, kept, read, source);
+		st.chip = mainChip.state;
+		var held = mainChip.held;
+		st.extraChips = Object.create(null);
+		Object.keys(exMeta).forEach(function(ek) {
+			var em = exMeta[ek], res = nextChip(em.chip, em.own, em.kept, em.read, em.source);
+			if (res.state) st.extraChips[ek] = res.state;
+			em.held = res.held;
+		});
+		var netSrc = st.netSource || (st.netSource = Object.create(null));
+		var bothBad = !!(up && !st.chip && up.unreliable && up.unreliable.rx && up.unreliable.tx);
+		var activeSrc = st.chip ? 'chip:' + st.chip.key : (up && !bothBad ? source : null);
+		if (st.chip || bothBad || st.fastSource !== source) {
 			st.fastPrev = st.fastDev = st.fastSource = null;
 		}
-		if (st.fastRead && st.fastRead.source !== (st.chip ? null : source)) st.fastRead.ignore = true;
-		var upFast = !st.chip && fast && !!up && st.fastSource === source;
+		if (st.fastRead && st.fastRead.source !== (st.chip || bothBad ? null : source)) st.fastRead.ignore = true;
+		var upFast = !st.chip && !bothBad && fast && !!up && st.fastSource === source;
 		if (up && (dr.reset[up.statsDev] || (up.minus || []).some(function(n) { return dr.reset[n]; }))) {
 			if (st.fastRead && st.fastRead.order < order) st.fastRead.ignore = true;
 			if (upFast && (st.fastOrder || 0) <= order) {
@@ -1898,18 +1944,33 @@ return view.extend(Object.assign({
 				st.uplinkRate = null;
 			}
 		}
-		var upRate = st.chip ? st.chip.rate : upFast ? st.uplinkRate : model.lineRate(up, st.devRates);
-		st.uplinkRate = upRate || null;
+		var rawUp = st.chip ? st.chip.rate : bothBad ? null : upFast ? st.uplinkRate : model.lineRate(up, st.devRates);
+		var upRate = hasRate(rawUp) ? rawUp : null;
+		st.uplinkRate = upRate;
 
 		/* throughput history (only for ticks that produced a rate: one
 		   held over from an earlier poll is no new point) */
-		if (upRate && !upFast && !held) this.pushNet(lineKey(up), at, upRate);
+		if (up) {
+			var upKey = lineKey(up);
+			if (upRate && !upFast && !held) this.pushNet(upKey, at, upRate, activeSrc);
+			else if (!upRate && !held && (bothBad || (netSrc[upKey] && netSrc[upKey] !== activeSrc))) this.breakNet(upKey, at, activeSrc);
+		}
 		/* the other lines to the internet: this poll's (the fast lane
 		   samples the main one only) */
 		st.extraRates = Object.create(null);
 		this.extraLines(m).forEach(function(x) {
-			var key = lineKey(x), r = model.lineRate(x, st.devRates);
-			if (r) { st.extraRates[key] = r; self.pushNet(key, at, r); }
+			var key = lineKey(x), ec = st.extraChips[key], em = exMeta[key];
+			var xBothBad = !!(!ec && x.unreliable && x.unreliable.rx && x.unreliable.tx);
+			var xSrc = ec ? 'chip:' + ec.key : (!xBothBad ? em.source : null);
+			var rawR = ec ? ec.rate : xBothBad ? null : model.lineRate(x, st.devRates);
+			var r = hasRate(rawR) ? rawR : null;
+			if (r) {
+				st.extraRates[key] = r;
+				if (!em.held) self.pushNet(key, at, r, xSrc);
+			}
+			else if (!em.held && (xBothBad || (netSrc[key] && netSrc[key] !== xSrc))) {
+				self.breakNet(key, at, xSrc);
+			}
 		});
 		m.radios.forEach(function(r) { if (st.radioRates[r.id]) self.pushNet(r.id, at, st.radioRates[r.id]); });
 
@@ -1948,7 +2009,7 @@ return view.extend(Object.assign({
 
 		this.stickyGen(m);
 		m.clients.forEach(function(c) { c.exp = insight.experience(c); c.firstSeen = p.state.firstSeen[c.mac]; c.isNew = !!p.isNew[c.mac]; });
-		st.health = insight.health(m, { cpu: this.cpuShown(), uplinkRate: st.uplinkRate, temps: st.temps, crash: st.crash, quiet: this.quiet });
+		st.health = insight.health(m, { cpu: this.cpuShown(), uplinkRate: st.uplinkRate, byChip: !!st.chip, temps: st.temps, crash: st.crash, quiet: this.quiet });
 		st.summary = insight.summary(st.health);
 		st.radioInsights = insight.radioInsights(m.radios, st.radioRates);
 		st.talkers = this.talkers(m);
@@ -2170,9 +2231,27 @@ return view.extend(Object.assign({
 		});
 	},
 
-	pushNet: function(key, at, r) {
-		var h = this.st.hist.net[key] || (this.st.hist.net[key] = []);
-		series.push(h, [ at, r.rx, r.tx ], WINDOW_MS, histMax(key));
+	pushNet: function(key, at, r, src) {
+		var st = this.st, netSrc = st.netSource || (st.netSource = Object.create(null));
+		var h = st.hist.net[key] || (st.hist.net[key] = []);
+		var prevSrc = netSrc[key];
+		if (src && prevSrc && prevSrc !== src && h.length) {
+			var last = h[h.length - 1];
+			if ((kit.rateFinite(last[1]) || kit.rateFinite(last[2])) && last[0] + 1 < at)
+				series.push(h, [ last[0] + 1, null, null ], WINDOW_MS, histMax(key));
+		}
+		if (src) netSrc[key] = src;
+		series.push(h, [ at, kit.rateFinite(r.rx) ? r.rx : null, kit.rateFinite(r.tx) ? r.tx : null ], WINDOW_MS, histMax(key));
+	},
+
+	breakNet: function(key, at, src) {
+		var st = this.st, netSrc = st.netSource || (st.netSource = Object.create(null));
+		if (src !== undefined) netSrc[key] = src;
+		var h = st.hist.net[key];
+		if (!h || !h.length) return;
+		var last = h[h.length - 1];
+		if ((kit.rateFinite(last[1]) || kit.rateFinite(last[2])) && last[0] < at)
+			series.push(h, [ at, null, null ], WINDOW_MS, histMax(key));
 	},
 
 	/* ------------------------------------------------------- fast lane */
@@ -2201,7 +2280,8 @@ return view.extend(Object.assign({
 		var self = this, st = this.st, up = this.m && this.m.uplink;
 		/* the line counted by its switch port's chip is the full poll's
 		   (ingest, st.chip): this lane reads the kernel's counters */
-		var dev = (up && !st.chip && up.statsDev) || null;
+		var bothBad = !!(up && !st.chip && up.unreliable && up.unreliable.rx && up.unreliable.tx);
+		var dev = (up && !st.chip && !bothBad && up.statsDev) || null;
 		/* the line's device, then the VLANs that come off it (model.lineVlans) */
 		var devs = dev ? [ dev ].concat(up.minus || []) : [];
 		if (document.hidden || !this.el || this.idle()) return Promise.resolve();
@@ -2224,7 +2304,9 @@ return view.extend(Object.assign({
 			/* as it is now: a full poll may have given the line to the
 			   chip, or made another device the line, while this lane's
 			   answer was out: its rate is not the line's then */
-			var cur = self.m && self.m.uplink, byChip = !!st.chip, mine = !byChip && !!dev && lineSource(cur) === read.source;
+			var cur = self.m && self.m.uplink, byChip = !!st.chip;
+			var curBothBad = !!(cur && !byChip && cur.unreliable && cur.unreliable.rx && cur.unreliable.tx);
+			var mine = !byChip && !curBothBad && !!dev && lineSource(cur) === read.source;
 			/* back after a pause (a hidden tab) or on another device: start
 			   over, so the first reading isn't an average over the gap */
 			if (!self.fastLive()) { st.fastStat = null; st.fastPrev = null; }
@@ -2247,6 +2329,9 @@ return view.extend(Object.assign({
 			if (st.fastSource !== read.source) {
 				st.fastPrev = null;
 				if (!byChip && st.uplinkRate) { st.uplinkRate = null; changed = true; }
+				var netSrc = st.netSource || (st.netSource = Object.create(null));
+				if (cur && read.source && netSrc[lineKey(cur)] && netSrc[lineKey(cur)] !== read.source)
+					self.breakNet(lineKey(cur), at, read.source);
 			}
 			st.fastSource = read.source;
 			st.fastDev = dev;
@@ -2262,9 +2347,10 @@ return view.extend(Object.assign({
 					if (c != null) malformed = true;
 				}
 			});
-			var dr = model.rates(st.fastPrev, counters, now), rate = model.lineRate(up, dr.rates);
+			var dr = model.rates(st.fastPrev, counters, now), rawRate = model.lineRate(up, dr.rates);
+			var rate = hasRate(rawRate) ? rawRate : null;
 			st.fastPrev = dr.next;
-			if (rate && mine) { st.uplinkRate = rate; self.pushNet(lineKey(up), at, st.uplinkRate); changed = true; }
+			if (rate && mine) { st.uplinkRate = rate; self.pushNet(lineKey(up), at, st.uplinkRate, read.source); changed = true; }
 			else if (mine && (malformed || Object.keys(dr.reset).length)) {
 				Object.keys(dr.reset).forEach(function(k) { restartPoll(st.devPrev, k, read.order); });
 				st.uplinkRate = null;
@@ -2301,7 +2387,7 @@ return view.extend(Object.assign({
 	paintFast: function() {
 		var st = this.st;
 		if (!this.m || !this.el || !this.el.root) return;
-		st.health = insight.health(this.m, { cpu: this.cpuShown(), uplinkRate: st.uplinkRate, temps: st.temps, crash: st.crash, quiet: this.quiet });
+		st.health = insight.health(this.m, { cpu: this.cpuShown(), uplinkRate: st.uplinkRate, byChip: !!st.chip, temps: st.temps, crash: st.crash, quiet: this.quiet });
 		st.summary = insight.summary(st.health);
 		this.paintHead();
 		this.paintHealth();
@@ -2564,7 +2650,7 @@ return view.extend(Object.assign({
 		this.stickyGen(m);
 		m.clients.forEach(function(c) { c.exp = insight.experience(c); c.firstSeen = st.presence && st.presence.firstSeen[c.mac]; c.isNew = !!st.isNew[c.mac]; });
 		st.talkers = this.talkers(m);
-		st.health = insight.health(m, { cpu: this.cpuShown(), uplinkRate: st.uplinkRate, temps: st.temps, crash: st.crash, quiet: this.quiet });
+		st.health = insight.health(m, { cpu: this.cpuShown(), uplinkRate: st.uplinkRate, byChip: !!st.chip, temps: st.temps, crash: st.crash, quiet: this.quiet });
 		st.summary = insight.summary(st.health);
 		this.m = m;
 		this.paint();
@@ -2574,14 +2660,14 @@ return view.extend(Object.assign({
 	   change or an incomplete check upgrades this tick to a full sample. */
 	checkNetwork: function() {
 		var self = this, last = this.lastRaw, started = Date.now();
-		var before = networkKey(last.ifaces, last.devs, last.routes);
+		var before = networkKey(last.ifaces, last.devs, last.routes, last.offload);
 		if (!before) return this.fetch();
 		var order = readOrder(this);
 		return Promise.all([ L.resolveDefault(callIfDump(), null), L.resolveDefault(callDevs(), null),
 			L.resolveDefault(callRoutes(), null) ]).then(function(r) {
 			if (document.hidden) { self.st.paused = true; return null; }
-			var routes = r[2] && r[2].routes;
-			if (lowPower() && networkKey(r[0], r[1], routes) === before) return null;
+			var routes = r[2] && r[2].routes, offload = parseOffload(r[2]);
+			if (lowPower() && networkKey(r[0], r[1], routes, offload) === before) return null;
 			/* The plugin can answer with { routes: null }. Retry that
 			   lookup as we do a rejected call. An empty list is valid. */
 			return self.readDashboard({ started: started, order: order, ifaces: r[0], devs: record(r[1]) ? r[1] : null,
@@ -3048,7 +3134,9 @@ return view.extend(Object.assign({
 		   the card's bottom edge; CPU scaled to at least 20 % so a quiet
 		   device still shows its shape */
 		case 'uplink':
-			return [ sparkline((this.m && this.m.uplink && st.hist.net[lineKey(this.m.uplink)]) || [], [ 1 ], 0, 'vt-spark-up', { min: 1000, quiet: true, bare: true }) ];
+			var uBad = kit.lineBad(this.m && this.m.uplink, st, true);
+			var uCol = uBad && uBad.rx ? (uBad.tx ? [] : [ 2 ]) : [ 1 ];
+			return [ sparkline((uCol.length && this.m && this.m.uplink && st.hist.net[lineKey(this.m.uplink)]) || [], uCol.length ? uCol : [ 1 ], 0, 'vt-spark-up', { min: 1000, quiet: true, bare: true }) ];
 		case 'cpu':
 			return [ sparkline(st.hist.cpu || [], [ 1 ], 0, 'vt-spark-cpu', { min: 20, quiet: true, bare: true }) ];
 		case 'memory':
@@ -4071,7 +4159,7 @@ return view.extend(Object.assign({
 	rehealth: function() {
 		var st = this.st;
 		if (!this.m || !st) return;
-		st.health = insight.health(this.m, { cpu: this.cpuShown(), uplinkRate: st.uplinkRate, temps: st.temps, crash: st.crash, quiet: this.quiet });
+		st.health = insight.health(this.m, { cpu: this.cpuShown(), uplinkRate: st.uplinkRate, byChip: !!st.chip, temps: st.temps, crash: st.crash, quiet: this.quiet });
 		st.summary = insight.summary(st.health);
 		this.paint();
 	},
