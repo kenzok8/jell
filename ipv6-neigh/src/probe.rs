@@ -55,11 +55,114 @@ fn compute_icmpv4_checksum(packet: &mut [u8; 8]) {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+const ICMP6_FILTER: libc::c_int = 1;
+#[cfg(any(target_os = "linux", test))]
+const ICMP6_FILTER_BLOCK_ALL: [u8; 32] = [0xff; 32];
+#[cfg(any(target_os = "linux", test))]
+const BPF_RET_K: u16 = 0x06; // BPF_RET | BPF_K
+
+#[cfg(any(target_os = "linux", test))]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SockFilter {
+    code: u16,
+    jt: u8,
+    jf: u8,
+    k: u32,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct SockFprog {
+    len: u16,
+    filter: *const SockFilter,
+}
+
+#[cfg(any(target_os = "linux", test))]
+const DROP_ALL_BPF: [SockFilter; 1] = [SockFilter {
+    code: BPF_RET_K,
+    jt: 0,
+    jf: 0,
+    k: 0,
+}];
+
+#[cfg(target_os = "linux")]
+fn install_icmpv6_drop_filter(socket: &Socket) -> bool {
+    use std::os::fd::AsRawFd;
+
+    let len = libc::socklen_t::try_from(std::mem::size_of_val(&ICMP6_FILTER_BLOCK_ALL))
+        .expect("ICMP6_FILTER payload fits in socklen_t");
+    // SAFETY: `socket` is a valid open ICMPv6 raw socket for the duration of this call,
+    // and `ICMP6_FILTER_BLOCK_ALL` is a properly initialized 32-byte `icmp6_filter`.
+    let rc = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_ICMPV6,
+            ICMP6_FILTER,
+            ICMP6_FILTER_BLOCK_ALL.as_ptr().cast::<libc::c_void>(),
+            len,
+        )
+    };
+    if rc != 0 {
+        log::warn!(
+            "failed to install ICMPv6 drop filter on probe socket: {}",
+            std::io::Error::last_os_error()
+        );
+        return false;
+    }
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_icmpv6_drop_filter(_socket: &Socket) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn install_bpf_drop_filter(socket: &Socket) -> bool {
+    use std::os::fd::AsRawFd;
+
+    let prog = SockFprog {
+        len: 1,
+        filter: DROP_ALL_BPF.as_ptr(),
+    };
+    let len = libc::socklen_t::try_from(std::mem::size_of_val(&prog))
+        .expect("sock_fprog fits in socklen_t");
+    // SAFETY: `socket` is a valid open raw socket, and both `prog` and `DROP_ALL_BPF` are
+    // initialized, properly aligned, and live for the entire synchronous setsockopt call.
+    let rc = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ATTACH_FILTER,
+            std::ptr::from_ref(&prog).cast::<libc::c_void>(),
+            len,
+        )
+    };
+    if rc != 0 {
+        log::warn!(
+            "failed to install BPF drop filter on ICMPv4 probe socket: {}",
+            std::io::Error::last_os_error()
+        );
+        return false;
+    }
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_bpf_drop_filter(_socket: &Socket) -> bool {
+    false
+}
+
 /// Reusable raw ICMP probe sockets. Binding the device before each send mutates
 /// socket state; the probe methods take `&mut self` to guarantee exclusive use.
 pub(crate) struct Prober {
     v6: Socket,
     v4: Socket,
+    v6_filtered: bool,
+    v4_filtered: bool,
     icmp_id: u16,
     icmp_seq: u16,
 }
@@ -69,11 +172,13 @@ impl Prober {
         // RAW ICMP avoids DGRAM ping_group_range restrictions; ICMPv6 checksum is kernel-computed.
         let v6 = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6))?;
         v6.set_nonblocking(true)?;
-        let _ = v6.set_recv_buffer_size(1024 * 1024);
+        let _ = v6.set_recv_buffer_size(4096);
+        let v6_filtered = install_icmpv6_drop_filter(&v6);
 
         let v4 = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))?;
         v4.set_nonblocking(true)?;
-        let _ = v4.set_recv_buffer_size(1024 * 1024);
+        let _ = v4.set_recv_buffer_size(4096);
+        let v4_filtered = install_bpf_drop_filter(&v4);
 
         let icmp_id = u16::try_from(std::process::id() & u32::from(u16::MAX))
             .expect("masked process id fits in u16");
@@ -81,6 +186,8 @@ impl Prober {
         Ok(Self {
             v6,
             v4,
+            v6_filtered,
+            v4_filtered,
             icmp_id,
             icmp_seq: 1,
         })
@@ -118,22 +225,30 @@ impl Prober {
     }
 
     /// Drain pending ICMP Echo Replies periodically to prevent kernel receive-buffer accumulation.
+    /// Sockets with an active kernel drop filter are skipped.
     pub fn drain_replies(&mut self, max: usize) {
+        if self.v6_filtered && self.v4_filtered {
+            return;
+        }
         let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 2048];
-        for _ in 0..max {
-            match self.v6.recv_from(&mut buf) {
-                Ok(_) => {}
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
+        if !self.v6_filtered {
+            for _ in 0..max {
+                match self.v6.recv_from(&mut buf) {
+                    Ok(_) => {}
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
             }
         }
-        for _ in 0..max {
-            match self.v4.recv_from(&mut buf) {
-                Ok(_) => {}
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
+        if !self.v4_filtered {
+            for _ in 0..max {
+                match self.v4.recv_from(&mut buf) {
+                    Ok(_) => {}
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
             }
         }
     }
@@ -500,5 +615,37 @@ mod tests {
             .expect("future-anchored test instant is 120s ahead");
         advance_due(&mut due, now, Duration::from_secs(15));
         assert_eq!(due, now + Duration::from_secs(15));
+    }
+
+    #[test]
+    fn drop_filter_abi_layout_and_constants_match_linux_uapi() {
+        assert_eq!(ICMP6_FILTER, 1);
+        assert_eq!(ICMP6_FILTER_BLOCK_ALL, [0xffu8; 32]);
+        assert_eq!(std::mem::size_of::<SockFilter>(), 8);
+        assert_eq!(std::mem::align_of::<SockFilter>(), 4);
+        assert_eq!(
+            std::mem::size_of::<SockFprog>(),
+            2 * std::mem::size_of::<usize>()
+        );
+        assert_eq!(
+            std::mem::align_of::<SockFprog>(),
+            std::mem::align_of::<*const SockFilter>()
+        );
+        assert_eq!(DROP_ALL_BPF.len(), 1);
+        assert_eq!(
+            DROP_ALL_BPF[0],
+            SockFilter {
+                code: 0x06,
+                jt: 0,
+                jf: 0,
+                k: 0,
+            }
+        );
+        let prog = SockFprog {
+            len: 1,
+            filter: DROP_ALL_BPF.as_ptr(),
+        };
+        assert_eq!(prog.len, 1);
+        assert_eq!(prog.filter, DROP_ALL_BPF.as_ptr());
     }
 }

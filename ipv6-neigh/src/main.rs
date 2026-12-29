@@ -32,10 +32,11 @@ mod status;
 mod types;
 
 use filter::{
-    if_ipv4_in_private_subnet, if_ipv6_in_private_subnet, ipv6_passes_active_prefix, is_gua_ipv6,
+    if_ipv4_in_private_subnet, if_ipv6_in_private_subnet, ipv6_passes_active_prefix, should_skip_v6,
 };
 use iface::{
-    get_active_lan_prefixes, get_iface_index, register_router_addresses, wait_for_dns_server,
+    RouterIfaceState, delete_router_ip, get_router_iface_state, register_router_ip,
+    wait_for_dns_server,
 };
 use probe::{ProbeFailures, Prober, run_probe_scheduler};
 use reconcile::{
@@ -249,16 +250,13 @@ async fn load_initial_leases() -> op::Leases {
         }
         attempt = attempt.saturating_add(1);
         match tokio::task::spawn_blocking(op::get_lease).await {
-            Ok(Ok(leases)) if !leases.hostnames.is_empty() => {
+            Ok(Ok(leases)) => {
                 info!(
                     "loaded {} DHCP leases after {} attempt(s)",
                     leases.hostnames.len(),
                     attempt
                 );
                 return leases;
-            }
-            Ok(Ok(_)) => {
-                debug!("no DHCP leases yet (attempt {attempt})");
             }
             Ok(Err(e)) => {
                 warn!("failed to load DHCP leases (attempt {attempt}): {e}");
@@ -325,6 +323,45 @@ fn merge_refreshed_leases(
             }
         }
     }
+}
+
+/// Applies a completed DHCP lease refresh. When `new.hostnames` is empty while
+/// `leases` is non-empty (suspected DHCP server restart), both `leases` and
+/// `preferred_v6` are preserved; otherwise `preferred_v6` is replaced unconditionally
+/// so expired DHCPv6 leases are cleared.
+fn apply_refreshed_leases(
+    leases: &mut HashMap<[u8; 6], String>,
+    preferred_v6: &mut HashMap<[u8; 6], Ipv6Addr>,
+    new: op::Leases,
+    registered: &HostIpMap<RegisteredEntry>,
+    last_axfr_hostnames: &HashSet<String>,
+    probe_interval: u64,
+) {
+    let new_leases = new.hostnames;
+    if new_leases.is_empty() && !leases.is_empty() {
+        warn!(
+            "DHCP lease table is empty (server restart?); \
+             keeping previous {} leases",
+            leases.len()
+        );
+        return;
+    }
+    *preferred_v6 = new.preferred_v6;
+    let old_count = leases.len();
+    let new_count = new_leases.len();
+    merge_refreshed_leases(
+        leases,
+        new_leases,
+        registered,
+        last_axfr_hostnames,
+        probe_interval,
+    );
+    debug!(
+        "refreshed DHCP leases: {} from ubus, {} total (had {})",
+        new_count,
+        leases.len(),
+        old_count
+    );
 }
 
 /// Only ULA is capped; at `max_ula_per_host` the registered address is kept unless the new
@@ -661,38 +698,39 @@ async fn main() -> anyhow::Result<()> {
 
     let (connection, handle, _) = new_connection()?;
 
-    tokio::spawn(connection);
-
-    let router_ifindex = get_iface_index(&handle, &args.router_iface)
-        .await
-        .unwrap_or_else(|e| {
-            warn!(
-                "could not get ifindex for {}: {}, using 0 as fallback",
-                args.router_iface, e
-            );
-            0
-        });
+    let mut rtnetlink_task = tokio::spawn(connection);
 
     let raw_router_hostname = tokio::fs::read_to_string("/proc/sys/kernel/hostname")
         .await
         .unwrap_or_default();
-    if let Some(router_hostname) = normalize_dns_label(&raw_router_hostname) {
-        let aliases =
-            normalize_router_aliases(&router_hostname, args.router_alias.as_slice(), |raw| {
-                warn!("ignoring invalid --router-alias {raw:?}: not a valid DNS label or FQDN");
-            });
-        register_router_addresses(
-            &handle,
-            &args.router_iface,
-            &router_hostname,
-            &aliases,
-            args.zone_apex,
-            &updater,
-            private_subnet_v6,
-        )
-        .await;
+    let router_hostname: Option<String> = normalize_dns_label(&raw_router_hostname);
+    let router_aliases: Vec<String> = if let Some(ref hostname) = router_hostname {
+        normalize_router_aliases(hostname, args.router_alias.as_slice(), |raw| {
+            warn!("ignoring invalid --router-alias {raw:?}: not a valid DNS label or FQDN");
+        })
     } else {
         warn!("could not read a valid router hostname from /proc/sys/kernel/hostname");
+        Vec::new()
+    };
+
+    let RouterIfaceState {
+        ifindex: mut router_ifindex,
+        mut active_prefixes,
+        mut router_addrs,
+    } = get_router_iface_state(&handle, &args.router_iface, private_subnet_v6)
+        .await
+        .unwrap_or_else(|e| {
+            warn!(
+                "could not read interface state for {}: {}, using empty fallback",
+                args.router_iface, e
+            );
+            RouterIfaceState::default()
+        });
+
+    if let Some(ref hostname) = router_hostname {
+        for &ip in &router_addrs {
+            register_router_ip(ip, hostname, &router_aliases, args.zone_apex, &updater).await;
+        }
     }
 
     let initial_leases = load_initial_leases().await;
@@ -703,8 +741,6 @@ async fn main() -> anyhow::Result<()> {
     let mut dns_orphan_since: HostIpMap<Instant> = HostIpMap::new();
     let mut last_axfr_hostnames: HashSet<String> = HashSet::new();
 
-    let active_prefixes =
-        get_active_lan_prefixes(&handle, &args.router_iface, private_subnet_v6).await;
     if active_prefixes.is_empty() {
         warn!(
             "no active IPv6 prefixes found on {}, neighbour prefix-filtering disabled",
@@ -738,22 +774,28 @@ async fn main() -> anyhow::Result<()> {
     let _status_sender = status_sender;
 
     let mut scheduler_tick = time::interval(Duration::from_secs(1));
+    scheduler_tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     // Skip the immediate first tick (consistent with other timers).
     scheduler_tick.tick().await;
 
     let mut probe_timer: Option<time::Interval> =
         (probe_interval > 0).then(|| time::interval(Duration::from_secs(probe_interval)));
     if let Some(ref mut t) = probe_timer {
+        t.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         // Skip immediate tick; first probe after one interval.
         t.tick().await;
     }
 
     let mut lease_refresh_timer = time::interval(Duration::from_secs(60));
+    lease_refresh_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     lease_refresh_timer.tick().await;
     let mut lease_refresh_task: Option<tokio::task::JoinHandle<Result<op::Leases, String>>> = None;
 
     loop {
         tokio::select! {
+            result = &mut rtnetlink_task => {
+                return Err(anyhow::anyhow!("rtnetlink request connection stopped: {result:?}"));
+            }
             result = &mut observer_task => {
                 return Err(anyhow::anyhow!("neighbour observer stopped: {result:?}"));
             }
@@ -795,41 +837,29 @@ async fn main() -> anyhow::Result<()> {
                                 }
 
                             if let IpAddr::V6(addr) = neigh.inet
-                                && is_gua_ipv6(&addr) && private_subnet_v6 {
+                                && should_skip_v6(&addr, private_subnet_v6)
+                            {
                                 continue;
                             }
 
-                            if first_seen && needs_discovery_probe(neigh.state) {
-                                match neigh.inet {
-                                    IpAddr::V6(addr) => {
-                                        if let Err(error) =
-                                            prober.send_icmpv6_echo(addr, neigh.ifindex)
-                                        {
-                                            warn!(
-                                                "discovery probe failed for {}: {error}",
-                                                neigh.inet
-                                            );
-                                        }
-                                    }
-                                    IpAddr::V4(addr) => {
-                                        let ip = IpAddr::V4(addr);
-                                        let result = match neigh.mac.valid_unicast() {
-                                            Some(mac) => {
-                                                probe::probe_known_neighbour(
-                                                    &handle,
-                                                    neigh.ifindex,
-                                                    ip,
-                                                    mac,
-                                                    Some(neigh.state),
-                                                )
-                                                .await
-                                            }
-                                            None => {
-                                                Err(format!("not a unicast neighbour mac: {}", neigh.mac))
-                                            }
-                                        };
-                                        probe_failures.report(ip, &result);
-                                    }
+                            if first_seen
+                                && needs_discovery_probe(neigh.state)
+                                && let Some(mac) = neigh.mac.valid_unicast()
+                            {
+                                let skip_keepalive = matches!(
+                                    neigh.inet,
+                                    IpAddr::V6(addr) if managed.handles(neigh.ifindex, addr, mac)
+                                );
+                                if !skip_keepalive {
+                                    let result = probe::probe_known_neighbour(
+                                        &handle,
+                                        neigh.ifindex,
+                                        neigh.inet,
+                                        mac,
+                                        Some(neigh.state),
+                                    )
+                                    .await;
+                                    probe_failures.report(neigh.inet, &result);
                                 }
                             }
 
@@ -964,7 +994,10 @@ async fn main() -> anyhow::Result<()> {
                             .map(|neigh| (neigh.ifindex, neigh.inet))
                             .collect()
                     });
-                reconcile_dns(
+                let router_identity = router_hostname
+                    .as_deref()
+                    .map(|hostname| (hostname, &router_addrs));
+                let router_records_missing = reconcile_dns(
                     &updater,
                     &mut registered,
                     &leases,
@@ -980,8 +1013,21 @@ async fn main() -> anyhow::Result<()> {
                     grace_period,
                     &mut last_axfr_hostnames,
                     reachable_entries.as_ref(),
+                    router_identity,
                 )
                 .await;
+                if router_records_missing
+                    && let Some(ref hostname) = router_hostname
+                {
+                    info!(
+                        "reconcile: router DNS records missing for {hostname}, re-registering {} address(es)",
+                        router_addrs.len()
+                    );
+                    for &ip in &router_addrs {
+                        register_router_ip(ip, hostname, &router_aliases, args.zone_apex, &updater)
+                            .await;
+                    }
+                }
 
                 if let Some(neighbours) = neighbours {
                     let all_cached_neighbours: HashSet<(u32, IpAddr)> = neighbours
@@ -1015,7 +1061,7 @@ async fn main() -> anyhow::Result<()> {
                             if !ipv6_passes_active_prefix(addr, &active_prefixes) {
                                 continue;
                             }
-                            if is_gua_ipv6(&addr) && private_subnet_v6 {
+                            if should_skip_v6(&addr, private_subnet_v6) {
                                 continue;
                             }
                         }
@@ -1093,6 +1139,62 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             _ = lease_refresh_timer.tick() => {
+                match get_router_iface_state(&handle, &args.router_iface, private_subnet_v6).await {
+                    Ok(state) => {
+                        if state.ifindex != router_ifindex {
+                            info!(
+                                "router interface {} ifindex changed: {} -> {}",
+                                args.router_iface, router_ifindex, state.ifindex
+                            );
+                        }
+                        if state.active_prefixes != active_prefixes {
+                            info!(
+                                "updated active LAN IPv6 prefixes: {}",
+                                if state.active_prefixes.is_empty() {
+                                    "none (prefix-filtering disabled)".to_owned()
+                                } else {
+                                    state
+                                        .active_prefixes
+                                        .iter()
+                                        .map(|p| format!("{}/{}", p.addr, p.prefix_len))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                }
+                            );
+                        }
+                        router_ifindex = state.ifindex;
+                        active_prefixes = state.active_prefixes;
+                        if let Some(ref hostname) = router_hostname {
+                            for &ip in router_addrs.difference(&state.router_addrs) {
+                                delete_router_ip(
+                                    ip,
+                                    hostname,
+                                    &router_aliases,
+                                    args.zone_apex,
+                                    &updater,
+                                )
+                                .await;
+                            }
+                            for &ip in state.router_addrs.difference(&router_addrs) {
+                                register_router_ip(
+                                    ip,
+                                    hostname,
+                                    &router_aliases,
+                                    args.zone_apex,
+                                    &updater,
+                                )
+                                .await;
+                            }
+                        }
+                        router_addrs = state.router_addrs;
+                    }
+                    Err(e) => {
+                        warn!(
+                            "failed to refresh router interface state for {}: {e}",
+                            args.router_iface
+                        );
+                    }
+                }
                 if lease_refresh_task.is_some() {
                     warn!("DHCP lease refresh still running; skipping this tick");
                 } else {
@@ -1103,29 +1205,14 @@ async fn main() -> anyhow::Result<()> {
                 lease_refresh_task = None;
                 match result {
                     Ok(Ok(new)) => {
-                        let new_leases = new.hostnames;
-                        if !new.preferred_v6.is_empty() {
-                            preferred_v6 = new.preferred_v6;
-                        }
-                        if new_leases.is_empty() && !leases.is_empty() {
-                            warn!(
-                                "DHCP lease table is empty (server restart?); \
-                                 keeping previous {} leases",
-                                leases.len()
-                            );
-                        } else {
-                            let old_count = leases.len();
-                            let new_count = new_leases.len();
-                            merge_refreshed_leases(
-                                &mut leases,
-                                new_leases,
-                                &registered,
-                                &last_axfr_hostnames,
-                                probe_interval,
-                            );
-                            debug!("refreshed DHCP leases: {} from ubus, {} total (had {})",
-                                new_count, leases.len(), old_count);
-                        }
+                        apply_refreshed_leases(
+                            &mut leases,
+                            &mut preferred_v6,
+                            new,
+                            &registered,
+                            &last_axfr_hostnames,
+                            probe_interval,
+                        );
                         prune_renamed(&mut registered, &leases, &updater).await;
                     }
                     Ok(Err(e)) => warn!("failed to refresh DHCP leases from ubus: {e}"),
@@ -1742,5 +1829,62 @@ mod tests {
                 "input {input} produced unexpected error: {err}"
             );
         }
+    }
+
+    #[test]
+    fn apply_refreshed_leases_clears_or_preserves_preferred_v6() {
+        let mac = test_mac("02:00:00:00:00:01");
+        let old_pref: Ipv6Addr = "fd00::10".parse().unwrap();
+        let new_pref: Ipv6Addr = "fd00::20".parse().unwrap();
+        let registered = HostIpMap::new();
+        let axfr = HashSet::new();
+
+        // Non-empty hostnames + empty preferred_v6 clears old preferred_v6.
+        let mut leases = HashMap::from([(mac, "host".to_owned())]);
+        let mut preferred_v6 = HashMap::from([(mac, old_pref)]);
+        let new = op::Leases {
+            hostnames: HashMap::from([(mac, "host".to_owned())]),
+            preferred_v6: HashMap::new(),
+        };
+        apply_refreshed_leases(&mut leases, &mut preferred_v6, new, &registered, &axfr, 15);
+        assert!(preferred_v6.is_empty());
+        assert_eq!(leases.get(&mac).map(String::as_str), Some("host"));
+
+        // Non-empty hostnames + new preferred_v6 replaces old preferred_v6.
+        preferred_v6.insert(mac, old_pref);
+        let new = op::Leases {
+            hostnames: HashMap::from([(mac, "host".to_owned())]),
+            preferred_v6: HashMap::from([(mac, new_pref)]),
+        };
+        apply_refreshed_leases(&mut leases, &mut preferred_v6, new, &registered, &axfr, 15);
+        assert_eq!(preferred_v6.get(&mac).copied(), Some(new_pref));
+
+        // Empty previous leases + empty hostnames clears stale preferred_v6.
+        let mut empty_leases = HashMap::new();
+        let mut stale_pref = HashMap::from([(mac, old_pref)]);
+        apply_refreshed_leases(
+            &mut empty_leases,
+            &mut stale_pref,
+            op::Leases::default(),
+            &registered,
+            &axfr,
+            15,
+        );
+        assert!(empty_leases.is_empty());
+        assert!(stale_pref.is_empty());
+
+        // Non-empty previous leases + empty hostnames preserves both (suspected restart).
+        let mut kept_leases = HashMap::from([(mac, "host".to_owned())]);
+        let mut kept_pref = HashMap::from([(mac, old_pref)]);
+        apply_refreshed_leases(
+            &mut kept_leases,
+            &mut kept_pref,
+            op::Leases::default(),
+            &registered,
+            &axfr,
+            15,
+        );
+        assert_eq!(kept_leases.get(&mac).map(String::as_str), Some("host"));
+        assert_eq!(kept_pref.get(&mac).copied(), Some(old_pref));
     }
 }

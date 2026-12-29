@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::time::{self, MissedTickBehavior};
 
-const MAX_CANDIDATES: usize = 4096;
-const MAX_TOMBSTONES: usize = 4096;
+const MAX_CANDIDATES: usize = 1024;
+const MAX_TOMBSTONES: usize = 1024;
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const NETLINK_TIMEOUT: Duration = Duration::from_secs(3);
 const TICK_WORK_BUDGET: Duration = Duration::from_secs(1);

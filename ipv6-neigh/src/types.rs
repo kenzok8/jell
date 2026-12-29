@@ -146,6 +146,7 @@ pub(crate) struct Neigh {
 }
 
 /// An IPv6 prefix (address + length) representing an active LAN prefix on the router.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LanPrefix {
     pub(crate) addr: Ipv6Addr,
     pub(crate) prefix_len: u8,

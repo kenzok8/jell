@@ -1,0 +1,8 @@
+$TTL 60
+@               IN      SOA     ns.lan. admin.lan. (
+                                1       ; Serial
+                                28800   ; Refresh
+                                7200    ; Retry
+                                604800  ; Expire
+                                60)     ; Minimum TTL
+                        NS      ns.lan.

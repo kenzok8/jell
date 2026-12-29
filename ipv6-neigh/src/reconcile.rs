@@ -7,7 +7,7 @@ use rtnetlink::Handle;
 
 use crate::db::DnsUpdater;
 use crate::filter::{
-    if_ipv4_in_private_subnet, if_ipv6_in_private_subnet, ipv6_passes_active_prefix, is_gua_ipv6,
+    if_ipv4_in_private_subnet, if_ipv6_in_private_subnet, ipv6_passes_active_prefix, should_skip_v6,
 };
 use crate::observer::Observer;
 use crate::probe::{
@@ -17,6 +17,40 @@ use crate::types::{DEFAULT_TTL, HostIpMap, LanPrefix, Neigh, RegisteredEntry, fo
 
 /// Maximum tracked orphans re-probed per reconcile run during grace.
 const MAX_ORPHAN_PROBES_PER_RECONCILE: usize = 2;
+/// Stop issuing further DNS updates in one reconcile pass after this many consecutive errors.
+const MAX_CONSECUTIVE_DNS_ERRORS: usize = 3;
+
+#[derive(Default)]
+struct DnsCircuitBreaker {
+    consecutive_errors: usize,
+}
+
+impl DnsCircuitBreaker {
+    fn record_ok(&mut self) {
+        self.consecutive_errors = 0;
+    }
+
+    /// Increments the consecutive error count; returns `true` when the circuit trips.
+    #[must_use = "circuit breaker trip status is discarded"]
+    fn record_err(&mut self) -> bool {
+        self.consecutive_errors = self.consecutive_errors.saturating_add(1);
+        self.consecutive_errors >= MAX_CONSECUTIVE_DNS_ERRORS
+    }
+}
+
+/// True when every router IP has a matching `(router_hostname, ip)` record in AXFR.
+#[must_use = "router record check result is discarded"]
+fn has_all_router_records(
+    dns_records: &[(String, IpAddr)],
+    router_hostname: &str,
+    router_addrs: &HashSet<IpAddr>,
+) -> bool {
+    router_addrs.iter().all(|ip| {
+        dns_records
+            .iter()
+            .any(|(host, rec_ip)| host == router_hostname && rec_ip == ip)
+    })
+}
 
 pub(crate) async fn process_new_neigh(
     neigh: &Neigh,
@@ -29,12 +63,11 @@ pub(crate) async fn process_new_neigh(
         return false;
     };
 
-    // Guard: never publish GUA to DNS when private_subnet_v6 is set.
+    // Guard: never publish non-ULA (when private_subnet_v6) or link-local IPv6 to DNS.
     if let IpAddr::V6(addr) = neigh.inet
-        && private_subnet_v6
-        && is_gua_ipv6(&addr)
+        && should_skip_v6(&addr, private_subnet_v6)
     {
-        debug!("skipping GUA DNS publish for {hostname} (private_subnet_v6)");
+        debug!("skipping IPv6 DNS publish for {hostname} ({addr})");
         return false;
     }
 
@@ -273,6 +306,8 @@ async fn probe_orphan(
 /// DNS orphans are probed and deleted after the grace period, registered orphans re-pushed.
 /// TTL only bounds resolver caches, not authoritative records; hickory-dns restart can
 /// lose its journal, so records missing from DNS are re-pushed.
+/// Returns `true` when any expected router record `(router_hostname, ip)` was absent
+/// from the AXFR snapshot (and the reconcile pass did not trip the DNS circuit breaker).
 #[allow(
     clippy::too_many_arguments,
     reason = "single reconciliation entry point threads shared daemon state"
@@ -293,7 +328,8 @@ pub(crate) async fn reconcile_dns(
     grace_period: Duration,
     last_axfr_hostnames: &mut HashSet<String>,
     reachable_entries: Option<&HashSet<(u32, IpAddr)>>,
-) {
+    router_identity: Option<(&str, &HashSet<IpAddr>)>,
+) -> bool {
     prune_renamed(registered, leases, updater).await;
 
     let now = Instant::now();
@@ -302,9 +338,13 @@ pub(crate) async fn reconcile_dns(
         Ok(r) => r,
         Err(e) => {
             warn!("AXFR reconciliation failed: {e}");
-            return;
+            return false;
         }
     };
+
+    // Check router's own records before filtering AXFR down to leased hostnames.
+    let router_records_missing = router_identity
+        .is_some_and(|(hostname, addrs)| !has_all_router_records(&dns_records, hostname, addrs));
 
     // Only records under a leased hostname are touched (avoids manual/router records).
     let lease_hostnames: HashSet<&str> = leases.values().map(String::as_str).collect();
@@ -312,6 +352,7 @@ pub(crate) async fn reconcile_dns(
     last_axfr_hostnames.clear();
 
     let mut dns_keys: Vec<(&str, IpAddr)> = Vec::new();
+    let mut breaker = DnsCircuitBreaker::default();
 
     for (hostname, ip) in dns_records {
         let Some(&lease_hostname) = lease_hostnames.get(hostname.as_str()) else {
@@ -338,12 +379,21 @@ pub(crate) async fn reconcile_dns(
             };
             match result {
                 Ok(()) => {
+                    breaker.record_ok();
                     info!("reconcile: deleted stale DNS {lease_hostname} -> {ip}");
                     if let Err(e) = updater.delete_ptr_if_target(ip, lease_hostname).await {
                         warn!("reconcile: PTR delete failed for stale {lease_hostname} {ip}: {e}");
                     }
                 }
-                Err(e) => warn!("reconcile: failed to delete stale DNS {lease_hostname} {ip}: {e}"),
+                Err(e) => {
+                    warn!("reconcile: failed to delete stale DNS {lease_hostname} {ip}: {e}");
+                    if breaker.record_err() {
+                        warn!(
+                            "reconcile: aborting pass after {MAX_CONSECUTIVE_DNS_ERRORS} consecutive DNS errors"
+                        );
+                        return false;
+                    }
+                }
             }
         }
     }
@@ -391,12 +441,22 @@ pub(crate) async fn reconcile_dns(
         };
         match del_result {
             Ok(()) => {
+                breaker.record_ok();
                 info!("reconcile: deleted orphan DNS {hostname} -> {ip}");
                 if let Err(e) = updater.delete_ptr_if_target(ip, hostname).await {
                     warn!("reconcile: PTR delete failed for orphan {hostname} {ip}: {e}");
                 }
             }
-            Err(e) => warn!("reconcile: failed to delete orphan {hostname} {ip}: {e}"),
+            Err(e) => {
+                warn!("reconcile: failed to delete orphan {hostname} {ip}: {e}");
+                if breaker.record_err() {
+                    warn!(
+                        "reconcile: aborting pass after {MAX_CONSECUTIVE_DNS_ERRORS} consecutive DNS errors"
+                    );
+                    orphan_since.remove(hostname, ip);
+                    return false;
+                }
+            }
         }
         orphan_since.remove(hostname, ip);
     }
@@ -430,14 +490,25 @@ pub(crate) async fn reconcile_dns(
         };
         match result {
             Ok(()) => {
+                breaker.record_ok();
                 info!("reconcile: re-pushed {hostname} -> {ip}");
                 if let Err(e) = updater.upsert_ptr(ip, hostname, DEFAULT_TTL).await {
                     warn!("reconcile: PTR re-push failed for {hostname} {ip}: {e}");
                 }
             }
-            Err(e) => warn!("reconcile: failed to re-push {hostname} {ip}: {e}"),
+            Err(e) => {
+                warn!("reconcile: failed to re-push {hostname} {ip}: {e}");
+                if breaker.record_err() {
+                    warn!(
+                        "reconcile: aborting pass after {MAX_CONSECUTIVE_DNS_ERRORS} consecutive DNS errors"
+                    );
+                    return false;
+                }
+            }
         }
     }
+
+    router_records_missing
 }
 
 fn contains_dns_key(dns_keys: &[(&str, IpAddr)], hostname: &str, ip: IpAddr) -> bool {
@@ -657,5 +728,53 @@ mod tests {
         prune_renamed(&mut registered, &leases, &updater).await;
         assert!(registered.get("old", ip).is_some());
         assert!(registered.get("new", ip).is_none());
+    }
+
+    #[test]
+    fn should_skip_v6_rejects_non_ula_non_gua_when_private_subnet_enabled() {
+        for addr in ["64:ff9b::1", "fec0::1", "2001:db8::1", "fe80::1"] {
+            let parsed: Ipv6Addr = addr.parse().unwrap();
+            assert!(
+                should_skip_v6(&parsed, true),
+                "{addr} must be skipped when private_subnet_v6=true"
+            );
+        }
+        assert!(!should_skip_v6(&"fd12:3456:789a::1".parse().unwrap(), true));
+        assert!(!should_skip_v6(&"64:ff9b::1".parse().unwrap(), false));
+        assert!(!should_skip_v6(&"fec0::1".parse().unwrap(), false));
+    }
+
+    #[test]
+    fn has_all_router_records_checks_every_router_ip() {
+        let v4: IpAddr = "192.168.1.1".parse().unwrap();
+        let v6: IpAddr = "fd00::1".parse().unwrap();
+        let router_addrs = HashSet::from([v4, v6]);
+
+        assert!(has_all_router_records(&[], "router", &HashSet::new()));
+        assert!(!has_all_router_records(&[], "router", &router_addrs));
+        assert!(!has_all_router_records(
+            &[("router".to_string(), v4), ("other".to_string(), v6)],
+            "router",
+            &router_addrs
+        ));
+        assert!(has_all_router_records(
+            &[("router".to_string(), v4), ("router".to_string(), v6)],
+            "router",
+            &router_addrs
+        ));
+    }
+
+    #[test]
+    fn dns_circuit_breaker_trips_at_threshold_and_resets_on_ok() {
+        let mut breaker = DnsCircuitBreaker::default();
+        assert!(!breaker.record_err());
+        assert!(!breaker.record_err());
+        breaker.record_ok();
+        assert!(!breaker.record_err());
+        assert!(!breaker.record_err());
+        assert!(breaker.record_err());
+        assert!(breaker.record_err());
+        breaker.record_ok();
+        assert!(!breaker.record_err());
     }
 }

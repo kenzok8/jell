@@ -21,7 +21,7 @@ use crate::types::{RTNLGRP_NEIGH, nl_mgrp};
 pub(crate) const CALIBRATION_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_AGE: Duration = Duration::from_secs(40);
 const DUMP_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_NEIGHBOURS: usize = 16384;
+const MAX_NEIGHBOURS: usize = 2048;
 const EVENT_CAPACITY: usize = 256;
 type Key = (u32, IpAddr);
 

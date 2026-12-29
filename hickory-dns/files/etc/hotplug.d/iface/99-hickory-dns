@@ -13,7 +13,13 @@ case " $IF_TO_WATCH " in
     *) exit 0 ;;
 esac
 
-[ "$ACTION" = "ifup" ] || exit 0
+case "$ACTION" in
+    ifup) ;;
+    ifupdate)
+        [ "$IFUPDATE_ADDRESSES" = "1" ] || [ "$IFUPDATE_PREFIXES" = "1" ] || exit 0
+        ;;
+    *) exit 0 ;;
+esac
 
 /etc/init.d/${SERVICE} enabled || {
     logger -t "$TAG" "${SERVICE} not enabled, skipping restart"
@@ -25,19 +31,18 @@ mkdir "$LOCK_DIR" 2>/dev/null || {
     exit 0
 }
 
-logger -t "$TAG" "${IF_TO_WATCH} ifup - ${SERVICE} restart in ${DELAY}s"
+logger -t "$TAG" "${INTERFACE} ${ACTION} - ${SERVICE} restart in ${DELAY}s"
 
 (
+    trap 'rmdir "$LOCK_DIR" 2>/dev/null' EXIT INT TERM
     sleep "$DELAY"
 
     /etc/init.d/${SERVICE} restart >/dev/null 2>&1
     RET=$?
 
     if [ "$RET" = "0" ]; then
-        logger -t "$TAG" "${SERVICE} restarted successfully after ${IF_TO_WATCH} ifup"
+        logger -t "$TAG" "${SERVICE} restarted successfully after ${INTERFACE} ${ACTION}"
     else
-        logger -t "$TAG" "${SERVICE} restart failed after ${IF_TO_WATCH} ifup, exit code ${RET}"
+        logger -t "$TAG" "${SERVICE} restart failed after ${INTERFACE} ${ACTION}, exit code ${RET}"
     fi
-
-    rmdir "$LOCK_DIR"
-) &
+) </dev/null >/dev/null 2>&1 &

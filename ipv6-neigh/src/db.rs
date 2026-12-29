@@ -334,6 +334,15 @@ impl DnsUpdater {
         rdata: RData,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let name = Name::from_ascii(hostname)?.append_domain(&self.zone)?;
+        self.delete_record_at(name, rtype, rdata).await
+    }
+
+    async fn delete_record_at(
+        &self,
+        name: Name,
+        rtype: RecordType,
+        rdata: RData,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut rrset = RecordSet::new(name, rtype, 0);
         rrset.add_rdata(rdata);
         let msg = update_message::delete_by_rdata(rrset, self.zone.clone(), false);
@@ -400,6 +409,20 @@ impl DnsUpdater {
         addr: Ipv4Addr,
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.delete_record(hostname, RecordType::A, RData::A(addr.into()))
+            .await
+    }
+
+    pub async fn delete_apex_aaaa(&self, addr: Ipv6Addr) -> Result<(), Box<dyn std::error::Error>> {
+        self.delete_record_at(
+            self.zone.clone(),
+            RecordType::AAAA,
+            RData::AAAA(addr.into()),
+        )
+        .await
+    }
+
+    pub async fn delete_apex_a(&self, addr: Ipv4Addr) -> Result<(), Box<dyn std::error::Error>> {
+        self.delete_record_at(self.zone.clone(), RecordType::A, RData::A(addr.into()))
             .await
     }
 

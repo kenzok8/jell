@@ -47,12 +47,8 @@ _cpu_base:=$(firstword $(_mcpu_parts))
 _cpu_feats:=$(subst $(_space),$(_comma),$(addprefix +,$(wordlist 2,99,$(_mcpu_parts))))
 # rustc does not know GCC's "+crypto"; LLVM defines it as AES+PMULL plus SHA1+SHA256.
 _cpu_feats:=$(subst +crypto,+aes$(_comma)+sha2,$(_cpu_feats))
-PKG_RUST_CPU_FLAGS:=$(if $(_cpu_base),-Ctarget-cpu=$(_cpu_base)$(if $(_cpu_feats), -Ctarget-feature=$(_cpu_feats)))
-# ring 0.17 在 x86 上强制要求 SSE2；OpenWrt i586 rust target 默认没开，
-# 而 i386_pentium4 (Pentium 4) 实际支持 SSE2，显式打开以通过 ring 的编译期断言
-ifeq ($(ARCH_PACKAGES),i386_pentium4)
-  PKG_RUST_CPU_FLAGS+= -Ctarget-feature=+sse,+sse2
-endif
+_a53_errata:=$(if $(filter cortex-a53,$(_cpu_base)),-C link-arg=-Wl$(_comma)--fix-cortex-a53-843419)
+PKG_RUST_CPU_FLAGS:=$(if $(_cpu_base),-Ctarget-cpu=$(_cpu_base)$(if $(_cpu_feats), -Ctarget-feature=$(_cpu_feats))$(if $(_a53_errata), $(_a53_errata)))
 
 define Package/hickory-dns
   SECTION:=net
@@ -60,13 +56,14 @@ define Package/hickory-dns
   SUBMENU:=IP Addresses and Names
   TITLE:=A plug-in DNS forwarder/splitter
   URL:=https://github.com/hickory-dns/hickory-dns
-  DEPENDS:=$(RUST_PKG_DEPENDS)
+  DEPENDS:=$(RUST_PKG_DEPENDS) +ca-bundle
 endef
 
 define Build/Compile
 	+$(CARGO_PKG_VARS) \
 	CARGO_PROFILE_RELEASE_OPT_LEVEL=3 \
 	CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=false \
+	CARGO_PROFILE_RELEASE_STRIP=true \
 	RUSTFLAGS="$(CARGO_RUSTFLAGS) $(PKG_RUST_CPU_FLAGS)" \
 	cargo build -v --profile $(CARGO_PKG_PROFILE) \
 		--manifest-path "$(PKG_BUILD_DIR)/Cargo.toml" \
@@ -82,6 +79,7 @@ endef
 
 define Package/hickory-dns/conffiles
 /etc/config/hickory-dns
+/etc/hickory-dns/forwarder.toml
 endef
 
 define Package/hickory-dns/install
@@ -95,7 +93,7 @@ define Package/hickory-dns/install
 	$(INSTALL_BIN) ./files/etc/init.d/hickory-dns $(1)/etc/init.d/hickory-dns
 	$(INSTALL_BIN) ./files/etc/hotplug.d/iface/99-hickory-dns $(1)/etc/hotplug.d/iface/99-hickory-dns
 	$(INSTALL_CONF) ./files/etc/config/hickory-dns $(1)/etc/config/hickory-dns
-	$(INSTALL_BIN) ./files/etc/hickory-dns/forwarder.toml $(1)/etc/hickory-dns/forwarder.toml
+	$(INSTALL_CONF) ./files/etc/hickory-dns/forwarder.toml $(1)/etc/hickory-dns/forwarder.toml
 	$(INSTALL_DATA) ./files/etc/hickory-dns/lan.zone $(1)/etc/hickory-dns/lan.zone
 	$(INSTALL_DATA) ./files/etc/hickory-dns/localhost.zone $(1)/etc/hickory-dns/localhost.zone
 	$(INSTALL_DATA) ./files/etc/hickory-dns/127.0.0.1.zone $(1)/etc/hickory-dns/127.0.0.1.zone
@@ -105,6 +103,7 @@ define Package/hickory-dns/install
 	$(INSTALL_DATA) ./files/etc/hickory-dns/d.f.ip6.arpa.zone $(1)/etc/hickory-dns/d.f.ip6.arpa.zone
 	$(INSTALL_DATA) ./files/etc/hickory-dns/c.f.ip6.arpa.zone $(1)/etc/hickory-dns/c.f.ip6.arpa.zone
 	$(INSTALL_DATA) ./files/etc/hickory-dns/empty.zone $(1)/etc/hickory-dns/empty.zone
+	$(INSTALL_DATA) ./files/etc/hickory-dns/ptr.zone $(1)/etc/hickory-dns/ptr.zone
 	echo "$(HICKORY_COMMIT)" > $(1)/etc/hickory-dns/commit
 endef
 

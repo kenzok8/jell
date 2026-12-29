@@ -4,12 +4,20 @@ use netlink_packet_route::address::{
     AddressAttribute, AddressFlags, AddressHeaderFlags, AddressMessage,
 };
 use rtnetlink::Handle;
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use tokio::time::{self, Duration};
 
 use crate::db::DnsUpdater;
 use crate::filter::should_skip_v6;
 use crate::types::{DEFAULT_TTL, LanPrefix};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RouterIfaceState {
+    pub ifindex: u32,
+    pub active_prefixes: Vec<LanPrefix>,
+    pub router_addrs: HashSet<IpAddr>,
+}
 
 /// Deprecated when header/attribute flag is set or preferred lifetime (`ifa_preferred`) is 0.
 pub(crate) fn is_addr_deprecated(msg: &AddressMessage) -> bool {
@@ -57,76 +65,22 @@ async fn get_iface_addresses(
     Ok((ifindex, msgs))
 }
 
-pub(crate) async fn get_iface_index(handle: &Handle, iface: &str) -> Result<u32, String> {
-    let mut links = handle.link().get().match_name(iface).execute();
-    match links.try_next().await {
-        Ok(Some(l)) => Ok(l.header.index),
-        Ok(None) => Err(format!("interface {iface} not found")),
-        Err(e) => Err(format!("failed to find interface {iface}: {e}")),
-    }
-}
-
-/// Startup active-prefix set: deprecated addresses from expired/old prefixes are excluded.
-pub(crate) async fn get_active_lan_prefixes(
+/// Unified snapshot of the router interface index, active IPv6 LAN prefixes, and
+/// non-deprecated router addresses from a single netlink dump.
+pub(crate) async fn get_router_iface_state(
     handle: &Handle,
     iface: &str,
     private_subnet_v6: bool,
-) -> Vec<LanPrefix> {
-    let (_ifindex, msgs) = match get_iface_addresses(handle, iface).await {
-        Ok(v) => v,
-        Err(error) => {
-            warn!("failed to enumerate LAN prefixes on {iface}: {error}");
-            return Vec::new();
-        }
-    };
+) -> Result<RouterIfaceState, String> {
+    let (ifindex, msgs) = get_iface_addresses(handle, iface).await?;
 
-    let mut prefixes = Vec::new();
+    let mut active_prefixes = Vec::new();
+    let mut router_addrs = HashSet::new();
     for msg in &msgs {
+        if is_addr_deprecated(msg) {
+            continue;
+        }
         let prefix_len = msg.header.prefix_len;
-        if is_addr_deprecated(msg) {
-            continue;
-        }
-        for attr in &msg.attributes {
-            if let AddressAttribute::Address(IpAddr::V6(addr)) = attr {
-                if should_skip_v6(addr, private_subnet_v6) {
-                    continue;
-                }
-                prefixes.push(LanPrefix {
-                    addr: *addr,
-                    prefix_len,
-                });
-            }
-        }
-    }
-    prefixes
-}
-
-pub(crate) async fn register_router_addresses(
-    handle: &Handle,
-    iface: &str,
-    hostname: &str,
-    aliases: &[String],
-    register_apex: bool,
-    updater: &DnsUpdater,
-    private_subnet_v6: bool,
-) {
-    let (_ifindex, msgs) = match get_iface_addresses(handle, iface).await {
-        Ok(v) => v,
-        Err(e) => {
-            warn!("{e}, skipping router address registration");
-            return;
-        }
-    };
-
-    let mut names: Vec<&str> = Vec::with_capacity(1 + aliases.len());
-    names.push(hostname);
-    names.extend(aliases.iter().map(String::as_str));
-
-    for msg in &msgs {
-        // Skip deprecated addresses so only active router addresses are registered.
-        if is_addr_deprecated(msg) {
-            continue;
-        }
         for attr in &msg.attributes {
             let AddressAttribute::Address(ip) = attr else {
                 continue;
@@ -136,46 +90,109 @@ pub(crate) async fn register_router_addresses(
                     if should_skip_v6(addr, private_subnet_v6) {
                         continue;
                     }
-                    for &name in &names {
-                        match updater.upsert_aaaa(name, *addr, DEFAULT_TTL).await {
-                            Ok(()) => info!("registered router {name} AAAA {addr}"),
-                            Err(e) => {
-                                warn!("failed to register router AAAA {addr} for {name}: {e}");
-                            }
-                        }
-                    }
-                    if register_apex
-                        && let Err(e) = updater.upsert_apex_aaaa(*addr, DEFAULT_TTL).await
-                    {
-                        warn!("failed to register zone apex AAAA for {addr}: {e}");
-                    }
-                    if let Err(e) = updater
-                        .upsert_ptr(IpAddr::V6(*addr), hostname, DEFAULT_TTL)
-                        .await
-                    {
-                        warn!("failed to register router PTR for {addr}: {e}");
-                    }
+                    active_prefixes.push(LanPrefix {
+                        addr: *addr,
+                        prefix_len,
+                    });
+                    router_addrs.insert(IpAddr::V6(*addr));
                 }
                 IpAddr::V4(addr) => {
-                    for &name in &names {
-                        match updater.upsert_a(name, *addr, DEFAULT_TTL).await {
-                            Ok(()) => info!("registered router {name} A {addr}"),
-                            Err(e) => {
-                                warn!("failed to register router A {addr} for {name}: {e}");
-                            }
-                        }
-                    }
-                    if register_apex && let Err(e) = updater.upsert_apex_a(*addr, DEFAULT_TTL).await
-                    {
-                        warn!("failed to register zone apex A for {addr}: {e}");
-                    }
-                    if let Err(e) = updater
-                        .upsert_ptr(IpAddr::V4(*addr), hostname, DEFAULT_TTL)
-                        .await
-                    {
-                        warn!("failed to register router PTR for {addr}: {e}");
+                    router_addrs.insert(IpAddr::V4(*addr));
+                }
+            }
+        }
+    }
+
+    Ok(RouterIfaceState {
+        ifindex,
+        active_prefixes,
+        router_addrs,
+    })
+}
+
+pub(crate) async fn register_router_ip(
+    ip: IpAddr,
+    hostname: &str,
+    aliases: &[String],
+    register_apex: bool,
+    updater: &DnsUpdater,
+) {
+    let names = std::iter::once(hostname).chain(aliases.iter().map(String::as_str));
+    match ip {
+        IpAddr::V6(addr) => {
+            for name in names {
+                match updater.upsert_aaaa(name, addr, DEFAULT_TTL).await {
+                    Ok(()) => info!("registered router {name} AAAA {addr}"),
+                    Err(e) => {
+                        warn!("failed to register router AAAA {addr} for {name}: {e}");
                     }
                 }
+            }
+            if register_apex && let Err(e) = updater.upsert_apex_aaaa(addr, DEFAULT_TTL).await {
+                warn!("failed to register zone apex AAAA for {addr}: {e}");
+            }
+            if let Err(e) = updater.upsert_ptr(ip, hostname, DEFAULT_TTL).await {
+                warn!("failed to register router PTR for {addr}: {e}");
+            }
+        }
+        IpAddr::V4(addr) => {
+            for name in names {
+                match updater.upsert_a(name, addr, DEFAULT_TTL).await {
+                    Ok(()) => info!("registered router {name} A {addr}"),
+                    Err(e) => {
+                        warn!("failed to register router A {addr} for {name}: {e}");
+                    }
+                }
+            }
+            if register_apex && let Err(e) = updater.upsert_apex_a(addr, DEFAULT_TTL).await {
+                warn!("failed to register zone apex A for {addr}: {e}");
+            }
+            if let Err(e) = updater.upsert_ptr(ip, hostname, DEFAULT_TTL).await {
+                warn!("failed to register router PTR for {addr}: {e}");
+            }
+        }
+    }
+}
+
+pub(crate) async fn delete_router_ip(
+    ip: IpAddr,
+    hostname: &str,
+    aliases: &[String],
+    register_apex: bool,
+    updater: &DnsUpdater,
+) {
+    let names = std::iter::once(hostname).chain(aliases.iter().map(String::as_str));
+    match ip {
+        IpAddr::V6(addr) => {
+            for name in names {
+                match updater.delete_aaaa(name, addr).await {
+                    Ok(()) => info!("removed router {name} AAAA {addr}"),
+                    Err(e) => {
+                        warn!("failed to remove router AAAA {addr} for {name}: {e}");
+                    }
+                }
+            }
+            if register_apex && let Err(e) = updater.delete_apex_aaaa(addr).await {
+                warn!("failed to remove zone apex AAAA for {addr}: {e}");
+            }
+            if let Err(e) = updater.delete_ptr_if_target(ip, hostname).await {
+                warn!("failed to remove router PTR for {addr}: {e}");
+            }
+        }
+        IpAddr::V4(addr) => {
+            for name in names {
+                match updater.delete_a(name, addr).await {
+                    Ok(()) => info!("removed router {name} A {addr}"),
+                    Err(e) => {
+                        warn!("failed to remove router A {addr} for {name}: {e}");
+                    }
+                }
+            }
+            if register_apex && let Err(e) = updater.delete_apex_a(addr).await {
+                warn!("failed to remove zone apex A for {addr}: {e}");
+            }
+            if let Err(e) = updater.delete_ptr_if_target(ip, hostname).await {
+                warn!("failed to remove router PTR for {addr}: {e}");
             }
         }
     }
