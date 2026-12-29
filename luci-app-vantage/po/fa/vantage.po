@@ -216,6 +216,8 @@ msgstr[1] "%d سال پیش"
 msgid "%d–%d MHz of the %d–%d MHz band"
 msgstr "%d–%d MHz از باند %d–%d MHz"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "%s (%s)"
 msgstr "%s (%s)"
@@ -248,6 +250,14 @@ msgstr "%s (در دسترس نیست)"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/model.js
 msgid "%s Gbit/s"
 msgstr "%s Gbit/s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "%s IPv4"
+msgstr "%s IPv4"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "%s IPv6"
+msgstr "%s IPv6"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
@@ -456,6 +466,24 @@ msgid "%s of frames to the device fail; interference likely"
 msgstr "%s از قاب‌های به‌سوی دستگاه ناکام می‌شوند؛ احتمالاً تداخل"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "%s of new IPv4 connections"
+msgstr "%s از اتصال‌های جدید IPv4"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "%s of new IPv4 connections · %s of new IPv6 connections"
+msgstr "%s از اتصال‌های جدید IPv4 · %s از اتصال‌های جدید IPv6"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "%s of new IPv6 connections"
+msgstr "%s از اتصال‌های جدید IPv6"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "%s of new connections"
+msgstr "%s از اتصال‌های جدید"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "%s over %d core"
 msgid_plural "%s over %d cores"
 msgstr[0] "%s روی %d هسته"
@@ -522,6 +550,10 @@ msgstr "%s · کابل را بررسی کنید"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "%s · slow link"
 msgstr "%s · پیوند کند"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "%s, reported by %s"
+msgstr "%s، گزارش‌شده توسط %s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "%s/s"
@@ -922,6 +954,10 @@ msgid "Connection accounting is off on this router: per-device traffic counts no
 msgstr "حسابداری اتصال روی این روتر خاموش است: ترافیک هر دستگاه چیزی را نمی‌شمارد"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Connection share"
+msgstr "سهم اتصال‌ها"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Copied"
 msgstr "رونوشت شد"
 
@@ -1005,6 +1041,12 @@ msgstr "DNS %s"
 #: luci-app-vantage/root/usr/share/luci/menu.d/zz-luci-app-vantage.json
 msgid "Dashboard"
 msgstr "داشبورد"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgctxt "vantage"
+msgid "Degraded"
+msgstr "تضعیف‌شده"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 msgid "Descending, reverse order"
@@ -1180,6 +1222,12 @@ msgstr "خروجی JSON"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "External port %s"
 msgstr "پورت بیرونی %s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgctxt "vantage"
+msgid "Failed"
+msgstr "ناموفق"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/wifi.js
@@ -1366,6 +1414,12 @@ msgstr "هدفون"
 msgctxt "vantage"
 msgid "Health checks"
 msgstr "بررسی‌های سلامت"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgctxt "vantage"
+msgid "Healthy"
+msgstr "سالم"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
@@ -1640,6 +1694,14 @@ msgstr "میانگین بار در 1، 5 و 15 دقیقه"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "Load avg %s"
 msgstr "میانگین بار %s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
+msgid "Load balancer"
+msgstr "متعادل‌کنندهٔ بار"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Load balancing"
+msgstr "توزیع بار"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Loading…"
@@ -2175,6 +2237,12 @@ msgstr "نقاط دسترسی دیگر"
 msgid "Oven"
 msgstr "فر"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgctxt "vantage"
+msgid "Overflow"
+msgstr "سرریز"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Overlaid"
 msgstr "روی‌هم‌افتاده"
@@ -2264,6 +2332,12 @@ msgstr "پورت‌هایی که برای نشانی‌های IPv6 گشوده ش
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Preview"
 msgstr "پیش‌نمایش"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgctxt "vantage"
+msgid "Primary"
+msgstr "اصلی"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/names.js
 msgid "Private"
@@ -2395,6 +2469,11 @@ msgctxt "vantage"
 msgid "Rename"
 msgstr "تغییر نام"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Reported by %s"
+msgstr "گزارش‌شده توسط %s"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Reset"
 msgstr "بازنشانی"
@@ -2429,6 +2508,10 @@ msgstr "جابه‌جایی مکرر"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Robot vacuum"
 msgstr "جاروبرقی رباتیک"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Role"
+msgstr "نقش"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
 msgid "Rooms"
@@ -2614,6 +2697,10 @@ msgid "Sort clients"
 msgstr "مرتب‌سازی کارخواهان"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Source"
+msgstr "منبع"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgctxt "vantage"
 msgid "Speed"
 msgstr "سرعت"
@@ -2623,6 +2710,12 @@ msgid "Standard housekeeping: %d rule"
 msgid_plural "Standard housekeeping: %d rules"
 msgstr[0] "کارهای روتین استاندارد: %d قاعده"
 msgstr[1] "کارهای روتین استاندارد: %d قاعده"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgctxt "vantage"
+msgid "Standby"
+msgstr "آماده‌به‌کار"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Starfield"

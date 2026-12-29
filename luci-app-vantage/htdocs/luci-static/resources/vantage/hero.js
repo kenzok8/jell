@@ -183,6 +183,44 @@ var METHODS = {
 		return (this.m && this.m.accessPoints) || [];
 	},
 
+	/* Uplink load-balancer annotation line on a WAN card (#312): dot, role
+	   and share, while keeping the kernel's IPv4 weight tag intact. */
+	paintUplinkProv: function(slot, up, prov) {
+		if (!slot || !slot.el) return;
+		var ann = prov && up && prov.byIface ? prov.byIface[up.iface] : null;
+		function pct(v) { return fmt.pct(v, v % 1 ? 1 : 0); }
+		var role = !ann ? null : ann.role === 'primary' ? _('Primary', 'vantage')
+			: ann.role === 'overflow' ? _('Overflow', 'vantage')
+			: ann.role === 'standby' ? _('Standby', 'vantage') : null;
+		var share = !ann ? null
+			: ann.share4 != null && ann.share6 != null
+				? (ann.share4 === ann.share6 ? pct(ann.share4) : _('%s IPv4').format(pct(ann.share4)))
+			: ann.share4 != null ? pct(ann.share4)
+			: ann.share6 != null ? _('%s IPv6').format(pct(ann.share6)) : null;
+		var line = [ role, share ].filter(Boolean).join(' · ');
+		if (ann && !line && ann.health) {
+			line = ann.health === 'ok' ? _('Healthy', 'vantage')
+				: ann.health === 'warn' ? _('Degraded', 'vantage') : _('Failed', 'vantage');
+		}
+		if (!line) {
+			if (!slot.el.hidden) slot.el.hidden = true;
+			txt(slot.text, '');
+			if (slot.el.getAttribute && slot.el.getAttribute('title') != null) slot.el.removeAttribute('title');
+			return;
+		}
+		if (slot.el.hidden) slot.el.hidden = false;
+		if (slot.dot.hidden !== !ann.health) slot.dot.hidden = !ann.health;
+		setClass(slot.dot, 'vt-up-prov-dot' + (ann.health ? ' vt-up-prov-' + ann.health : ''));
+		txt(slot.text, line);
+		var source = _('%s (%s)').format(_(prov.title), prov.id);
+		var full = ann.share4 != null && ann.share6 != null
+			? (ann.share4 === ann.share6 ? _('%s of new connections').format(pct(ann.share4))
+				: _('%s of new IPv4 connections · %s of new IPv6 connections').format(pct(ann.share4), pct(ann.share6)))
+			: ann.share4 != null ? _('%s of new connections').format(pct(ann.share4))
+			: ann.share6 != null ? _('%s of new IPv6 connections').format(pct(ann.share6)) : null;
+		setTitle(slot.el, full ? _('%s, reported by %s').format(full, source) : _('Reported by %s').format(source));
+	},
+
 	/* an access point's stations and wired hosts, in a few words */
 	apCounts: function(a) {
 		var out = [ a.clients === 1 ? _('1 client') : _('%d clients').format(a.clients) ];
@@ -368,22 +406,27 @@ var METHODS = {
 		/* more than one line to the internet: each by its interface, the
 		   main one (the default route the kernel takes) marked */
 		var extra = this.extraLines();
+		function provSlot() {
+			var dot = span('vt-up-prov-dot'), text = E('span');
+			return { dot: dot, text: text, el: E('span', { 'class': 'vt-node-sub vt-up-prov', 'hidden': '' }, [ dot, text ]) };
+		}
 		h.gwKicker = span(extra.length ? 'vt-node-name' : 'vt-node-kicker'); h.gwTitle = span('vt-node-title vt-sens'); h.gwSub = span('vt-node-sub');
+		h.gwProv = provSlot();
 		h.gwTag = extra.length ? E('span', { 'class': 'vt-node-tag' }, [ _('default route') ]) : null;
 		/* data-vt-tip: its tooltip names the gateway (kit.applyPrivate) */
 		h.gw = E('button', { 'type': 'button', 'class': 'vt-node vt-node-gw', 'data-vt-tip': 'sens', 'click': function() { self.openDrawer('uplink', ''); } }, [
 			E('span', { 'class': 'vt-node-ico' }, [ icon('globe') ]),
 			E('span', { 'class': 'vt-node-body' }, [
 				h.gwTag ? E('span', { 'class': 'vt-node-kicker vt-node-kicker-tag' }, [ h.gwKicker, h.gwTag ]) : h.gwKicker,
-				h.gwTitle, h.gwSub
+				h.gwTitle, h.gwSub, h.gwProv.el
 			])
 		]);
 		h.lines = extra.map(function(x) {
-			var ln = { id: x.iface, kicker: span('vt-node-name'), title: span('vt-node-title vt-sens') };
+			var ln = { id: x.iface, kicker: span('vt-node-name'), title: span('vt-node-title vt-sens'), prov: provSlot() };
 			ln.weight = E('span', { 'class': 'vt-node-tag', 'hidden': '' });
 			ln.el = E('button', { 'type': 'button', 'class': 'vt-node vt-node-gw vt-node-line', 'data-vt-tip': 'sens', 'click': function() { self.openDrawer('uplink', ln.id); } }, [
 				E('span', { 'class': 'vt-node-ico' }, [ icon('globe') ]),
-				E('span', { 'class': 'vt-node-body' }, [ E('span', { 'class': 'vt-node-kicker vt-node-kicker-tag' }, [ ln.kicker, ln.weight ]), ln.title ])
+				E('span', { 'class': 'vt-node-body' }, [ E('span', { 'class': 'vt-node-kicker vt-node-kicker-tag' }, [ ln.kicker, ln.weight ]), ln.title, ln.prov.el ])
 			]);
 			ln.link = linkLabel(ln);
 			return ln;
@@ -615,6 +658,7 @@ var METHODS = {
 			(tunR ? ' · ↓ ' + fmt.bits(tunR.rx) + ' · ↑ ' + fmt.bits(tunR.tx) : '') : '');
 		if (h.gwTag) txt(h.gwTag, tun ? _('default route via %s').format(tun.iface) :
 			up && up.routeWeight ? _('IPv4 weight %d').format(up.routeWeight) : _('default route'));
+		this.paintUplinkProv(h.gwProv, up, m.uplinkProvider);
 		this.paintProxies(h, m.proxies || []);
 
 		txt(h.apKicker, m.wired ? _('This device') : _('This access point'));
@@ -643,6 +687,7 @@ var METHODS = {
 			if (ln.weight.hidden !== !x.routeWeight) ln.weight.hidden = !x.routeWeight;
 			txt(ln.weight, x.routeWeight ? _('IPv4 weight %d').format(x.routeWeight) : '');
 			txt(ln.title, addr || x.gateway || x.l3dev);
+			self.paintUplinkProv(ln.prov, x, m.uplinkProvider);
 			paintLinkLabel(ln, x, r, lineBad(x, st, false));
 			var lnTotal = rateSum(r);
 			ln.active = lnTotal > 50e3;

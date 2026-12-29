@@ -104,6 +104,10 @@ var TILE_ICONS = [ 'pulse', 'globe', 'signal', 'port', 'lock', 'cpu', 'memory', 
 /* a LuCI page as its menu path: admin and one to four more steps */
 var TILE_PAGE = /^admin(\/[A-Za-z0-9_-]{1,32}){1,4}$/;
 var TILE_EVERY_MIN = 5, TILE_EVERY_MAX = 300;
+var MAX_UPLINK_ANNOTATIONS = 16;
+var UPLINK_EVERY_MIN = 5, UPLINK_EVERY_MAX = 60, UPLINK_EVERY_DEF = 10;
+var UPLINK_ROLES = [ 'primary', 'overflow', 'standby' ];
+var UPLINK_HEALTH = [ 'ok', 'warn', 'err' ];
 /* |value| below this: a counter of bytes or events, never a float's noise */
 var TILE_NUM_MAX = 1e15;
 /* a text with something to see, after fmt.safeText (whose U+FFFD
@@ -1565,6 +1569,43 @@ return baseclass.extend({
 			title: title, icon: TILE_ICONS.indexOf(reply.icon) >= 0 ? reply.icon : TILE_ICONS[0], state: level(reply.state),
 			note: str(reply.note, 64), every: every, page: page, items: items
 		};
+	},
+
+	/* An uplink provider's answer (vantage.uplink.<id> status, #312) in the
+	   form of contract version 1, or null. Whole answer is rejected without
+	   v: 1, title or uplinks array, with > 16 entries, with any entry whose
+	   interface is not 1-15 netifd characters, or with duplicate interfaces. */
+	uplinkProvider: function(reply) {
+		function str(v, max) {
+			if (typeof v !== 'string') return null;
+			v = fmt.safeText(v.trim(), max);
+			return v && TILE_VISIBLE.test(v) ? v : null;
+		}
+		function share(v) { return finite(v) && v >= 0 && v <= 100 ? v : null; }
+		if (!reply || typeof reply !== 'object' || Array.isArray(reply) || reply.v !== TILE_V) return null;
+		var title = str(reply.title, 32);
+		if (!title || !Array.isArray(reply.uplinks) || reply.uplinks.length > MAX_UPLINK_ANNOTATIONS) return null;
+		var every = finite(reply.every) && reply.every % 1 === 0 && reply.every >= UPLINK_EVERY_MIN && reply.every <= UPLINK_EVERY_MAX
+			? reply.every : UPLINK_EVERY_DEF;
+		var seen = Object.create(null), byIface = Object.create(null), list = [];
+		for (var i = 0; i < reply.uplinks.length; i++) {
+			var u = reply.uplinks[i];
+			if (!u || typeof u !== 'object' || Array.isArray(u) || typeof u.interface !== 'string' ||
+			    !AP_IFNAME.test(u.interface) || seen[u.interface])
+				return null;
+			seen[u.interface] = true;
+			var entry = {
+				interface: u.interface,
+				role: UPLINK_ROLES.indexOf(u.role) >= 0 ? u.role : null,
+				share4: share(u.share4),
+				share6: share(u.share6),
+				health: UPLINK_HEALTH.indexOf(u.health) >= 0 ? u.health : null,
+				note: str(u.note, 64)
+			};
+			byIface[entry.interface] = entry;
+			list.push(entry);
+		}
+		return { title: title, every: every, uplinks: list, byIface: byIface };
 	},
 
 	/* ------------------------------------------------------------ ports */

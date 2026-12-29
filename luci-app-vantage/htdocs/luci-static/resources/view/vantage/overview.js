@@ -176,6 +176,7 @@ var UPNP_WAIT_MS = 2 * 1000;
    does: a provider answers inside rpcd, which answers nothing else
    meanwhile */
 var TILE_OBJ = /^vantage\.tile\.[a-z]{1,7}$/;
+var UPLINK_OBJ = /^vantage\.uplink\.[a-z]{1,7}$/;
 var TILE_WAIT_MS = 2 * 1000;
 var TILE_SLOW_MS = 500;
 /* a provider gone under an open page is asked once a minute; its last
@@ -186,7 +187,7 @@ var TILE_RETRY_MS = 60 * 1000;
 var PROXIES_MS = 15 * 1000;
 var PROXIES_IDLE_MS = 60 * 1000;
 var STORE_KEY = 'vantage.hist.v1';
-var VERSION = '1.5.1';                /* this package's, as its Makefile has it (tests/version.test.js) */
+var VERSION = '1.5.2';                /* this package's, as its Makefile has it (tests/version.test.js) */
 var SVGNS = 'http://www.w3.org/2000/svg';
 var HOSTAPD_OBJ = /^[A-Za-z0-9_.-]{1,64}$/;
 
@@ -389,6 +390,32 @@ function tilesPicked(ids, pick) {
 	return (pick ? ids.filter(function(id) { return pick.indexOf(id) >= 0; }) : ids).slice(0, layout.EXTRA_MAX);
 }
 
+/* An uplink load-balancer provider's status call (#312): its object made
+   from an id of the session's ACL (uplinkIds) and checked again
+   (UPLINK_OBJ.test(obj)), its one method, no parameters, nobatch. */
+var uplinkCalls = {};
+function uplinkCall(id) {
+	var obj = 'vantage.uplink.' + id;
+	if (!UPLINK_OBJ.test(obj)) return Promise.reject(new Error('not an uplink provider'));
+	if (!uplinkCalls[obj]) uplinkCalls[obj] = rpc.declare({ object: obj, method: 'status', expect: { '': {} }, reject: true, nobatch: true });
+	return uplinkCalls[obj]();
+}
+
+function uplinkIds(acl) {
+	var ubus = acl && typeof acl === 'object' && !Array.isArray(acl) ? acl.ubus : null, out = [];
+	if (!ubus || typeof ubus !== 'object' || Array.isArray(ubus)) return out;
+	Object.keys(ubus).forEach(function(obj) {
+		if (UPLINK_OBJ.test(obj) && Array.isArray(ubus[obj]) && ubus[obj].indexOf('status') >= 0) out.push(obj.slice(15));
+	});
+	return out.sort();
+}
+
+function uplinkPicked(ids, pick) {
+	if (pick === '-') return null;
+	if (pick) return ids.indexOf(pick) >= 0 ? pick : null;
+	return ids[0] || null;
+}
+
 /* the wait after a call that took `took` ms, where over `slow` ms is
    slow: ten times as long, SLOW_WAIT_MAX_MS at most; none for one
    measured longer than a request can take (REQUEST_MAX_MS) */
@@ -455,6 +482,7 @@ var readLayouts = kit.readLayouts;
 var readChartStyle = kit.readChartStyle;
 var readPathForm = kit.readPathForm;
 var readProviders = kit.readProviders;
+var readUplinkProvider = kit.readUplinkProvider;
 var BACKDROP_KEY = kit.BACKDROP_KEY;
 var readBackdrop = kit.readBackdrop;
 var lowPower = kit.lowPower;
@@ -640,7 +668,7 @@ var STORE_SAVE_MS = 30 * 1000;
    dotted numbers, this one and the kept one alike: anything else kept
    counts as nothing kept, and with a VERSION of another form there is
    no line. */
-var NEWS_URL = 'https://github.com/anothaDev/luci-theme-vantage/blob/v1.5.1/CHANGELOG.md';
+var NEWS_URL = 'https://github.com/anothaDev/luci-theme-vantage/blob/v1.5.2/CHANGELOG.md';
 var SEEN_KEY = 'vantage.seen.v1';
 var VERSION_FORM = /^\d{1,4}(\.\d{1,4}){1,3}$/;
 
@@ -1214,15 +1242,20 @@ return view.extend(Object.assign({
 		var self = this;
 		/* here, not in initState: the first poll comes before it */
 		if (this.tilePick === undefined) this.tilePick = readProviders();
+		if (this.uplinkPick === undefined) this.uplinkPick = readUplinkProvider();
 		if (!this.tilesMay) this.tilesMay = callAcls().then(function(acl) {
 			var status = acl && acl['access-group'] && acl['access-group']['luci-mod-status-index'];
 			self.statusRead = Array.isArray(status) && status.indexOf('read') >= 0;
+			self.uplinkAll = uplinkIds(acl);
 			return tileIds(acl);
-		}, function() { self.tilesMay = null; return []; });
+		}, function() { self.tilesMay = null; self.uplinkAll = null; return []; });
 		return this.tilesMay.then(function(ids) {
 			self.tileAll = self.tilesMay ? ids : null;
 			self.tileIds = tilesPicked(ids, self.tilePick);
+			self.uplinkId = uplinkPicked(self.uplinkAll || [], self.uplinkPick);
 			var now = Date.now(), asks = self.tileIds.map(function(id) { return self.askTile(id, now); }).filter(Boolean);
+			var up = self.uplinkId ? self.askUplink(self.uplinkId, now) : null;
+			if (up) asks.push(up);
 			/* Share the session lookup and the wait budget, never a provider slot. */
 			var counts = self.askConnections(now);
 			if (counts) asks.push(counts);
@@ -1304,6 +1337,52 @@ return view.extend(Object.assign({
 			if (s && !s.off) out[id] = { data: s.last ? s.last.data : null, at: s.last ? s.last.at : 0, failed: s.failed };
 		});
 		return out;
+	},
+
+	/* The one active uplink provider's call (#312), unless it is off, out or
+	   waited for. Invalid answers clear s.last at once; missing answers keep
+	   s.last until three refresh intervals (and at least 30 s) expire. */
+	askUplink: function(id, now) {
+		var us = this.uplinkState || (this.uplinkState = Object.create(null));
+		var s = us[id] || (us[id] = { off: false, answered: false, title: null, last: null, failed: false, fails: 0, wait: null, call: null });
+		if (s.off || s.call) return null;
+		if (s.wait && now >= s.wait.from && now < s.wait.until) return null;
+		var asked = Date.now();
+		s.call = uplinkCall(id).then(function(v) {
+			return { ok: true, reply: v && typeof v === 'object' && !Array.isArray(v) ? v : null };
+		}, function(e) {
+			return { ok: false, absent: WG_ABSENT.test(String(e && e.message)) };
+		}).then(function(a) {
+			s.call = null;
+			var at = Date.now(), took = at - asked, d = a.reply ? model.uplinkProvider(a.reply) : null;
+			if (a.absent && !s.answered) { s.off = true; s.last = null; return; }
+			if (a.ok) {
+				s.answered = true;
+				if (d) { s.title = d.title; s.last = { data: d, at: at }; }
+				else s.last = null;
+			}
+			s.failed = !a.ok;
+			s.fails = a.ok || a.absent ? 0 : s.fails + 1;
+			var back = s.fails ? Math.min(POLL_S * 1000 * Math.pow(2, s.fails), SLOW_WAIT_MAX_MS) : 0;
+			var until = Math.max(at + (a.absent ? TILE_RETRY_MS : Math.max(slowWait(took, TILE_SLOW_MS), back)), d ? asked + d.every * 1000 : 0);
+			s.wait = until > at ? { from: asked, until: until } : null;
+		});
+		return s.call;
+	},
+
+	uplinkAnswer: function(now) {
+		var id = this.uplinkId, s = id && this.uplinkState && this.uplinkState[id];
+		if (!s || s.off || !s.last || !s.last.data) return null;
+		var t = now != null ? now : Date.now();
+		var slowMs = lowPower() ? LOW_SLOW_MS : POLL_S * 1000;
+		var limit = Math.max(30000, 3 * Math.max(s.last.data.every * 1000, slowMs));
+		if (t - s.last.at > limit) return null;
+		return { id: id, title: s.last.data.title, every: s.last.data.every, byIface: s.last.data.byIface, at: s.last.at };
+	},
+
+	uplinkProviderName: function(id) {
+		var s = this.uplinkState && this.uplinkState[id];
+		return s && s.title ? _('%s (%s)').format(_(s.title), id) : id;
 	},
 
 	/* luci-app-vantage-traffic's answer for a poll: the one that came in
@@ -2217,6 +2296,8 @@ return view.extend(Object.assign({
 			}
 			t.state = !a.at ? (a.failed ? 'gone' : 'wait') : !t.data ? 'bad' : a.failed && !(now - a.at < TILE_RETRY_MS) ? 'gone' : 'ok';
 		});
+		m.uplinkProvider = this.st.uplinkProv = this.uplinkAnswer(now);
+		if (this.editing) this.paintUplinkPick();
 	},
 
 	/* The generation shown is the best standard a station used this

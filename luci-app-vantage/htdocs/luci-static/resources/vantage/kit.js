@@ -619,7 +619,7 @@ var UNSAVED_KEY = 'vantage.view.unsaved';
 function readUnsaved() {
 	var v = null;
 	try { v = JSON.parse(window.localStorage.getItem(UNSAVED_KEY) || 'null'); } catch (e) { v = null; }
-	return Array.isArray(v) ? v.filter(function(k) { return /^(chart|path|providers|layout_(wide|mid|narrow)(_wired)?)$/.test(k); }) : [];
+	return Array.isArray(v) ? v.filter(function(k) { return /^(chart|path|providers|uplink|layout_(wide|mid|narrow)(_wired)?)$/.test(k); }) : [];
 }
 
 function writeUnsaved(list) {
@@ -733,6 +733,27 @@ function encodeProviders(list) { return list.length ? list.join(' ') : '-'; }
 
 function writeProviders(list) {
 	try { window.localStorage.setItem(PROVIDERS_KEY, encodeProviders(list)); } catch (e) {}
+}
+
+/* Which uplink load-balancer provider annotates the WAN lines (#312):
+   one id ('linkpool'), '-' for None, or null when nothing is saved (the
+   first permitted provider by id). */
+var UPLINK_KEY = 'vantage.uplink_provider.v1';
+var UPLINK_FORM = /^(-|[a-z]{1,7})$/;
+
+function readUplinkProvider() {
+	var saved = lookAttr('data-vt-look-uplink'), v = null;
+	try { v = window.localStorage.getItem(UPLINK_KEY); } catch (e) { v = null; }
+	if (typeof v !== 'string' || !UPLINK_FORM.test(v)) v = null;
+	if (UPLINK_FORM.test(saved) && (v == null || (lookSaves() && readUnsaved().indexOf('uplink') < 0))) v = saved;
+	return v;
+}
+
+function writeUplinkProvider(v) {
+	try {
+		if (v == null) window.localStorage.removeItem(UPLINK_KEY);
+		else if (UPLINK_FORM.test(v)) window.localStorage.setItem(UPLINK_KEY, v);
+	} catch (e) {}
 }
 
 /* The network path's backdrop the viewer picked (backdrop.STYLES). Under
@@ -886,6 +907,8 @@ return baseclass.extend({
 	readProviders: readProviders,
 	encodeProviders: encodeProviders,
 	writeProviders: writeProviders,
+	readUplinkProvider: readUplinkProvider,
+	writeUplinkProvider: writeUplinkProvider,
 	BACKDROP_KEY: BACKDROP_KEY,
 	readBackdrop: readBackdrop,
 	writeBackdrop: writeBackdrop,

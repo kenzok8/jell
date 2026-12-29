@@ -888,6 +888,7 @@ var METHODS = {
 						return E('div', { 'class': 'vt-dproxy' }, [ link || E('span', {}, [ p.name ]), ' ', E('small', {}, [ state ]) ]);
 					})) : ''
 				]) ]),
+				this.uplinkProviderSection(up, m.uplinkProvider),
 				this.section(_('Addresses'), [ E('dl', { 'class': 'vt-kvs' }, [
 					kv(_('IPv4'), up.ipv4.length ? up.ipv4.map(this.addrLine, this) : fmt.DASH, true),
 					kv(_('IPv6'), up.ipv6.length ? up.ipv6.map(this.addrLine, this) : fmt.DASH, true),
@@ -906,6 +907,34 @@ var METHODS = {
 				]) ])
 			]
 		};
+	},
+
+	uplinkProviderSection: function(up, prov) {
+		var ann = prov && up && prov.byIface ? prov.byIface[up.iface] : null;
+		if (!ann || (!ann.role && ann.share4 == null && ann.share6 == null && !ann.health && !ann.note)) return '';
+		function pct(v) { return fmt.pct(v, v % 1 ? 1 : 0); }
+		var role = ann.role === 'primary' ? _('Primary', 'vantage')
+			: ann.role === 'overflow' ? _('Overflow', 'vantage')
+			: ann.role === 'standby' ? _('Standby', 'vantage') : null;
+		var healthWord = ann.health === 'ok' ? _('Healthy', 'vantage')
+			: ann.health === 'warn' ? _('Degraded', 'vantage')
+			: ann.health === 'err' ? _('Failed', 'vantage') : null;
+		var shareVal = ann.share4 != null && ann.share6 != null
+			? (ann.share4 === ann.share6 ? _('%s of new connections').format(pct(ann.share4))
+				: [ _('%s of new IPv4 connections').format(pct(ann.share4)), E('small', {}, [ _('%s of new IPv6 connections').format(pct(ann.share6)) ]) ])
+			: ann.share4 != null ? _('%s of new connections').format(pct(ann.share4))
+			: ann.share6 != null ? _('%s of new IPv6 connections').format(pct(ann.share6)) : null;
+		var source = _('%s (%s)').format(_(prov.title), prov.id);
+		return this.section(_('Load balancing'), [ E('dl', { 'class': 'vt-kvs' }, [
+			role || healthWord ? kv(_('Role'), ann.health
+				? E('span', { 'class': 'vt-up-prov-line' }, [
+					E('span', { 'class': 'vt-up-prov-dot vt-up-prov-' + ann.health }),
+					E('span', {}, [ role || healthWord ])
+				]) : role) : '',
+			shareVal ? kv(_('Connection share'), shareVal) : '',
+			ann.note ? kv(_('Status'), _(ann.note)) : '',
+			kv(_('Source'), _('Reported by %s').format(source))
+		]) ]);
 	},
 
 	drawerDevice: function() {

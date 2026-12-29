@@ -1037,6 +1037,14 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-link-proxy-state { flex: none; color: var(--vt-text-3); }
 .vt-app .vt-dproxy { display: flex; flex-wrap: wrap; align-items: baseline; gap: .375rem; }
 .vt-app .vt-dproxy .vt-btn { height: auto; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--vt-accent-text); font-weight: var(--vt-fw-semibold); }
+/* Uplink load-balancer provider line on WAN cards and in the uplink drawer (#312) */
+.vt-app .vt-up-prov, .vt-app .vt-up-prov-line { display: inline-flex; align-items: center; gap: .375rem; min-width: 0; }
+.vt-app .vt-up-prov { margin-top: .125rem; color: var(--vt-text-2); font-weight: var(--vt-fw-medium); }
+.vt-app .vt-up-prov[hidden], .vt-app .vt-up-prov-dot[hidden] { display: none; }
+.vt-app .vt-up-prov-dot { flex: none; width: .4375rem; height: .4375rem; border-radius: 50%; background: var(--vt-text-3); }
+.vt-app .vt-up-prov-ok { background: var(--vt-ok); }
+.vt-app .vt-up-prov-warn { background: var(--vt-warn); }
+.vt-app .vt-up-prov-err { background: var(--vt-err); }
 .vt-app .vt-dproxy .vt-btn:hover { text-decoration: underline; background: transparent; }
 
 /* more than one line to the internet (failover, mwan3): the main line,
