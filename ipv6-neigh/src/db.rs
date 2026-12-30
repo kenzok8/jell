@@ -87,6 +87,12 @@ fn append_record_update(
     update_message::append(rrset, zone.clone(), false, false)
 }
 
+fn qualify_hostname(hostname: &str, zone: &Name) -> Result<Name, Box<dyn std::error::Error>> {
+    let mut name = Name::from_ascii(hostname)?.append_name(zone)?;
+    name.set_fqdn(true);
+    Ok(name)
+}
+
 fn ptr_upsert_update(ptr_name: Name, rev_zone: Name, target: Name, ttl: u32) -> Message {
     let delete_record = Record::update0(ptr_name.clone(), 0, RecordType::PTR);
     let mut message = update_message::delete_rrset(delete_record, rev_zone, false);
@@ -310,7 +316,7 @@ impl DnsUpdater {
         rdata: RData,
         ttl: u32,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let name = Name::from_ascii(hostname)?.append_domain(&self.zone)?;
+        let name = qualify_hostname(hostname, &self.zone)?;
         self.upsert_record_at(name, rtype, rdata, ttl).await
     }
 
@@ -333,7 +339,7 @@ impl DnsUpdater {
         rtype: RecordType,
         rdata: RData,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let name = Name::from_ascii(hostname)?.append_domain(&self.zone)?;
+        let name = qualify_hostname(hostname, &self.zone)?;
         self.delete_record_at(name, rtype, rdata).await
     }
 
@@ -476,7 +482,7 @@ impl DnsUpdater {
     }
 
     fn ptr_target(&self, hostname: &str) -> Result<Name, Box<dyn std::error::Error>> {
-        Ok(Name::from_ascii(hostname)?.append_domain(&self.zone)?)
+        qualify_hostname(hostname, &self.zone)
     }
 
     /// Find the matching IPv4 reverse zone; the most-specific prefix wins.
@@ -694,6 +700,13 @@ mod tests {
         );
         assert!(updater.zone.is_fqdn());
         assert_eq!(updater.zone, test_zone());
+    }
+
+    #[test]
+    fn qualify_hostname_appends_zone_and_marks_fqdn() {
+        let name = qualify_hostname("host", &Name::from_ascii("lan").unwrap()).unwrap();
+        assert_eq!(name, Name::from_ascii("host.lan.").unwrap());
+        assert!(name.is_fqdn());
     }
 
     #[test]
