@@ -120,6 +120,7 @@ return view.extend({
 
 		tower.userAgents.forEach(function(u) { uaSelect.appendChild(E('option', { 'value': u.id }, [ u.name ])); });
 
+		var addStatus = E('div', { 'class': 'tower-action-status', 'role': 'status' });
 		var addBtn = E('button', {
 			'class': 'btn cbi-button cbi-button-apply',
 			'click': ui.createHandlerFn(this, function() {
@@ -127,6 +128,8 @@ return view.extend({
 				if (!url) { ui.addNotification(null, E('p', [ _('订阅链接必填') ]), 'error'); return; }
 				var name = nameInput.value.trim();
 				if (!name) { nameInput.focus(); ui.addNotification(null, E('p', [ _('请填写机场或订阅名称') ]), 'error'); return; }
+				addStatus.textContent = _('正在拉取并解析订阅…');
+				addStatus.classList.remove('tower-action-status-error');
 				return tower.rpcAddSub(name, url, uaSelect.value).then(function(sub) {
 					if (!sub || !sub.id) return;
 					return tower.rpcRefresh(sub.id).then(function(res) {
@@ -134,7 +137,11 @@ return view.extend({
 						ui.addNotification(null, E('p', [ err || _('订阅已添加') ]), err ? 'error' : 'info');
 						window.location.reload();
 					});
-				}).catch(function(e) { ui.addNotification(null, E('p', [ String(e) ]), 'error'); });
+				}).catch(function(e) {
+					addStatus.textContent = String(e);
+					addStatus.classList.add('tower-action-status-error');
+					ui.addNotification(null, E('p', [ String(e) ]), 'error');
+				});
 			})
 		}, [ _('添加并更新') ]);
 		var pasteTextarea = E('textarea', { 'class': 'tower-paste', 'placeholder': _('粘贴 Clash YAML / Surge INI / Base64 或分享链接，自动识别并导入节点。') });
@@ -236,6 +243,8 @@ return view.extend({
 				hysteria2: [ 'password', 'sni', 'alpn', 'obfs', 'obfs_param', 'up_mbps', 'down_mbps', 'skip_cert_verify' ],
 				tuic: [ 'uuid', 'password', 'sni', 'alpn', 'congestion_control', 'udp_relay_mode', 'skip_cert_verify' ],
 				wireguard: [ 'wireguard_private_key', 'wireguard_public_key', 'wireguard_preshared_key', 'wireguard_ipv4', 'wireguard_ipv6', 'wireguard_allowed_ips', 'wireguard_reserved', 'wireguard_mtu', 'wireguard_persistent_keepalive', 'wireguard_dns' ],
+				masque: [ 'masque_network', 'masque_uri', 'sni', 'masque_private_key', 'masque_public_key', 'masque_ipv4', 'masque_ipv6', 'congestion_control', 'masque_ip_stack_mode', 'masque_handshake_timeout', 'masque_mtu', 'masque_dns' ],
+				openvpn: [ 'openvpn_proto', 'openvpn_dev', 'cipher', 'openvpn_auth', 'username', 'password', 'openvpn_key_direction', 'openvpn_comp_lzo', 'openvpn_ping', 'openvpn_ping_restart', 'openvpn_handshake_timeout', 'openvpn_dns', 'openvpn_dialer_proxy' ],
 				anytls: [ 'password', 'sni', 'alpn', 'fingerprint', 'skip_cert_verify' ],
 				snell: [ 'password', 'version', 'obfs', 'obfs_param' ],
 				socks5: [ 'username', 'password', 'tls', 'sni', 'skip_cert_verify' ],
@@ -253,14 +262,20 @@ return view.extend({
 				congestion_control: _('拥塞控制'), udp_relay_mode: 'UDP Relay Mode', wireguard_private_key: _('私钥'),
 				wireguard_public_key: _('公钥'), wireguard_preshared_key: _('预共享密钥'), wireguard_ipv4: 'IPv4',
 				wireguard_ipv6: 'IPv6', wireguard_allowed_ips: 'Allowed IPs', wireguard_reserved: 'Reserved',
-				wireguard_mtu: 'MTU', wireguard_persistent_keepalive: _('保活间隔'), wireguard_dns: 'DNS', version: _('版本')
+				wireguard_mtu: 'MTU', wireguard_persistent_keepalive: _('保活间隔'), wireguard_dns: 'DNS', version: _('版本'),
+				masque_network: _('传输网络'), masque_uri: 'URI', masque_private_key: _('私钥'), masque_public_key: _('公钥'),
+				masque_ipv4: 'IPv4', masque_ipv6: 'IPv6', masque_ip_stack_mode: 'IP Stack', masque_handshake_timeout: _('握手超时'),
+				masque_mtu: 'MTU', masque_dns: 'DNS', openvpn_proto: _('传输协议'), openvpn_dev: _('设备类型'),
+				openvpn_auth: _('认证摘要'), openvpn_key_direction: 'Key Direction', openvpn_comp_lzo: 'Comp LZO',
+				openvpn_ping: 'Ping', openvpn_ping_restart: 'Ping Restart', openvpn_handshake_timeout: _('握手超时'),
+				openvpn_dns: 'DNS', openvpn_dialer_proxy: 'Dialer Proxy'
 			};
 			var fields = [ 'name', 'server', 'port' ].concat(protocolFields[node.kind] || [ 'username', 'password', 'tls', 'sni' ]);
 			var controls = {};
 			var fieldRows = fields.map(function(key) {
 				var checkbox = key === 'tls' || key === 'skip_cert_verify';
 				var tristate = key === 'reality_support_x25519mlkem768';
-				var number = [ 'port', 'alter_id', 'up_mbps', 'down_mbps', 'wireguard_mtu', 'wireguard_persistent_keepalive', 'version' ].indexOf(key) >= 0;
+				var number = [ 'port', 'alter_id', 'up_mbps', 'down_mbps', 'wireguard_mtu', 'wireguard_persistent_keepalive', 'masque_handshake_timeout', 'masque_mtu', 'openvpn_ping', 'openvpn_ping_restart', 'openvpn_handshake_timeout', 'version' ].indexOf(key) >= 0;
 				var secret = key === 'password' || key.indexOf('private_key') >= 0 || key.indexOf('preshared_key') >= 0;
 				var input;
 				if (tristate) {
@@ -428,7 +443,7 @@ return view.extend({
 					E('div', { 'class': 'tower-field' }, [ E('label', {}, [ _('名称') ]), nameInput ]),
 					E('div', { 'class': 'tower-field' }, [ E('label', {}, [ _('订阅链接') ]), urlInput ]),
 					E('div', { 'class': 'tower-field' }, [ E('label', {}, [ _('User-Agent') ]), uaSelect ]), addBtn
-				]) ])
+				]), addStatus ])
 			]),
 			E('details', { 'class': 'tower-disclosure' }, [
 				E('summary', {}, [ _('导入节点') ]),
