@@ -140,6 +140,8 @@ jobs:
         mkdir -p luci-theme-maofan/docs/images
         cp maofan/docs/images/*.jpg luci-theme-maofan/docs/images/
         rm -rf maofan
+        # luci-theme-lxinwrt 预编译的 htdocs 静态资源仅在 dist 分支
+        git clone --depth 1 -b dist https://github.com/52Lxcloud/luci-theme-lxinwrt
         git_clone https://github.com/sirpdboy/luci-app-advancedplus
         git_clone https://github.com/sirpdboy/luci-app-autotimeset
         git_clone https://github.com/gdy666/luci-app-lucky oplucky && mvdir oplucky
