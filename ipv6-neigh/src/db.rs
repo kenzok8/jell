@@ -2,11 +2,13 @@ use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hickory_proto::op::{
+use hickory_proto::Label;
+use hickory_proto::Name;
+use hickory_proto::rr::rdata::PTR as PtrRData;
+use hickory_proto::rr::{RData, Record, RecordSet, RecordType, TSigner};
+use hickory_proto::{
     Message, MessageType, OpCode, Query, ResponseCode, UpdateMessage, update_message,
 };
-use hickory_proto::rr::rdata::PTR as PtrRData;
-use hickory_proto::rr::{Label, Name, RData, Record, RecordSet, RecordType, TSigner};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -644,7 +646,7 @@ fn extract_hostname(name: &Name, zone: &Name) -> Option<String> {
         return None;
     }
 
-    let mut out = String::with_capacity(name.len());
+    let mut out = String::with_capacity(name.to_ascii().len());
     for (index, bytes) in name.iter().take(rel_labels).enumerate() {
         if index > 0 {
             out.push('.');

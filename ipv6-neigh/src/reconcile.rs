@@ -705,7 +705,7 @@ mod tests {
 
     #[tokio::test]
     async fn prune_renamed_skips_records_without_registered_new_key() {
-        use hickory_proto::rr::Name;
+        use hickory_proto::Name;
         use hickory_proto::rr::TSigner;
         use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
 

@@ -1,16 +1,16 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=hickory-dns
-PKG_VERSION:=2026.12.30~6cd05bb
+PKG_VERSION:=2027.01.01~be5399d
 PKG_RELEASE:=2
 
-HICKORY_COMMIT:=6cd05bbc600cee7bd98ea94a08c02ee84f1e4b66
+HICKORY_COMMIT:=be5399d41e7b123abcf1c6a43f88776db9cfbf1b
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
-PKG_SOURCE_URL:=https://codeload.github.com/hickory-dns/hickory-dns/tar.gz/6cd05bbc600cee7bd98ea94a08c02ee84f1e4b66?
-PKG_HASH:=034ce9286ee3e963f39cf7f7a3304059e9c9cb089dfaeb225e5c9f32a165071d
+PKG_SOURCE_URL:=https://codeload.github.com/hickory-dns/hickory-dns/tar.gz/be5399d41e7b123abcf1c6a43f88776db9cfbf1b?
+PKG_HASH:=5351c002714c1447a97f493d39db29e284e76b25a7a1a8befaa2fc7f2dd161cf
 
-PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-6cd05bbc600cee7bd98ea94a08c02ee84f1e4b66
+PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-be5399d41e7b123abcf1c6a43f88776db9cfbf1b
 
 # rust/host vs libstd-rust is added conditionally by rust-package.mk
 # (RUST_PKG_BUILD_DEPENDS) depending on the Rust toolchain selection.

@@ -14,7 +14,7 @@ use tokio::time;
 
 use clap::Parser;
 use cli::Cli;
-use hickory_proto::rr::Name;
+use hickory_proto::Name;
 use hickory_proto::rr::TSigner;
 use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
 use observer::{NeighbourEvent, Observer};
