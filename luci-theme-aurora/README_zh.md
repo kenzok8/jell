@@ -1,159 +1,108 @@
-<h4 align="right"><a href="README.md">English</a> | <strong>简体中文</strong></h4>
+<p align="right"><a href="README.md">English</a> · <strong>简体中文</strong></p>
+
+<br>
+
 <p align="center">
-    <img src="https://raw.githubusercontent.com/eamonxg/assets/master/aurora/logo/logo-lockup.png" width="360" alt="Aurora Theme"/>
+  <a href="https://openwrt.eamonxg.fun">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-lockup-dark.svg">
+      <img src=".github/assets/logo-lockup-light.svg" width="340" alt="Aurora">
+    </picture>
+  </a>
 </p>
-<p align="center"><strong>一款基于 Vite 和 Tailwind CSS 构建的现代 OpenWrt LuCI 主题。</strong></p>
-<h4 align="center">🏔️ 纯净 | 🦢 优雅 | 📱 响应式 | 🌗 深色/浅色模式 | ⚙️ 可配置 </h4>
+
+<p align="center">
+  🍃&nbsp;<strong>够轻。</strong> ⚡&nbsp;<strong>够快。</strong> 🦢&nbsp;<strong>好看。</strong> 💡&nbsp;<strong>更好用。</strong><br>
+  Aurora 面向 OpenWrt 打造的现代主题与实用插件仓库（Monorepo）。
+</p>
+
 <div align="center">
   <a href="https://openwrt.org"><img alt="OpenWrt" src="https://img.shields.io/badge/OpenWrt-%E2%89%A523.05-00B5E2?logo=openwrt&logoColor=white"></a>
-  <a href="https://www.google.com/chrome/"><img alt="Chrome" src="https://img.shields.io/badge/Chrome-%E2%89%A5111-4285F4?logo=googlechrome&logoColor=white"></a>
-  <a href="https://www.apple.com/safari/"><img alt="Safari" src="https://img.shields.io/badge/Safari-%E2%89%A516.4-000000?logo=safari&logoColor=white"></a>
-  <a href="https://www.mozilla.org/firefox/"><img alt="Firefox" src="https://img.shields.io/badge/Firefox-%E2%89%A5128-FF7139?logo=firefoxbrowser&logoColor=white"></a>
-  <a href="https://github.com/eamonxg/luci-theme-aurora/releases/latest"><img alt="GitHub release" src="https://img.shields.io/github/v/release/eamonxg/luci-theme-aurora"></a>
-  <a href="https://github.com/eamonxg/luci-theme-aurora/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/eamonxg/luci-theme-aurora/total"></a>
-  <a href="#加入贡献"><img alt="Contributors" src="https://img.shields.io/github/contributors/eamonxg/luci-theme-aurora?color=orange"></a>
-</div>
-
-<div align="center">
-  <img src="https://raw.githubusercontent.com/eamonxg/assets/master/aurora/preview/theme/multi-device-showcase.png" alt="Multi-Device Showcase" width="100%">
-</div>
-
-
-## 特性
-
-- **现代化**：内容优先的现代化 UI 设计，布局整洁，动画优雅。
-- **快且丝滑的导航体验**：在支持的浏览器上，切换页面时只更新内容、不整页刷新，切换起来丝滑流畅，加载速度大幅提升——实测页面切换中位数快约 67%（详见[路由文档](.dev/docs/router_zh.md#收益实测)）。这套无刷新切换的思路参考了 [luci-theme-footstrap](https://github.com/VizzleTF/luci-theme-footstrap)。
-- **移动端友好**：针对移动端的交互和显示进行了优化，适配手机和平板设备。
-- **主题切换**：内置主题切换器，支持在自动（跟随系统）、浅色和深色模式之间无缝切换。
-- **命令面板（⌘K）**：在顶栏一键搜索并跳转到任意页面。
-- **自定义背景**：为登录页和管理界面设置自己的壁纸。
-- **悬浮工具栏**：提供可点击的图标按钮，用于快速访问常用页面。
-- **可安装（PWA）**：内置 Web 应用清单（manifest）与应用图标，可将 LuCI 安装到主屏幕，像原生应用一样启动。
-- **高度可定制**：[luci-app-aurora-config](https://github.com/eamonxg/luci-app-aurora-config) 插件内置 5 套主题预设，并支持自定义浅色/深色色彩令牌、导航布局（侧边栏、Mega Menu、下拉菜单）、布局间距、字体排版、品牌标识、页面背景与悬浮工具栏；还内置主题商店，可浏览与分享整套主题。
-
-## 预览
-
-<div align="center">
-  <img src="https://raw.githubusercontent.com/eamonxg/assets/master/aurora/preview/theme/preview-demo.gif" alt="Theme Demo" width="100%">
-  <br>
-  <sub><strong>✨ 概览</strong> — 现代 UI 与优雅动效</sub>
+  <a href="https://openwrt.eamonxg.fun"><img alt="Package Feed" src="https://img.shields.io/badge/feed-openwrt.eamonxg.fun-10B981?logo=openwrt&logoColor=white"></a>
+  <a href="https://github.com/eamonxg/openwrt-aurora/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/eamonxg/openwrt-aurora/ci.yml?branch=main&logo=githubactions&logoColor=white&label=CI"></a>
+  <a href="https://github.com/eamonxg/openwrt-aurora/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/eamonxg/openwrt-aurora/total?logo=github&logoColor=white"></a>
+  <a href="#贡献者"><img alt="Contributors" src="https://img.shields.io/github/contributors/eamonxg/openwrt-aurora?color=orange&logo=githubsponsors&logoColor=white"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache%202.0-0EA5E9?logo=apache&logoColor=white"></a>
 </div>
 
 <br>
 
-<div align="center">
-  <img src="https://raw.githubusercontent.com/eamonxg/assets/master/aurora/preview/theme/dark-light-preview.png" alt="Dark and Light Preview" width="49%">
-  <img src="https://raw.githubusercontent.com/eamonxg/assets/master/aurora/preview/theme/mobile-preview.png" alt="Mobile Preview" width="49%">
-</div>
+## 软件包
 
-## 兼容性
+| 软件包 | 版本 | 简介 |
+| :--- | :---: | :--- |
+| [**`luci-app-aurora-config`**](applications/luci-app-aurora-config/README_zh.md) | [![app version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Feamonxg%2Fopenwrt-aurora%2Fmain%2Fapplications%2Fluci-app-aurora-config%2FMakefile&search=PKG_VERSION%3A%3D(%5B0-9.%5D%2B)&replace=v%241&label=app&color=10B981)](https://github.com/eamonxg/openwrt-aurora/releases) | 可视化配置工作台、品牌资源管理与在线预设商店 |
+| [**`luci-theme-aurora`**](themes/luci-theme-aurora/README_zh.md) | [![theme version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Feamonxg%2Fopenwrt-aurora%2Fmain%2Fthemes%2Fluci-theme-aurora%2FMakefile&search=PKG_VERSION%3A%3D(%5B0-9.%5D%2B)&replace=v%241&label=theme&color=0EA5E9)](https://github.com/eamonxg/openwrt-aurora/releases) | 支持多导航布局与高可定制特性的现代旗舰 LuCI 主题 |
+| [**`luci-theme-shadcn`**](themes/luci-theme-shadcn/README_zh.md) | [![theme version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Feamonxg%2Fopenwrt-aurora%2Fmain%2Fthemes%2Fluci-theme-shadcn%2FMakefile&search=PKG_VERSION%3A%3D(%5B0-9.%5D%2B)&replace=v%241&label=theme&color=52525B)](https://github.com/eamonxg/openwrt-aurora/releases) | 基于 `shadcn/ui` 设计语言的极简侧边栏 LuCI 主题 |
+| [**`luci-mod-dashboard`**](https://github.com/eamonxg/luci/tree/network-topology/modules/luci-mod-dashboard) | [![feed](https://img.shields.io/badge/mod-openwrt%2Fluci-0EA5E9)](https://openwrt.eamonxg.fun) | 在 [`openwrt/luci`](https://github.com/openwrt/luci/tree/master/modules/luci-mod-dashboard) 上游维护的现代 LuCI 仪表盘，含实时图表与网络拓扑 |
 
-- **OpenWrt**：需要 OpenWrt 23.05.0 或更高版本，因为本主题使用了 ucode 模板和 LuCI JavaScript APIs。
-- **浏览器**：基于 **TailwindCSS v4** 构建。兼容以下现代浏览器：
-  - **Chrome/Edge 111+** _(2023 年 3 月发布)_
-  - **Safari 16.4+** _(2023 年 3 月发布)_
-  - **Firefox 128+** _(2024 年 7 月发布)_
-  - _可选增强，非必需：_ 页面间的同文档导航（点菜单不整页刷新）在支持的浏览器上使用 [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API)——Chrome/Edge 105+、Safari 26.2+、Firefox 147+；不支持的浏览器自动保持传统整页跳转，功能不受影响。
+## 为速度而生
 
-## 安装
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/speed-zh-dark.svg">
+    <img src=".github/assets/speed-zh-light.svg" width="840" alt="后台操作有多快？真机实测对比 OpenWrt 官方默认主题">
+  </picture>
+</p>
 
-以下命令均在路由器本机执行（例如通过 SSH 会话）。
+- **点菜单不闪白屏，切页最高快 5.3 倍** —— 点左侧菜单时只刷新中间内容区、不再整页重刷（鼠标悬停还会提前预热，老浏览器自动兼容），连点 10 次菜单传输的数据量最高省掉 **`90%`**，再也不会每次点击都卡顿闪屏。
+- **打开网址就能输密码，刷新不跳动** —— 登录输入框直接随首屏渲染出来，不用像官方默认主题那样苦等脚本加载完再弹窗（`IPQ60xx` 从 `569 ms` 缩到 **`170–194 ms`**，`MT7981` 从 `670 ms` 缩到 **`97–127 ms`**，`x86 N100` 仅 **`46–48 ms`**）；按 `F5` 刷新页面时菜单栏也会瞬间保持原位。
+- **ARM 硬路由与 x86 软路由全覆盖，切走自动省电** —— 在高通 `IPQ60xx` 与联发科 `MT7981` 家用硬路由上切页快 **`4.5×–5.3×`**（实时监控页快达 **`10.9 倍`**），在 `Intel x86 N100` 上也能提速 **`1.4×–1.6×`**；切到别的浏览器标签页时会自动暂停后台刷新、不占路由器 CPU。
 
-### 通过 eamonxg 软件源
+## 轻量化设计
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/footprint-zh-dark.svg">
+    <img src=".github/assets/footprint-zh-light.svg" width="840" alt="包体积瘦身与 CPU / 内存收益 — 对比 GitHub Releases 旧版与新版 .apk 编译包及端侧实测">
+  </picture>
+</p>
+
+- **编译包直降 74%，16 MB 老路由也能装** —— 彻底去掉旧版体积臃肿的 Tailwind 样式框架、内置大字体与笨重第三方配色库，3 个 `.apk` 编译包合计从 `828 KiB` 缩减到 **`213 KiB`（−74.3%，其中 `shadcn` 降 `88.8%`、`aurora` 降 `66.4%`）**，解压总计仅 **`704 KiB`（−54.0%）**，核心样式文件瘦身 **`50%–52%`**。
+- **路由器与浏览器双端更省 CPU 和内存** —— 无刷新切页消除重复 CGI 渲染，连切 14 页路由器核心进程 CPU 累计耗时直降 **`88%`**（`IPQ60xx` 硬路由实测 `8.61 s → 1.03 s`，`x86 N100` 降 `72%–74%`）；精简原生 CSS 与零依赖色彩引擎让移动端 4× 限速下样式与布局 CPU 降 **`29%–33%`**、登录页浏览器内存最多省 **`17 MiB`**，页面 JS 堆降 **`36%`**（`6.09 → 3.89–3.92 MiB`）且连续切页 30 次平稳无泄漏。
+- **用到才加载，开机更轻快** —— 把 `⌘K` 全局搜索面板拆成按需加载，不按快捷键就不占首屏加载时间，同时精简了后台模板和 `rpcd` 配置脚本。
+
+## 快速开始
+
+**路由器一键安装**（OpenWrt `≥ 23.05`，自动适配 `opkg` / `apk`）：
 
 ```sh
 wget -qO- https://openwrt.eamonxg.fun/install.sh | sh
 ```
 
-这就是全部安装步骤——脚本会添加软件源，并安装您从列表中勾选的软件包。之后用常规命令升级即可：`apk update && apk upgrade luci-theme-aurora`，或 `opkg update && opkg upgrade luci-theme-aurora`。详细信息见 [openwrt.eamonxg.fun](https://openwrt.eamonxg.fun/)。
-
-> **apk**：若此前是从下载的 `.apk` 文件安装的，该文件会把软件包钉死在 `/etc/apk/world` 里，此后 `apk upgrade` 会静默地什么都不做——报告成功，版本却没变。执行一次 `apk add luci-theme-aurora`（只写包名，不带路径）即可解除。上面的脚本已自动处理这一步。
-
-### 通过 GitHub Release
-
-OpenWrt 25.12+ 和 Snapshot 版本使用 `apk`；其他版本使用 `opkg`：
-
-> **提示**：您可以运行 `opkg --version` 或 `apk --version` 来确认您的包管理器。如果有输出内容（而非 "not found"），那就是您的包管理器。
+**接入 OpenWrt 源码编译**（已内置生产构建产物，编译主机无需安装 Node.js）：
 
 ```sh
-cd /tmp
-
-# opkg
-uclient-fetch -O luci-theme-aurora.ipk https://github.com/eamonxg/luci-theme-aurora/releases/latest/download/luci-theme-aurora_1.4.0-r20260920_all.ipk
-opkg install luci-theme-aurora.ipk
-
-# apk
-uclient-fetch -O luci-theme-aurora.apk https://github.com/eamonxg/luci-theme-aurora/releases/latest/download/luci-theme-aurora-1.4.0-r20260920.apk
-apk add --allow-untrusted luci-theme-aurora.apk
-```
-
-## 从源码构建
-
-使用 OpenWrt 构建系统自行编译。主机前置条件见 [Build system setup](https://openwrt.org/docs/guide-developer/toolchain/install-buildsystem)。产物位于 `bin/packages/<arch>/base/`（例如 `bin/packages/x86_64/base/luci-theme-aurora_*_all.ipk`），拷贝到路由器后按上文方式安装即可。
-
-### 通过完整源码或 SDK
-
-准备环境——克隆完整源码：
-
-```sh
-# 完整源码——openwrt-24.10 分支构建 .ipk，main 分支构建 .apk
-git clone https://github.com/openwrt/openwrt.git
-cd openwrt
-git checkout openwrt-24.10
-```
-
-或 [预编译 SDK](https://openwrt.org/docs/guide-developer/toolchain/using_the_sdk)（更快，省去编译工具链）。从 [downloads.openwrt.org](https://downloads.openwrt.org) 下载与目标匹配的压缩包，下载页面按 Release 和 Snapshot 分类——Release 24.10.x 及以下构建 `.ipk`；Release 25.12+ 和 Snapshot 构建 `.apk`（文件名、架构、压缩格式因目标而异）：
-
-```sh
-wget <从 downloads.openwrt.org 获取的 SDK 压缩包地址>
-tar -xf openwrt-sdk-*.tar.*
-cd openwrt-sdk-*/
-```
-
-然后在该目录下：
-
-```sh
-# 加入本软件包并安装 feeds（提供 luci-base）
-git clone https://github.com/eamonxg/luci-theme-aurora.git package/luci-theme-aurora
+echo 'src-git aurora https://github.com/eamonxg/openwrt-aurora.git' >> feeds.conf.default  # （若存在 feeds.conf 则追加至 feeds.conf）
 ./scripts/feeds update -a
-./scripts/feeds install -a
-
-# 在 menuconfig 中勾选主题：LuCI → Themes → luci-theme-aurora
-make menuconfig
-
-# 用 SDK 时跳过这两行——它已自带编译好的工具链
-make tools/install -j$(nproc)
-make toolchain/install -j$(nproc)
-
-make package/luci-theme-aurora/compile -j$(nproc) V=s
+./scripts/feeds install -a -p aurora                  # 全量引入源内所有包（含依赖），或：
+./scripts/feeds install -p aurora <包名>              # 仅按需引入单个指定包（含依赖）
 ```
 
-## 加入贡献
+## 致谢
 
-Aurora 使用 **Vite** 与现代前端工具链构建，并尝试将 AI 融入开发全链路。详见[开发文档](.dev/docs/DEVELOPMENT_zh.md)。欢迎提交建议或 PR。
+| 类别 | 上游项目与灵感来源 |
+| :--- | :--- |
+| **OpenWrt & LuCI** | [OpenWrt](https://github.com/openwrt/openwrt) · [LuCI](https://github.com/openwrt/luci)（[`bootstrap`](https://github.com/openwrt/luci/tree/master/themes/luci-theme-bootstrap)、[`material`](https://github.com/openwrt/luci/tree/master/themes/luci-theme-material)、[`footstrap`](https://github.com/openwrt/luci/tree/master/themes/luci-theme-footstrap)）—— SDK 构建基座、布局模式与客户端无刷新路由思路 |
+| **设计灵感** | [shadcn/ui](https://github.com/shadcn-ui/ui) · [Apple](https://www.apple.com/) · [Vercel](https://vercel.com/) · [Linear](https://linear.app/) —— 界面视觉、布局与色彩系统灵感 |
+| **图标与字体** | [Tabler Icons](https://tabler.io/icons) · [Lucide](https://github.com/lucide-icons/lucide) · [Fontsource](https://fontsource.org/) · [Geist](https://github.com/vercel/geist-font) · [Shantell Sans](https://github.com/arrowtype/shantell-sans) —— 界面图标集与按需网络字体源 |
+| **工具链与托管** | [Vite](https://vite.dev/) · [LightningCSS](https://lightningcss.dev/) · [Cloudflare Workers](https://workers.cloudflare.com/) —— 前端构建管线与边缘服务基础设施 |
 
-感谢这些出色的贡献者：
+## 贡献者
 
-<!-- contributors:start -->
-<table>
-  <tbody>
-    <tr>
-      <td align="center" valign="top" width="14.29%"><a href="https://github.com/eamonxg"><img src="https://avatars.githubusercontent.com/u/114069097?v=4&s=160" width="80px;" alt="eamonxg"/><br /><sub><b>eamonxg</b></sub></a></td>
-      <td align="center" valign="top" width="14.29%"><a href="https://github.com/cjayacopra"><img src="https://avatars.githubusercontent.com/u/83209495?v=4&s=160" width="80px;" alt="cjayacopra"/><br /><sub><b>cjayacopra</b></sub></a></td>
-      <td align="center" valign="top" width="14.29%"><a href="https://github.com/chillykidd"><img src="https://avatars.githubusercontent.com/u/197483577?v=4&s=160" width="80px;" alt="chillykidd"/><br /><sub><b>chillykidd</b></sub></a></td>
-    </tr>
-  </tbody>
-</table>
-<!-- contributors:end -->
+<p align="center">
+  <a href="https://github.com/eamonxg/openwrt-aurora/graphs/contributors">
+    <img src=".github/assets/contributors.svg" alt="Contributors">
+  </a>
+</p>
 
-## 许可与致谢
+<br>
 
-[Apache 2.0](LICENSE)。致谢：
+<p align="center">
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-0EA5E9?logo=apache&logoColor=white"></a>
+  <a href="AGENTS.md"><img alt="开发与贡献规范" src="https://img.shields.io/badge/Contributing-Guide-10B981?logo=github&logoColor=white"></a>
+</p>
 
-- [luci-theme-bootstrap](https://github.com/openwrt/luci/tree/master/themes/luci-theme-bootstrap)
-- [luci-theme-footstrap](https://github.com/VizzleTF/luci-theme-footstrap) — 一个自带客户端路由的 LuCI 主题。Aurora 的同文档导航借鉴了它的部分思路，并改用 Navigation API 实现——见[路由文档](.dev/docs/router_zh.md)
-- [Vite](https://vitejs.dev/)
-- [Tailwind CSS](https://tailwindcss.com/)
-- [Tabler Icons](https://tabler.io/icons) — 界面图标集
-- [Claude Code](https://claude.ai/code)
-- [Apple](https://www.apple.com/) 和 [Vercel](https://vercel.com/) — 设计灵感
+<p align="center">
+  <sub>基于 <a href="LICENSE">Apache-2.0 协议</a> 开源 · 由 <a href="https://github.com/eamonxg/openwrt-aurora/graphs/contributors">openwrt-aurora 贡献者</a> 共同维护。</sub>
+</p>

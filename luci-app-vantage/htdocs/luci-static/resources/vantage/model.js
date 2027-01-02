@@ -35,6 +35,7 @@ var MAX_LINES = 4;
 /* the paired access points (vantage.collector report), cut to the
    collector's own caps: the page never trusts a reply to be smaller */
 var MAX_APS = 16, MAX_AP_SSIDS = 16, MAX_AP_STATIONS = 256, MAX_REMOTE_STATIONS = 1024, MAX_AP_WIRED = 128, MAX_AP_OWN = 64;
+var AP_FRESH_S = 25;  /* fetch interval plus timeout */
 var MAX_AP_MOVES = 64, AP_MOVE_WINDOW_S = 1800, AP_BOUNCE_WINDOW_S = 300, AP_BOUNCE_MIN = 3;
 var AP_ID = /^[0-9a-f]{16}$/;
 /* luci.vantage.pair's rule for the name given at pairing */
@@ -50,6 +51,7 @@ var AP_IFNAME = /^[A-Za-z0-9_.-]{1,15}$/;
 /* hwmon chips that measure the processor (luci.vantage thermal) */
 var CPU_CHIP = /^(?:coretemp|k8temp|k10temp|zenpower|cpu)/i;
 /* lingering FDB hold past Linux's 300 s ageing, and rounding/RPC skew (#406) */
+var RETRY_FRAMES = 20, RETRY_GONE_MS = 60 * 1000;   /* keepRetries */
 var AP_FDB_HOLD_MS = 6 * 60 * 1000;
 var AP_FDB_SLACK_MS = 2000;
 
@@ -629,19 +631,22 @@ return baseclass.extend({
 	   carries it, so that rates() starts a host over where that clock
 	   went back (the router started again) */
 	trafficHosts: function(reply) {
-		var r = obj(reply), counters = Object.create(null);
+		var r = obj(reply), counters = Object.create(null), conns = Object.create(null);
 		if (!finite(r.at) || !Array.isArray(r.hosts)) return null;
 		r.hosts.slice(0, MAX_TRAFFIC_HOSTS).forEach(function(h) {
 			h = obj(h);
 			var mac = typeof h.mac === 'string' ? names.normMac(h.mac) : null;
-			if (mac && !own(counters, mac) && finite(h.rx) && finite(h.tx) && h.rx >= 0 && h.tx >= 0) counters[mac] = { rx: h.rx, tx: h.tx, at: r.at };
+			if (mac && !own(counters, mac) && finite(h.rx) && finite(h.tx) && h.rx >= 0 && h.tx >= 0) {
+				counters[mac] = { rx: h.rx, tx: h.tx, at: r.at };
+				if (finite(h.conns) && h.conns >= 0 && h.conns <= 16384 && h.conns % 1 === 0) conns[mac] = h.conns;
+			}
 		});
 		var n = function(v) { return finite(v) && v > 0 ? Math.floor(v) : 0; };
 		return {
 			at: r.at, every: finite(r.every) && r.every >= 1000 ? r.every : 5000,
 			acct: r.acct === true ? true : r.acct === false ? false : null,
 			partial: r.partial === 'entries' || r.partial === 'time' ? r.partial : false,
-			hw: n(r.hw), zeroed: n(r.zeroed), counters: counters
+			hw: n(r.hw), zeroed: n(r.zeroed), counters: counters, conns: conns
 		};
 	},
 
@@ -1148,17 +1153,157 @@ return baseclass.extend({
 		return out;
 	},
 
-	/* luci.vantage survey [ { mhz, noise } ] -> the noise floor (dBm) on
+	/* luci.vantage survey [ { mhz, noise?, active?, busy?, tx?, rx?, ext_busy? } ]
+	   -> the entry on mhz, or null */
+	surveyEntry: function(entries, mhz) {
+		if (!mhz) return null;
+		return arr(entries).filter(function(x) { return x && num(x.mhz) === mhz; })[0] || null;
+	},
+
+	/* luci.vantage survey's entries -> the noise floor (dBm) on
 	   the channel at mhz, or null. A signed byte, as nl80211 carries it;
 	   rpcd's iwinfo survey (1.0.19) gave some drivers' as an unsigned one
 	   (ath12k: 146 for -110 dBm); 0 when the driver has none */
 	surveyNoise: function(entries, mhz) {
-		if (!mhz) return null;
-		var e = arr(entries).filter(function(x) { return x && num(x.mhz) === mhz; })[0];
+		var e = this.surveyEntry(entries, mhz);
 		var v = e ? num(e.noise) : 0;
 		if (!v || v % 1) return null;
 		if (v > 127 && v < 256) v -= 256;
 		return v < 0 && v >= -128 ? v : null;
+	},
+
+	/* Two survey timing samples on the same channel ->
+	   { busy, tx, rx, other, free, extBusy } (percentages 0..100), or null
+	   when active time did not advance or counters wrapped/reset. */
+	airtimeDelta: function(prev, cur) {
+		if (!prev || !cur || !num(cur.mhz) || num(prev.mhz) !== num(cur.mhz)) return null;
+		if (!finite(prev.active) || !finite(cur.active) || cur.active <= prev.active) return null;
+		var da = cur.active - prev.active;
+		function diff(k) {
+			if (!finite(prev[k]) || !finite(cur[k])) return null;
+			return cur[k] >= prev[k] ? cur[k] - prev[k] : -1;
+		}
+		var db = diff('busy'), dt = diff('tx'), dr = diff('rx'), de = diff('ext_busy');
+		if (db === -1 || dt === -1 || dr === -1 || de === -1) return null;
+		if (db == null && dt == null && dr == null) return null;
+		var tx = dt != null ? Math.min(100, Math.max(0, dt / da * 100)) : null;
+		var rx = dr != null ? Math.min(100, Math.max(0, dr / da * 100)) : null;
+		if (tx != null && rx != null && tx + rx > 100) {
+			var scale = 100 / (tx + rx);
+			tx *= scale;
+			rx *= scale;
+		}
+		var own = (tx || 0) + (rx || 0);
+		var busyRaw = db != null ? Math.min(100, Math.max(0, db / da * 100)) : Math.min(100, own);
+		var busy = Math.min(100, Math.max(busyRaw, own));
+		var other = (tx != null || rx != null) ? Math.max(0, busy - own) : null;
+		var free = Math.max(0, 100 - busy);
+		var extBusy = de != null ? Math.min(100, Math.max(0, de / da * 100)) : null;
+		return { busy: busy, tx: tx, rx: rx, other: other, free: free, extBusy: extBusy };
+	},
+
+	/* each radio's survey counters on the channel it is on */
+	surveySamples: function(raw) {
+		raw = raw || {};
+		var self = this, wifiDevs = obj(raw.wifi), iw = obj(raw.iwinfo), hstat = obj(raw.hapdStatus), out = Object.create(null);
+		Object.keys(wifiDevs).forEach(function(rname) {
+			var r = obj(wifiDevs[rname]), cfg = obj(r.config), rIw = obj(r.iwinfo);
+			var ifs = arr(r.interfaces).filter(function(i) { return i && typeof i === 'object'; });
+			var firstIf = ifs.filter(function(i) { return i.ifname && own(iw, i.ifname); })[0];
+			var info0 = firstIf ? obj(iw[firstIf.ifname]) : {};
+			var band = wifi.bandKey(cfg.band, info0.frequency || rIw.frequency);
+			var chan = num(info0.channel || rIw.channel || cfg.channel) || null;
+			var svIf = ifs.filter(function(i) { return i.ifname && raw.survey && own(raw.survey, i.ifname); })[0];
+			if (!svIf) return;
+			var stIf = ifs.filter(function(i) { return i.ifname && own(hstat, i.ifname) && num(obj(hstat[i.ifname]).freq) > 0; })[0];
+			var stFreq = stIf ? num(obj(hstat[stIf.ifname]).freq) : 0;
+			var iwFreq = num(info0.frequency || rIw.frequency) || 0;
+			var limits = wifi.BANDS[band];
+			var inBand = function(f) { return limits && f >= limits.lo && f <= limits.hi; };
+			var fromChannel = wifi.chanFreq(band, chan);
+			var freq = inBand(iwFreq) ? iwFreq : inBand(stFreq) ? stFreq : inBand(fromChannel) ? fromChannel : null;
+			var mhz = (inBand(stFreq) ? stFreq : 0) || freq || 0;
+			var e = self.surveyEntry(raw.survey[svIf.ifname], mhz);
+			if (e && finite(e.active) && e.active > 0) {
+				out[rname] = {
+					mhz: mhz, active: e.active,
+					busy: finite(e.busy) ? e.busy : null,
+					tx: finite(e.tx) ? e.tx : null,
+					rx: finite(e.rx) ? e.rx : null,
+					ext_busy: finite(e.ext_busy) ? e.ext_busy : null
+				};
+			}
+		});
+		return out;
+	},
+
+	/* st.surveyLast/Prev: each radio's two latest readings. They move on
+	   with a new reading only (Low-power router repeats one between its
+	   slow polls), and stand over a failed call: gone with the radio */
+	keepSurvey: function(st, raw) {
+		var cur = this.surveySamples(raw), known = obj(raw.wifi);
+		if (raw.wifi) Object.keys(st.surveyLast).forEach(function(id) {
+			if (!own(known, id)) { delete st.surveyLast[id]; delete st.surveyPrev[id]; }
+		});
+		Object.keys(cur).forEach(function(id) {
+			var c = cur[id], last = st.surveyLast[id];
+			if (last && last.mhz === c.mhz && c.active === last.active) return;
+			if (last && last.mhz === c.mhz && c.active > last.active) st.surveyPrev[id] = last;
+			else delete st.surveyPrev[id];
+			st.surveyLast[id] = c;
+		});
+	},
+
+	/* st.staRetryLast/Prev: where a client's recent frames are counted
+	   from. They move on once RETRY_FRAMES were sent, so a quiet poll keeps
+	   the last window instead of falling back to the lifetime counters. A
+	   new association starts over; a client missing for a minute is gone,
+	   one missing for a failed call is not */
+	keepRetries: function(st, raw, now) {
+		var cur = this.stationRetryCounters(raw);
+		Object.keys(st.staRetryLast).forEach(function(mac) {
+			if (!cur[mac] && !(now - st.staRetryLast[mac].seen < RETRY_GONE_MS)) { delete st.staRetryLast[mac]; delete st.staRetryPrev[mac]; }
+		});
+		Object.keys(cur).forEach(function(mac) {
+			var c = cur[mac], last = st.staRetryLast[mac];
+			c.seen = now;
+			if (!last || last.src !== c.src || c.txPackets < last.txPackets || c.txRetries < last.txRetries || c.txFailed < last.txFailed ||
+			    (last.connected != null && c.connected != null && c.connected < last.connected)) {
+				delete st.staRetryPrev[mac];
+				st.staRetryLast[mac] = c;
+			}
+			else if (c.txPackets - last.txPackets + c.txFailed - last.txFailed >= RETRY_FRAMES) {
+				st.staRetryPrev[mac] = last;
+				st.staRetryLast[mac] = c;
+			}
+			else { last.seen = now; last.connected = c.connected; }
+		});
+	},
+
+	/* each station's delivery counters, as its driver counts them */
+	stationRetryCounters: function(raw) {
+		raw = raw || {};
+		var assoc = obj(raw.assoc), out = Object.create(null);
+		Object.keys(assoc).forEach(function(ifn) {
+			arr(assoc[ifn]).forEach(function(s) {
+				var mac = s && names.normMac(s.mac);
+				if (!mac) return;
+				var tx = obj(s.tx);
+				out[mac] = {
+					src: ifn,
+					connected: finite(s.connected_time) ? s.connected_time : null,
+					txPackets: num(tx.packets),
+					txRetries: num(tx.retries),
+					txFailed: num(tx.failed)
+				};
+			});
+		});
+		return out;
+	},
+
+	/* 5 GHz DFS channels (UNII-2A / UNII-2C: 52..144) */
+	isDfsChannel: function(band, chan) {
+		return band === '5g' && finite(chan) && chan >= 52 && chan <= 144;
 	},
 
 	/* --------------------------------------------- paired access points */
@@ -1240,7 +1385,7 @@ return baseclass.extend({
 				var nodeOf = Object.create(null), seen = Object.create(null);
 				/* Older APs did not flag capped reports. The collector can
 				   hold its last answer past a fetch interval + timeout (10 + 15 s). */
-				var stale = !!x.error || a.age == null || a.age > 25;
+				var stale = !!x.error || a.age == null || a.age > AP_FRESH_S;
 				if (rep.wiredIncomplete === true || stale || arr(rep.wired).length >= MAX_AP_WIRED)
 					a.wiredIncomplete = true;
 				if (rep.incomplete === true || stale ||
@@ -1309,6 +1454,62 @@ return baseclass.extend({
 			out.push(a);
 		});
 		return out;
+	},
+
+	/* A cached collector answer's age field stands still. Include the
+	   time since the browser received it. In Low-power mode the page asks
+	   every 30 s only: a report stands until the next one is due, or each
+	   would read as stale for part of every round. */
+	apCurrent: function(a, sample, now, wired) {
+		return !!(a && a.state === 'ok' && !(wired ? a.wiredIncomplete : a.incomplete) &&
+			sample && finite(sample.time) && now >= sample.time && now - sample.time <= AP_FRESH_S * 1000 + num(sample.keep));
+	},
+
+	/* Only the bounds of each current association's usable readings.
+	   The readings themselves are already in clientHist. A new page,
+	   gap, reassociation or radio change cuts off the older history. */
+	signalRuns: function(previous, m, live) {
+		var self = this, runs = Object.create(null), radios = Object.create(null), sources = Object.create(null);
+		var fresh = Object.create(null), owners = Object.create(null), reported = Object.create(null), reporting = 0;
+		live.aps.forEach(function(a) {
+			if (self.apCurrent(a, live.samples[a.id], live.now)) { fresh[a.id] = true; reporting++; }
+			if (a.mac) owners[a.mac] = true;
+			a.macs.forEach(function(mac) { owners[mac] = true; });
+			a.sta.forEach(function(s) { reported[s.mac] = true; });
+		});
+		m.radios.forEach(function(r) { if (r.up && !r.disabled && !r.pending) radios[r.id] = r; });
+		m.ssids.forEach(function(s) {
+			var r = radios[s.radio];
+			if (!s.ifname || s.mode !== 'ap' || !s.up || !r) return;
+			sources[s.ifname] = own(sources, s.ifname) ? null : JSON.stringify([ s.ifname, s.bssid, r.channel ]);
+		});
+		m.clients.forEach(function(c) {
+			var mac = c.mac, ap = c.ap, old = previous && previous.runs[mac];
+			var sample = ap && live.samples[ap.id], t = ap ? sample && sample.chart : live.at;
+			var group = ap ? ap.id + ':' + ap.node : 'local:' + c.radio;
+			var source = ap ? JSON.stringify([ ap.bssid, ap.channel ]) : sources[c.ifname];
+			var rate = ap ? ap.rate : live.rates[mac];
+			var ambiguous = own(runs, mac) || !c.band || (ap ? !ap.node || (ap.also && ap.also.length) : !source || reported[mac]);
+			/* A delayed report after a move can predate the latest point
+			   in clientHist. It cannot start a window on the new radio. */
+			var h = live.history[mac], tail = h && h[h.length - 1];
+			var overlap = tail && (tail[0] > t || (tail[0] === t && finite(c.signal) && tail[1] !== -c.signal));
+			/* Connected time is in whole seconds. A young association can
+			   replace an even younger one between two full readings. */
+			var rejoined = old && finite(c.connected) && ((finite(old.connected) && c.connected < old.connected) ||
+				(c.connected + 1) * 1000 < t - old.at);
+			var measured = ap || (old && old.source === source && !rejoined && !old.bytesMissing && !c.bytesMissing);
+			var active = c.inactive == null ? measured && rate && (rate.rx > 0 || rate.tx > 0) : c.inactive >= 0 && c.inactive < 10000;
+			var reason = ambiguous ? 'ambiguous' : (overlap || (ap ? !fresh[ap.id] : live.missing)) ? 'partial' :
+				!active || !c.authorized ? 'inactive' : !(finite(c.signal) && c.signal >= -120 && c.signal <= -1) ? 'missing' : null;
+			var same = !reason && old && !old.reason && !rejoined && t >= old.at && t - old.at <= live.gap &&
+				old.group === group && old.source === source && old.band === c.band && old.vlan === c.vlanIf &&
+				old.connected != null && c.connected != null;
+			runs[mac] = { group: group, remote: !!ap, source: source, band: c.band, vlan: c.vlanIf, connected: c.connected,
+				at: t, since: same ? old.since : t, reason: reason, rejoined: rejoined,
+				bytesMissing: c.bytesMissing, skip: c.peer || owners[mac] };
+		});
+		return { runs: runs, reporting: reporting, total: m.accessPoints.length };
 	},
 
 	/* Inferred paired-AP association moves from vantage.collector report
@@ -1802,8 +2003,20 @@ return baseclass.extend({
 			var inBand = function(f) { return limits && f >= limits.lo && f <= limits.hi; };
 			var fromChannel = wifi.chanFreq(band, chan);
 			var freq = inBand(iwFreq) ? iwFreq : inBand(stFreq) ? stFreq : inBand(fromChannel) ? fromChannel : null;
-			var svNoise = svIf ? self.surveyNoise(raw.survey[svIf.ifname], (inBand(stFreq) ? stFreq : 0) || freq || 0) : null;
+			var svMhz = (inBand(stFreq) ? stFreq : 0) || freq || 0;
+			var svEntry = svIf ? self.surveyEntry(raw.survey[svIf.ifname], svMhz) : null;
+			var svNoise = svIf ? self.surveyNoise(raw.survey[svIf.ifname], svMhz) : null;
 			var noiseRaw = svNoise != null ? svNoise : (finite(info0.noise) ? info0.noise : (finite(rIw.noise) ? rIw.noise : null));
+			var svSample = svEntry && finite(svEntry.active) && svEntry.active > 0 ? {
+				mhz: svMhz, active: svEntry.active,
+				busy: finite(svEntry.busy) ? svEntry.busy : null,
+				tx: finite(svEntry.tx) ? svEntry.tx : null,
+				rx: finite(svEntry.rx) ? svEntry.rx : null,
+				ext_busy: finite(svEntry.ext_busy) ? svEntry.ext_busy : null
+			} : null;
+			var svPrev = raw.surveyPrev && own(raw.surveyPrev, rname) ? raw.surveyPrev[rname] : null;
+			var airtimeDetail = svSample ? self.airtimeDelta(svPrev, svSample) : null;
+			var cfgChan = cfg.channel !== 'auto' && finite(+cfg.channel) && +cfg.channel > 0 ? +cfg.channel : null;
 			var radio = {
 				id: rname,
 				band: band,
@@ -1825,7 +2038,9 @@ return baseclass.extend({
 				noiseRaw: noiseRaw,
 				country: cfg.country || rIw.country || null,
 				hwmodes: arr(rIw.hwmodes || info0.hwmodes).join('/'),
-				airtime: null,
+				airtime: airtimeDetail && airtimeDetail.busy != null ? airtimeDetail.busy : null,
+				airtimeDetail: airtimeDetail,
+				dfs: null,
 				ifnames: [],
 				ssids: [],
 				clients: 0,
@@ -1833,6 +2048,7 @@ return baseclass.extend({
 			};
 			radio.spectrum = wifi.spectrum(band, chan, radio.centre, radio.width, radio.htmode);
 
+			var dfsActive = false, dfsTime = 0, dfsLeft = 0;
 			ifs.forEach(function(i) {
 				var ic = obj(i.config), ifname = typeof i.ifname === 'string' ? i.ifname : null;
 				/* luci.vantage wireless has no iwinfo part: the view's
@@ -1844,8 +2060,15 @@ return baseclass.extend({
 				var st = ifname ? obj(hstat[ifname]) : {};
 				var stText = function(v) { return typeof v === 'string' ? v : ''; };
 				var air = obj(st.airtime);
-				if (num(air.time) > 0 || num(air.utilization) > 0)
+				/* the details split the survey's figure: the card shows the same one */
+				if (!airtimeDetail && (num(air.time) > 0 || num(air.utilization) > 0))
 					radio.airtime = Math.max(radio.airtime || 0, Math.min(100, num(air.utilization) / 2.55));
+				var dfs = obj(st.dfs);
+				if (st.status === 'DFS' || dfs.cac_active === true) {
+					dfsActive = true;
+					dfsTime = Math.max(dfsTime, num(dfs.cac_seconds));
+					dfsLeft = Math.max(dfsLeft, num(dfs.cac_seconds_left));
+				}
 				var ss = {
 					id: ifname || (rname + ':' + (i.section || ssids.length)),
 					ifname: ifname,
@@ -1868,8 +2091,33 @@ return baseclass.extend({
 				radio.ssids.push(ss.id);
 				ssids.push(ss);
 			});
+			/* a radio that is also a client follows its upstream's channel */
+			var follows = ifs.some(function(i) { var ic = obj(i.config); return ic.mode === 'sta' && ic.disabled !== true && ic.disabled !== '1'; });
+			var radarFallback = !dfsActive && !follows && radio.up && cfgChan != null && chan != null &&
+				self.isDfsChannel(band, cfgChan) && chan !== cfgChan;
+			if (dfsActive || radarFallback) {
+				radio.dfs = {
+					active: dfsActive,
+					time: dfsTime,
+					left: dfsLeft,
+					radarFallback: radarFallback,
+					configuredChannel: cfgChan
+				};
+			}
 			radios.push(radio);
 		});
+
+		/* An MLO network is one interface that netifd lists under each of
+		   its radios (#425): an entry per radio, with the same id. Its
+		   stations are read once (ssidIfs), and nothing says which of the
+		   radios they use */
+		var ssidIfs = [], radiosOf = Object.create(null);
+		ssids.forEach(function(ss) {
+			if (!ss.ifname) return;
+			if (!radiosOf[ss.ifname]) { radiosOf[ss.ifname] = []; ssidIfs.push(ss); }
+			if (radiosOf[ss.ifname].indexOf(ss.radio) < 0) radiosOf[ss.ifname].push(ss.radio);
+		});
+		ssids.forEach(function(ss) { ss.mlo = !!ss.ifname && radiosOf[ss.ifname].length > 1; });
 
 		var kernel = Array.isArray(raw.routes) ? raw.routes : null;
 		var uplink = this.resolveUplink(raw.ifaces, devs, wlNames, null, kernel);
@@ -1935,8 +2183,8 @@ return baseclass.extend({
 
 		/* mDNS names only where they are unambiguous across all stations */
 		var everyone = [], apSta = Object.create(null);
-		ssids.forEach(function(ss) {
-			if (ss.ifname) stationsOf(ss).forEach(function(e) {
+		ssidIfs.forEach(function(ss) {
+			stationsOf(ss).forEach(function(e) {
 				var s = e.s, mac = s && names.normMac(s.mac);
 				if (!mac) return;
 				everyone.push({ mac: mac, ips: self.hintAddrs(hintOf(mac), staSubnets(ss, e.via)) });
@@ -2333,8 +2581,7 @@ return baseclass.extend({
 		});
 		var mdns = names.mdnsForStations(raw.mdns, everyone);
 
-		ssids.forEach(function(ss) {
-			if (!ss.ifname) return;
+		ssidIfs.forEach(function(ss) {
 			var hc = obj(obj(hapd[ss.ifname]).clients);
 			var hmap = Object.create(null);
 			Object.keys(hc).forEach(function(k) { var m = names.normMac(k); if (m) hmap[m] = obj(hc[k]); });
@@ -2351,7 +2598,7 @@ return baseclass.extend({
 					hint: hint, wps: names.wpsName(h.signature),
 					vendor: typeof raw.vendor === 'function' ? raw.vendor(names.ouiKey(mac)) : null
 				});
-				var radio = radios.filter(function(r) { return r.id === ss.radio; })[0];
+				var radio = ss.mlo ? null : radios.filter(function(r) { return r.id === ss.radio; })[0], band = ss.mlo ? null : ss.band;
 				var ssNet = !e.via && typeof ss.networks[0] === 'string' && ss.networks[0] ? fmt.safeText(ss.networks[0], 32) : null;
 				var c = {
 					mac: mac,
@@ -2382,14 +2629,16 @@ return baseclass.extend({
 					peer: ss.mode === 'mesh',
 					ssid: ss.ssid,
 					ssidId: ss.id,
-					radio: ss.radio,
-					band: ss.band,
-					bandLabel: wifi.bandLabel(ss.band),
+					/* on an MLO network no single one: radios has them all */
+					radio: ss.mlo ? null : ss.radio,
+					radios: ss.mlo ? radiosOf[ss.ifname] : null,
+					band: band,
+					bandLabel: wifi.bandLabel(band),
 					signal: finite(s.signal) && s.signal < 0 ? s.signal : null,
 					signalAvg: finite(s.signal_avg) && s.signal_avg < 0 ? s.signal_avg : null,
 					noise: wifi.noise(s.noise),
 					std: std,
-					gen: wifi.genName(std, ss.band),
+					gen: wifi.genName(std, band),
 					rx: wifi.phy(rx),
 					tx: wifi.phy(tx),
 					/* whose byte counters: 'driver' where the view put
@@ -2401,6 +2650,16 @@ return baseclass.extend({
 					bytesFrom: s.counters === 'driver' || s.counters === 'none' ? s.counters : null,
 					rxPackets: num(rx.packets), txPackets: num(tx.packets),
 					txRetries: num(tx.retries), txFailed: num(tx.failed),
+					txDelta: (function() {
+						var prev = raw.staRetryPrev && own(raw.staRetryPrev, mac) ? raw.staRetryPrev[mac] : null;
+						var srcIf = e.via || ss.ifname;
+						if (!prev || prev.src !== srcIf) return null;
+						var dp = num(tx.packets) - num(prev.txPackets);
+						var dr = num(tx.retries) - num(prev.txRetries);
+						var df = num(tx.failed) - num(prev.txFailed);
+						if (dp < 0 || dr < 0 || df < 0 || !(dp + df > 0)) return null;
+						return { packets: dp, retries: dr, failed: df };
+					})(),
 					connected: finite(s.connected_time) ? s.connected_time : null,
 					inactive: finite(s.inactive) ? s.inactive : null,
 					authorized: s.authorized !== false,
@@ -2408,13 +2667,20 @@ return baseclass.extend({
 					wmm: !!(s.wme || h.wmm),
 					caps: { ht: !!h.ht, vht: !!h.vht, he: !!h.he, eht: !!h.eht, mbo: !!h.mbo, rrm: arr(h.rrm).some(function(v) { return +v > 0; }) }
 				};
+				/* A missing field displayed as zero is no baseline for activity. */
+				if (c.bytesFrom === 'none' || !finite(rx.bytes) || !finite(tx.bytes) || rx.bytes < 0 || tx.bytes < 0)
+					c.bytesMissing = true;
 				c.level = wifi.signal(c.signal);
 				c.legacyOnRadio = !!(radio && radio.std && wifi.genRank(c.gen) >= 0 && wifi.genRank(c.gen) < wifi.genRank(wifi.genName(radio.std, radio.band)) &&
 					wifi.genRank(c.gen) <= 4 && wifi.genRank(wifi.genName(radio.std, radio.band)) >= 6);
 				if (radio) { if (!c.peer) radio.clients++; if (c.legacyOnRadio) radio.legacy++; }
 				ss.clients++;
+				/* netifd calls a Wi-Fi interface that no network holds down;
+				   one with a client is on the air */
+				if (radio && radio.up) ss.up = true;
 				clients.push(c);
 			});
+			if (ss.mlo) ssids.forEach(function(s) { if (s.ifname === ss.ifname) s.clients = ss.clients; });
 		});
 
 		/* A host alone on its port has the port's link and traffic to
@@ -2910,6 +3176,7 @@ return baseclass.extend({
 			   internet; networks leaves out only these */
 			uplinks: uplinks,
 			offload: raw.offload === 'none' || raw.offload === 'sw' || raw.offload === 'hw' ? raw.offload : null,
+			sqm: raw.sqm && raw.sqm.active === true ? raw.sqm : null,
 			networks: this.networks(raw.ifaces, uplinks),
 			/* every network with the device's addresses on it, the lines' too (#213) */
 			addrNets: this.addrNets(raw.ifaces),
@@ -2957,7 +3224,8 @@ return baseclass.extend({
 	/* SSIDs with the same name and security across radios -> one entry
 	   { key, ssid, security, bands: [..], ids: [..], clients }. The same
 	   security is the same protocol at the same rating: WPA2 that lets
-	   TKIP in is not shown as the WPA2 beside it that does not */
+	   TKIP in is not shown as the WPA2 beside it that does not. An MLO
+	   network's interface, listed once per radio, counts once */
 	groupSsids: function(ssids) {
 		var out = [], idx = Object.create(null);
 		arr(ssids).forEach(function(s) {
@@ -2966,8 +3234,7 @@ return baseclass.extend({
 			var g = idx[k];
 			if (s.band && g.bands.indexOf(s.band) < 0) g.bands.push(s.band);
 			if (g.radios.indexOf(s.radio) < 0) g.radios.push(s.radio);
-			g.ids.push(s.id);
-			g.clients += s.clients;
+			if (g.ids.indexOf(s.id) < 0) { g.ids.push(s.id); g.clients += s.clients; }
 			g.up = g.up || s.up;
 		});
 		return out;

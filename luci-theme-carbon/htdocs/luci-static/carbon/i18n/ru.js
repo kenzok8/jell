@@ -111,6 +111,7 @@
 	"Give connected devices custom names and icons by MAC address. Saved on this router without modifying DHCP static leases, and kept across theme and firmware upgrades.": "Назначайте подключённым устройствам свои имена и значки по MAC-адресу. Сохраняется на роутере без изменения статических аренд DHCP и сохраняется при обновлении темы и прошивки.",
 	"Hidden network": "Скрытая сеть",
 	"Hide detailed status": "Скрыть подробное состояние",
+	"Hide public IP and MAC addresses": "Скрыть публичные IP- и MAC-адреса",
 	"High": "Высокая",
 	"Home Wi-Fi": "Домашний Wi-Fi",
 	"Icon": "Значок",

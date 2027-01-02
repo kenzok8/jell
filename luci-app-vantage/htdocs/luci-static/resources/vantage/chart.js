@@ -29,6 +29,40 @@ var lineBad = kit.lineBad;
 var explainUnreliable = kit.explainUnreliable;
 var shortUnreliable = kit.shortUnreliable;
 
+/* The cursor snaps to the closest stop where the line is unbroken (and
+   past its newest one), and in a gap only right beside one. */
+function stopAt(data, t) {
+	var i = series.nearest(data, t);
+	if (i < 0) return null;
+	var off = t - data[i][0], next = data[i + (off > 0 ? 1 : -1)];
+	var apart = next ? Math.abs(next[0] - data[i][0]) : off > 0 ? off : Infinity;
+	return apart <= gapMs() || Math.abs(off) <= sampleMs() / 2 + 500 ? data[i] : null;
+}
+
+/* What a series last read at a stop: one slower than the others still has
+   its latest reading there, up to a poll old, or as long as its own line
+   runs on. Do not assign the following poll's failover or rates to this
+   stop. */
+function readingAt(data, t) {
+	var i = series.nearest(data, t);
+	if (i >= 0 && data[i][0] > t) i--;
+	if (i < 0) return null;
+	var next = data[i + 1];
+	return t - data[i][0] <= sampleMs() || (next && next[0] - data[i][0] <= gapMs()) ? data[i] : null;
+}
+
+function markers(row, meta, t, down, up) {
+	var visible = t != null && t >= meta.t0 && t <= meta.t1;
+	row.dotD.hidden = !visible || !rateFinite(down);
+	row.dotU.hidden = !visible || !rateFinite(up);
+	if (!visible) return;
+	var x = (t - meta.t0) / (meta.t1 - meta.t0) * 100;
+	if (!row.dotD.hidden) pos(row.dotD, x, row.g.dn.frac(down) * 100);
+	if (!row.dotU.hidden) pos(row.dotU, x, row.g.up.frac(up) * 100);
+}
+
+function stamp(t) { return new Date(t).toLocaleTimeString(); }
+
 var METHODS = {
 	/* ------------------------------------------------------------ chart */
 
@@ -41,13 +75,29 @@ var METHODS = {
 		el.chartOver = E('div', { 'class': 'vt-mult-over', 'aria-hidden': 'true' }, [ el.chartCursor, el.chartTip ]);
 		el.chartX = E('div', { 'class': 'vt-mult-x', 'aria-hidden': 'true' });
 		var plot = E('div', { 'class': 'vt-mult-wrap', 'tabindex': '0', 'role': 'group',
-			'aria-label': _('Throughput per link; arrow keys read the values over time') }, [ el.chartRows, el.chartOver, el.chartX ]);
+			'aria-label': _('Throughput per link. Select a point or use the arrow keys to inspect it. Escape returns to live.') }, [ el.chartRows, el.chartOver, el.chartX ]);
 		plot.addEventListener('pointermove', function(ev) { self.chartPointer(ev); });
 		plot.addEventListener('pointerleave', function() { if (!self.ui.hover || self.ui.hover.t == null) self.chartHide(); });
+		plot.addEventListener('click', function(ev) { self.chartPick(ev); });
 		plot.addEventListener('keydown', function(ev) { self.chartKey(ev); });
-		plot.addEventListener('blur', function() { self.chartHide(); });
+		plot.addEventListener('blur', function() { if (!self.ui.inspect) self.chartHide(); });
 		el.plot = plot;
 		el.chartLive = E('p', { 'class': 'vt-sr', 'aria-live': 'polite' });
+		function leave() { self.chartHide(); plot.focus({ preventScroll: true }); }
+		el.inspectOpen = E('button', { 'type': 'button', 'class': 'vt-btn vt-btn-ghost vt-inspect-open',
+			'aria-expanded': 'false', 'aria-label': _('Inspect', 'vantage'), 'title': _('Inspect', 'vantage'),
+			'click': function() {
+				if (self.ui.inspect) leave();
+				else { plot.focus({ preventScroll: true }); self.chartPick(); }
+			} }, [ icon('search'), E('span', {}, [ _('Inspect', 'vantage') ]) ]);
+		el.inspection = E('section', { 'class': 'vt-inspection vt-probe', 'hidden': 'hidden',
+			'keydown': function(ev) { if (ev.key === 'Escape') { ev.stopPropagation(); leave(); } } }, [
+			E('div', { 'class': 'vt-inspect-head vt-tools' }, [
+				el.inspectTime = E('strong', { 'class': 'vt-tn' }),
+				E('button', { 'type': 'button', 'class': 'vt-btn', 'click': leave }, [ _('Back to live', 'vantage') ])
+			]),
+			el.inspectBody = E('div', { 'class': 'vt-inspect-body' })
+		]);
 		return this.foldable('chart', E('section', { 'class': 'vt-tile vt-chart', 'aria-label': _('Throughput', 'vantage') }, [
 			E('header', { 'class': 'vt-tile-head' }, [
 				E('h3', { 'class': 'vt-tile-title' }, [ icon('pulse'), E('span', {}, [ _('Throughput', 'vantage') ]), el.chartSub ]),
@@ -56,10 +106,11 @@ var METHODS = {
 						E('span', { 'class': 'vt-legend-item' }, [ dirKey('dn'), E('span', {}, [ _('Download', 'vantage') ]) ]),
 						E('span', { 'class': 'vt-legend-item' }, [ dirKey('up'), E('span', {}, [ _('Upload', 'vantage') ]) ])
 					]),
-					this.foldButton('chart', _('Show or hide the throughput chart'))
+					el.inspectOpen, this.foldButton('chart', _('Show or hide the throughput chart'))
 				])
 			]),
 			plot,
+			el.inspection,
 			el.chartLive
 		]));
 	},
@@ -90,9 +141,18 @@ var METHODS = {
 		}
 		var list = [ upRow(m.uplink, true) ];
 		this.extraLines().forEach(function(x) { list.push(upRow(x, false)); });
+		var bands = Object.create(null), channels = Object.create(null);
+		m.radios.forEach(function(r) {
+			bands[r.band] = (bands[r.band] || 0) + 1;
+			var k = r.band + ':' + r.channel;
+			channels[k] = (channels[k] || 0) + 1;
+		});
 		m.radios.forEach(function(r) {
 			var live = !!(st.radioRates && st.radioRates[r.id]);
-			list.push({ key: r.id, label: _('%s radio').format(r.bandLabel), dn: 2, up: 1,
+			var label = _('%s radio').format(r.bandLabel);
+			if (bands[r.band] > 1) label = r.bandLabel + ' · ' +
+				(r.channel && channels[r.band + ':' + r.channel] === 1 ? _('Ch %d').format(r.channel) : fmt.safeText(r.id, 32));
+			list.push({ key: r.id, label: label, dn: 2, up: 1,
 				live: live, liveDn: live, liveUp: live, badDn: null, badUp: null });
 		});
 		return list;
@@ -210,7 +270,14 @@ var METHODS = {
 		this.paintAxis(dm.span);
 
 		subtitle(samples);
-		if (this.ui.hover) this.scheduleHover();
+		if (this.ui.inspect) {
+			if (this.ui.inspect.t < dm.t0 || this.ui.inspect.t > dm.t1) this.chartHide();
+			else {
+				this.markInspection();
+				if (this.ui.inspect.units !== fmt.speedUnits()) this.showInspection();
+			}
+		}
+		else if (this.ui.hover) this.scheduleHover();
 	},
 
 	/* build the shared time axis once per span; fitAxis() measures it on
@@ -244,7 +311,7 @@ var METHODS = {
 		var a = this.chartAxis;
 		if (!a || this.chartFolded) return;
 		this.fitTicks(a.x0, a.xs, a.x1);
-		if (this.chartMeta && this.ui && this.ui.hover) {
+		if (this.chartMeta && this.ui && this.ui.hover && !this.ui.inspect) {
 			this.chartMeta.tipAt = null;
 			this.scheduleHover();
 		}
@@ -261,18 +328,125 @@ var METHODS = {
 	},
 
 	chartPointer: function(ev) {
+		if (this.ui.inspect) return;
 		this.ui.hover = { clientX: ev.clientX };
 		this.scheduleHover();
 	},
 
-	/* the longest series gives the sample times the crosshair snaps to */
+	/* A slow link may have a point inside a gap in the faster one.
+	   Build the shared stops only when someone uses this plot. */
 	chartRef: function() {
-		var ref = [];
-		(this.chartMeta ? this.chartMeta.rows : []).forEach(function(r) {
-			var pts = r.d.filter(function(p) { return rateFinite(p[1]) || rateFinite(p[2]); });
-			if (pts.length > ref.length) ref = pts;
+		var meta = this.chartMeta;
+		if (!meta) return [];
+		if (meta.ref) return meta.ref;
+		var ref = [], seen = Object.create(null);
+		meta.rows.forEach(function(r) {
+			r.d.forEach(function(p) {
+				if (p[0] < meta.t0 || seen[p[0]] || !(rateFinite(p[1]) || rateFinite(p[2]))) return;
+				seen[p[0]] = true;
+				ref.push(p);
+			});
 		});
-		return ref;
+		return meta.ref = ref.sort(function(a, b) { return a[0] - b[0]; });
+	},
+
+	chartPick: function(ev) {
+		var meta = this.chartMeta;
+		if (!meta || this.editing || this.chartFolded) return;
+		var ref = this.chartRef(), t = ref.length ? ref[ref.length - 1][0] : meta.t1;
+		if (ev && ev.detail !== 0) {
+			var b = this.el.chartOver.getBoundingClientRect();
+			if (!b.width || ev.clientX < b.left || ev.clientX > b.left + b.width || ev.clientY < b.top || ev.clientY > b.bottom) return;
+			t = meta.t0 + (ev.clientX - b.left) / b.width * (meta.t1 - meta.t0);
+		}
+		var p = stopAt(ref, t);
+		this.inspectPoint(p ? p[0] : t, !p);
+	},
+
+	/* Freeze the values, not the dashboard. Never resolve a selected
+	   time again from a newer ranking or move it to the next sample. */
+	inspectPoint: function(t, gap) {
+		var el = this.el, st = this.st;
+		var opening = !this.ui.inspect || (this.ui.inspect.gap && !gap);
+		if (this.hoverRaf) { window.cancelAnimationFrame(this.hoverRaf); this.hoverRaf = null; }
+		var point = gap ? null : readingAt(st.activity, t);
+		var rows = gap ? [] : this.chartMeta.rows.map(function(r) {
+			var p = readingAt(r.d, t);
+			return { key: r.s.key, label: r.s.label, at: p && p[0],
+				down: p && p[r.s.dn], up: p && p[r.s.up] };
+		});
+		this.ui.inspect = { t: t, gap: gap, rows: rows, cpu: gap ? null : readingAt(st.hist.cpu, t), point: point };
+		this.ui.hover = { t: t };
+		el.chartTip.hidden = true;
+		el.inspection.hidden = false;
+		el.inspectOpen.setAttribute('aria-expanded', 'true');
+		this.markInspection();
+		this.showInspection();
+		if (this.held) delete this.held.chart;
+		this.scheduleLayout();
+		if (opening) kit.revealReading(el.inspection);
+	},
+
+	showInspection: function() {
+		var el = this.el, s = this.ui.inspect, activity = s.point && s.point[1];
+		var time = stamp(s.t), said = [ time ];
+		txt(el.inspectTime, time);
+		s.units = fmt.speedUnits();
+		function hint(text) { return E('p', { 'class': 'vt-hint' }, [ text ]); }
+		if (s.gap) {
+			var missing = _('No samples at this time');
+			dom.content(el.inspectBody, [ hint(missing) ]);
+			txt(el.chartLive, time + ' · ' + missing);
+			return;
+		}
+		function label(name, t) {
+			var when = t != null && t !== s.t ? stamp(t) : time;
+			return E('div', { 'class': 'vt-inspect-label' }, [ name, when === time ? '' :
+				E('small', { 'class': 'vt-tn' }, [ when ]) ]);
+		}
+		function metric(name, t, values) {
+			return E('div', { 'class': 'vt-inspect-row' }, [ label(name, t), E('span', { 'class': 'vt-inspect-rates vt-tn' }, values) ]);
+		}
+		function rate(dir, value) { return E('span', {}, [ dirArrow(dir), ' ' + value ]); }
+		var cpu = s.cpu ? fmt.pct(s.cpu[1]) : fmt.DASH;
+		var metrics = [ metric(_('CPU', 'vantage'), s.cpu && s.cpu[0], [ cpu ]) ];
+		said.push(_('CPU', 'vantage') + ' ' + cpu);
+		s.rows.forEach(function(r) {
+			var down = fmt.bits(r.down), up = fmt.bits(r.up);
+			metrics.push(metric(r.label, r.at, [ rate('dn', down), rate('up', up) ]));
+			said.push(r.label + ' ↓ ' + down + ' ↑ ' + up);
+		});
+		if (activity && activity.primary) metrics.push(E('div', { 'class': 'vt-inspect-switch' }, [
+			label(activity.was ? _('Uplink changed') : _('Uplink', 'vantage'), s.point[0]),
+			activity.was ? kit.sens(activity.was) : '', activity.was ? ' → ' : '', kit.sens(activity.primary)
+		]));
+		var links = activity && activity.links || [];
+		var list = links.map(function(c) {
+			var fill = E('span', { 'class': 'vt-bar-fill' });
+			kit.setW(fill, (c.down + c.up) / (links[0].down + links[0].up) * 100);
+			return E('div', { 'class': 'vt-inspect-row' }, [
+				label(kit.sens(c.name), c.at), E('span', { 'class': 'vt-tn' }, [ fmt.bits(c.down + c.up) ]),
+				E('div', { 'class': 'vt-bar', 'aria-hidden': 'true' }, [ fill ])
+			]);
+		});
+		if (!list.length) list.push(hint(activity && activity.measured ? _('Measured links were idle') : _('No individual link readings')));
+		else list.push(hint(_('Client links include local transfers. Internet usage can differ.')));
+		if (activity && activity.shared) list.push(hint(_('Devices that share a port are not listed.')));
+		dom.content(el.inspectBody, [
+			E('div', { 'class': 'vt-inspect-values' }, metrics),
+			E('div', { 'class': 'vt-inspect-clients' }, [ E('h4', { 'class': 'vt-dsec-title' }, [ _('Busiest client links') ]) ].concat(list))
+		]);
+		txt(el.chartLive, said.join(' · '));
+	},
+
+	markInspection: function() {
+		var s = this.ui.inspect, meta = this.chartMeta, x = (s.t - meta.t0) / (meta.t1 - meta.t0) * 100;
+		this.el.chartCursor.hidden = false;
+		this.el.chartCursor.style.left = x.toFixed(2) + '%';
+		meta.rows.forEach(function(r) {
+			var value = s.rows.filter(function(p) { return p.key === r.s.key; })[0];
+			markers(r, meta, value && value.at, value && value.down, value && value.up);
+		});
 	},
 
 	/* at: { x: 0..1 of the plot width } (pointer) or { t: sample time } (keys) */
@@ -287,9 +461,9 @@ var METHODS = {
 		}
 		var ref = this.chartRef(), span = meta.t1 - meta.t0;
 		var t = at.t != null ? at.t : meta.t0 + at.x * span;
-		var i = series.nearest(ref, t), step = sampleMs();
-		if (i < 0 || ref[i][0] < meta.t0 - 1000 || (at.x != null && Math.abs(ref[i][0] - t) > 2 * step)) { this.chartHide(); return; }
-		var tp = ref[i][0], x = (tp - meta.t0) / span * 100;
+		var stop = stopAt(ref, t);
+		if (!stop) { this.chartHide(); return; }
+		var tp = stop[0], x = (tp - meta.t0) / span * 100;
 		this.ui.hover = at.t != null ? { t: tp } : at;
 		/* Keep the tooltip nodes across samples and polls. The dots are
 		   per paint, so only skip work within the same chart revision. */
@@ -318,12 +492,9 @@ var METHODS = {
 		el.chartCursor.style.left = x.toFixed(2) + '%';
 		var said = [];
 		meta.rows.forEach(function(r, k) {
-			var j = series.nearest(r.d, tp), p = (j >= 0 && Math.abs(r.d[j][0] - tp) < step) ? r.d[j] : null;
+			var p = readingAt(r.d, tp);
 			var vd = p && rateFinite(p[r.s.dn]) ? p[r.s.dn] : null, vu = p && rateFinite(p[r.s.up]) ? p[r.s.up] : null;
-			r.dotD.hidden = vd == null;
-			r.dotU.hidden = vu == null;
-			if (vd != null) pos(r.dotD, x, r.g.dn.frac(vd) * 100);
-			if (vu != null) pos(r.dotU, x, r.g.up.frac(vu) * 100);
+			markers(r, meta, p && p[0], vd, vu);
 			var bd = vd != null ? fmt.bits(vd) : r.s.badDn ? _('Unavailable') : fmt.DASH;
 			var bu = vu != null ? fmt.bits(vu) : r.s.badUp ? _('Unavailable') : fmt.DASH;
 			if (at.t != null) said.push(r.s.label + ': ↓ ' + bd + ' ↑ ' + bu);
@@ -344,6 +515,17 @@ var METHODS = {
 	chartHide: function() {
 		var el = this.el;
 		if (this.hoverRaf) { window.cancelAnimationFrame(this.hoverRaf); this.hoverRaf = null; }
+		if (this.ui.inspect) {
+			/* its button is about to go: the keyboard stays in the chart */
+			if (el.inspection.contains(document.activeElement)) el.plot.focus({ preventScroll: true });
+			this.ui.inspect = null;
+			el.inspection.hidden = true;
+			el.inspectOpen.setAttribute('aria-expanded', 'false');
+			dom.content(el.inspectBody, []);
+			txt(el.chartLive, '');
+			if (this.held) delete this.held.chart;
+			this.scheduleLayout();
+		}
 		this.ui.hover = null;
 		el.chartCursor.hidden = true;
 		el.chartTip.hidden = true;
@@ -351,18 +533,18 @@ var METHODS = {
 	},
 
 	chartKey: function(ev) {
+		if (ev.key === 'Escape' && this.ui.hover) { ev.stopPropagation(); this.chartHide(); return; }
+		if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); this.chartPick(); return; }
 		var ref = this.chartRef(), meta = this.chartMeta;
 		if (!ref.length || !meta) return;
-		var cur = this.ui.hover && this.ui.hover.t != null ? series.nearest(ref, this.ui.hover.t) : -1, i = cur;
-		if (ev.key === 'ArrowLeft') i = cur < 0 ? ref.length - 1 : Math.max(0, cur - 1);
-		else if (ev.key === 'ArrowRight') i = cur < 0 ? ref.length - 1 : Math.min(ref.length - 1, cur + 1);
+		var t = this.ui.hover && this.ui.hover.t, cur = t != null ? series.nearest(ref, t) : -1, i;
+		if (ev.key === 'ArrowLeft') i = cur < 0 ? ref.length - 1 : Math.max(0, ref[cur][0] < t ? cur : cur - 1);
+		else if (ev.key === 'ArrowRight') i = cur < 0 ? ref.length - 1 : Math.min(ref.length - 1, ref[cur][0] > t ? cur : cur + 1);
 		else if (ev.key === 'Home') i = 0;
 		else if (ev.key === 'End') i = ref.length - 1;
-		else if (ev.key === 'Escape' && this.ui.hover) { ev.stopPropagation(); this.chartHide(); return; }
 		else return;
 		ev.preventDefault();
-		while (i < ref.length - 1 && ref[i][0] < meta.t0) i++;
-		this.chartShow({ t: ref[i][0] });
+		this.inspectPoint(ref[i][0], false);
 	},
 
 	/* The time axis as laid out: a minute's label that runs into an end

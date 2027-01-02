@@ -1,0 +1,48 @@
+#luci-nav-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 80;
+  width: 0;
+  height: 0.125rem;
+  pointer-events: none;
+  background-image: linear-gradient(
+    to right,
+    var(--progress-bar-start),
+    var(--progress-bar-end)
+  );
+  transition: width 0.3s var(--ease-out);
+
+  &[data-state="done"] {
+    opacity: 0;
+    transition: width 0.3s ease-out, opacity 0.15s ease-in 0.15s;
+  }
+}
+
+#luci-nav-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  white-space: nowrap;
+  border-width: 0;
+  clip-path: inset(50%);
+}
+
+#maincontent {
+  outline: none;
+
+  .view-staging {
+    visibility: hidden;
+    height: 0;
+    overflow: hidden;
+  }
+
+  #view.view-leaving {
+    cursor: progress;
+    opacity: 0.6;
+    transition: opacity 0.15s;
+  }
+}

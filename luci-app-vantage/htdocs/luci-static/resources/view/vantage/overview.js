@@ -716,6 +716,17 @@ function parseOffload(reply) {
 	return o === 'none' || o === 'sw' || o === 'hw' ? o : null;
 }
 
+function parseSqm(reply) {
+	var s = reply && typeof reply === 'object' && reply.sqm && typeof reply.sqm === 'object' ? reply.sqm : null;
+	if (!s || s.active !== true) return null;
+	var queues = [];
+	(Array.isArray(s.queues) ? s.queues : []).slice(0, 16).forEach(function(q) {
+		if (q && typeof q.dev === 'string' && /^[A-Za-z0-9_.-]{1,15}$/.test(q.dev))
+			queues.push({ dev: q.dev, qdisc: typeof q.qdisc === 'string' && /^[a-z0-9_-]{1,24}$/.test(q.qdisc) ? q.qdisc : 'sqm' });
+	});
+	return { active: true, cake: s.cake === true, queues: queues };
+}
+
 /* LuCI dispatches both samplers synchronously on a shared tick. Never
    reuse a request still in flight on a later tick. */
 function deviceSnapshot(view) {
@@ -737,7 +748,8 @@ function displayedRates(sample, shown) {
 
 /* The collector ages its last report in whole seconds. A slow poll
    can receive that same report again, with a little delivery jitter.
-   Keep one observation time per AP, in browser and chart time. */
+   Keep one observation time per AP, in browser and chart time, and how
+   long the page waits before it asks for another (Low-power router). */
 function apSamples(aps, raw, now, at, previous) {
 	var out = Object.create(null);
 	aps.forEach(function(a) {
@@ -746,7 +758,7 @@ function apSamples(aps, raw, now, at, previous) {
 		/* The local poll may have finished before the collector. */
 		if (!isFinite(t) || t < 0 || t > Date.now()) return;
 		var earliest = typeof raw.collectorAsked === 'number' ? raw.collectorAsked - a.age * 1000 : t;
-		out[a.id] = old && earliest <= old.time + 1000 ? old : { time: t, chart: at - (now - t) };
+		out[a.id] = old && earliest <= old.time + 1000 ? old : { time: t, chart: at - (now - t), keep: lowPower() ? LOW_SLOW_MS : 0 };
 	});
 	return out;
 }
@@ -1398,7 +1410,7 @@ return view.extend(Object.assign({
 	takeTraffic: function(slow) {
 		var self = this, got = this.trafficGot, now = Date.now();
 		this.trafficGot = undefined;
-		if (this.m && !(this.m.wiredHosts || []).some(this.trafficApplies, this)) {
+		if (this.m && !this.trafficWanted()) {
 			/* Don't average an idle interval into the first rate on return. */
 			if (this.st) this.st.traffic = this.st.trafficRates = this.st.trafficPrev = this.st.trafficAt = null;
 			return undefined;
@@ -1406,6 +1418,13 @@ return view.extend(Object.assign({
 		if (slow && this.canTraffic && !this.trafficCall && !(now < this.trafficNext))
 			this.trafficCall = callTraffic().then(null, function(e) { return self.trafficFailed(e); }).then(function(v) { self.trafficGot = v; self.trafficCall = null; self.trafficCame(); });
 		return got;
+	},
+
+	/* whether anything on the page can use an answer: a host's rate
+	   through this router, or a client's details (its connections) */
+	trafficWanted: function() {
+		var d = this.ui && this.ui.drawer;
+		return !!(d && d.kind === 'client') || (this.m.wiredHosts || []).some(function(c) { return this.trafficApplies(c); }, this);
 	},
 
 	/* an answer, where Client rates is every 2 s (and Low-power router
@@ -1574,6 +1593,7 @@ return view.extend(Object.assign({
 			   a current answer can override a metric or supply weights. */
 			var routes = r[8] && Array.isArray(r[8].routes) ? r[8].routes : null;
 			var offload = parseOffload(r[8]);
+			var sqm = parseSqm(r[8]);
 			if (routes) {
 				self.kernelRoutes = routes.map(function(x) {
 					return x && { family: x.family, dev: x.dev, metric: x.metric, stale: true };
@@ -1600,10 +1620,10 @@ return view.extend(Object.assign({
 				    !(swState[n] && asked - swState[n].at < SWITCH_MS)) due.push(n);
 			});
 			due.slice(0, 4).forEach(function(n) {
-				swState[n] = { at: asked, ports: swState[n] ? swState[n].ports : null };
+				swState[n] = { at: asked, read: swState[n] && swState[n].read, ports: swState[n] ? swState[n].ports : null };
 				L.resolveDefault(callSwitchPorts(n), null).then(function(v) {
 					/* no ports (an error, an unknown switch): not known, not down */
-					swState[n] = { at: asked, ports: v && Array.isArray(v.result) && v.result.length ? v.result : null };
+					swState[n] = { at: asked, read: asked, ports: v && Array.isArray(v.result) && v.result.length ? v.result : null };
 				});
 			});
 			/* the interfaces hostapd made for a network's VLANs (#164): iwinfo
@@ -1725,13 +1745,13 @@ return view.extend(Object.assign({
 					var h = hapdStatus[ifn];
 					if (h && typeof h.bssid === 'string' && h.bssid) self.hapdBss[ifn] = true;
 				});
-				var switchState = Object.create(null);
-				Object.keys(swState).forEach(function(n) { switchState[n] = swState[n].ports; });
+				var switchState = Object.create(null), switchRead = Object.create(null);
+				Object.keys(swState).forEach(function(n) { switchState[n] = swState[n].ports; switchRead[n] = swState[n].read; });
 				var wiredPartial = !wiredRead || wiredReply.truncated === true || !Array.isArray(r[2]) || !record(r[3]);
 				var raw = { info: info, lost: lost, stat: r[1] || '', ifaces: r[2] || [], devs: r[3] || {}, wifi: wifiDevs, hints: self.hintsCache || {},
 					wifiMissing: wifiMissing, wiredPartial: wiredPartial, clientsPartial: wifiMissing || wiredPartial, thermal: r[6] || [],
 					fdb: Array.isArray(wiredReply.hosts) ? wiredReply.hosts : [], neigh: neigh, fdbCrowded: wiredReply.crowded === true, wiredOk: switches === wiredReply.switches, switches: switches, switchState: switchState,
-					routes: routes, offload: offload, proxies: self.proxiesCache || null,
+					switchRead: switchRead, routes: routes, offload: offload, sqm: sqm, proxies: self.proxiesCache || null,
 					collector: null, wg: null, upnp: null, provided: null, traffic: traffic,
 					assoc: assoc, hapd: hapd, hapdStatus: hapdStatus, iwinfo: iwinfo, survey: survey, at: Date.now(), started: started, order: order };
 				return Promise.all([ collected, tunnels, provided, counted, mapped ]).then(function(x) {
@@ -1772,8 +1792,10 @@ return view.extend(Object.assign({
 			devPrev: null, staPrev: null, devRates: Object.create(null), staRates: Object.create(null), radioRates: Object.create(null), ssidRates: Object.create(null),
 			/* the interfaces whose stations' bytes the driver gave a poll on this page (ratesWant) */
 			driverIfs: Object.create(null),
+			surveyPrev: Object.create(null), surveyLast: Object.create(null),
+			staRetryPrev: Object.create(null), staRetryLast: Object.create(null),
 			hist: { net: net, cpu: series.valid(stored.cpu, 2, HIST_FAST, now), mem: series.valid(stored.mem, 2, HIST_MAX, now) },
-			clientHist: clientHist, bestStd: Object.create(null),
+			clientHist: clientHist, bestStd: Object.create(null), activity: [],
 			presence: null, isNew: Object.create(null), gone: [], named: Object.create(null),
 			apSamples: null, apWifi: null, apWifiInput: null, lastAt: null,
 			rdns: Object.create(null), rdnsBusy: false, rdnsOff: !data.canRdns,
@@ -1826,9 +1848,9 @@ return view.extend(Object.assign({
 		var st = this.st;
 		return {
 			board: this.board, info: raw.info, ifaces: raw.ifaces, devs: raw.devs, wifi: raw.wifi, iwinfo: raw.iwinfo,
-			assoc: raw.assoc, hapd: raw.hapd, hapdStatus: raw.hapdStatus, survey: raw.survey, hints: raw.hints, fdb: raw.fdb, neigh: raw.neigh,
+			assoc: raw.assoc, hapd: raw.hapd, hapdStatus: raw.hapdStatus, survey: raw.survey, surveyPrev: st.surveyPrev, staRetryPrev: st.staRetryPrev, hints: raw.hints, fdb: raw.fdb, neigh: raw.neigh,
 			wiredPartial: raw.wiredPartial, fdbCrowded: raw.fdbCrowded,
-			switches: raw.switches, switchState: raw.switchState, hw: raw.hw, routes: raw.routes, offload: raw.offload, proxies: raw.proxies, collector: raw.collector,
+			switches: raw.switches, switchState: raw.switchState, hw: raw.hw, routes: raw.routes, offload: raw.offload, sqm: raw.sqm, proxies: raw.proxies, collector: raw.collector,
 			at: raw.at != null ? raw.at : st.lastAt, apSamples: st.apSamples, apWifi: st.apWifiInput,
 			aliases: this.aliases, rdns: st.rdns, mdns: st.mdns,
 			vendor: st.oui ? function(k) { return k ? st.oui.lookup(k) : null; } : null
@@ -1858,9 +1880,13 @@ return view.extend(Object.assign({
 			if (!st.stat || stat.all.total !== st.stat.all.total) st.stat = stat;
 		}
 		st.temps = model.temps(raw.thermal);
-		st.apSamples = apSamples(model.collectorAps(raw.collector), raw, now, at, st.apSamples);
+		var reports = model.collectorAps(raw.collector), lastSamples = st.apSamples;
+		st.apSamples = apSamples(reports, raw, now, at, st.apSamples);
 		st.apWifiInput = st.apWifi;
 		st.lastAt = now;
+
+		model.keepSurvey(st, raw);
+		model.keepRetries(st, raw, now);
 
 		var m = model.build(this.modelInput(raw));
 		st.apWifi = m.apWifi;
@@ -1983,8 +2009,13 @@ return view.extend(Object.assign({
 			});
 			return ok ? { rx: rx, tx: tx } : null;
 		}
+		/* an MLO network's traffic can't be split between its radios: in
+		   the network's rate only (#425) */
+		var mlo = Object.create(null);
+		m.ssids.forEach(function(s) { if (s.mlo) mlo[s.id] = true; });
+		function ofRadio(id) { return !mlo[id]; }
 		st.radioRates = Object.create(null);
-		m.radios.forEach(function(r) { var v = sum(r.ifnames, r.ssids); if (v) st.radioRates[r.id] = v; });
+		m.radios.forEach(function(r) { var v = sum(r.ifnames.filter(ofRadio), r.ssids.filter(ofRadio)); if (v) st.radioRates[r.id] = v; });
 		st.ssidRates = Object.create(null);
 		m.ssids.forEach(function(s) { var v = s.ifname ? sum([ s.ifname ], [ s.id ]) : null; if (v) st.ssidRates[s.id] = v; });
 		/* the uplink: the fast lane's own while it samples this uplink's
@@ -2068,6 +2099,15 @@ return view.extend(Object.assign({
 			var r = st.staRates[c.mac];
 			series.push(h, [ sample ? sample.chart : at, c.signal != null ? -c.signal : NaN, r ? r.tx : NaN, r ? r.rx : NaN ], 10 * 60 * 1000, 150);
 		});
+		var beforePause = st.interrupted && raw.started < st.interrupted && now >= st.interrupted;
+		var observed = !beforePause && !st.paused && !raw.lost && !(typeof document !== 'undefined' && document.hidden);
+		if (observed) {
+			var resume = st.interrupted || !previous || previous.lost || (raw.info && previous.info && raw.info.uptime < previous.info.uptime);
+			st.signals = model.signalRuns(resume ? null : st.signals, m,
+				{ aps: reports, samples: st.apSamples, history: st.clientHist, rates: sr.rates,
+					now: Date.now(), at: at, gap: kit.gapMs(), missing: raw.wifiMissing });
+			this.noteActivity(m, at, sr.rates, dr.rates, lastSamples, resume, raw);
+		}
 		/* shown from here on: the client lane's rates where it rates (the
 		   sums and histories above keep this poll's) */
 		this.overRates(m);
@@ -2100,8 +2140,23 @@ return view.extend(Object.assign({
 		st.talkers = this.talkers(m);
 		this.m = m;
 		this.lastRaw = raw;
+		if (observed) {
+			st.interrupted = null;
+			this.sampleDrawer();
+		}
 		this.resolveMore(m);
 		return m;
+	},
+
+	/* A short outage can fit inside the normal sampling interval. Never
+	   attribute changes across it to the next visible full poll. */
+	interruptReadings: function() {
+		this.st.interrupted = Date.now();
+		var d = this.ui && this.ui.drawer;
+		if (d && (d.watch || d.compare)) {
+			if (d.watch) d.watch = { reset: true, after: this.st.interrupted };
+			if (!document.hidden) this.paintDrawer();
+		}
 	},
 
 	/* the part of a poll that lasts (ingest): who is there, and the
@@ -2121,8 +2176,9 @@ return view.extend(Object.assign({
 		Object.keys(st.clientHist).forEach(function(mac) {
 			if (!keep(mac)) delete st.clientHist[mac];
 		});
-		Object.keys(st.bestStd).forEach(function(mac) {
-			if (!keep(mac)) delete st.bestStd[mac];
+		/* by MAC and band (stickyGen) */
+		Object.keys(st.bestStd).forEach(function(key) {
+			if (!keep(key.split(' ')[0])) delete st.bestStd[key];
 		});
 		if (partial && !st.presence) return;
 		this.storeDirty = true;
@@ -2306,22 +2362,23 @@ return view.extend(Object.assign({
 		if (this.editing) this.paintUplinkPick();
 	},
 
-	/* The generation shown is the best standard a station used this
-	   session: single frames (management, retries) go out at legacy
-	   rates and would make the badge flicker. The model marks an older
-	   device from this poll's frames, so the mark goes with them. */
+	/* The generation shown is the best standard a station used on its
+	   band this session: single frames (management, retries) go out at
+	   legacy rates and would make the badge flicker. Per band, as a
+	   Wi-Fi 5 device is a Wi-Fi 4 one on 2.4 GHz. The model marks an
+	   older device from this poll's frames, so the mark goes with them. */
 	stickyGen: function(m) {
 		var best = this.st.bestStd, order = [ 'legacy', 'HT', 'VHT', 'HE', 'EHT' ];
 		m.clients.forEach(function(c) {
-			var cur = order.indexOf(c.std), prev = order.indexOf(best[c.mac]);
+			var key = c.mac + ' ' + c.band, cur = order.indexOf(c.std), prev = order.indexOf(best[key]);
 			if (prev > cur) {
-				c.std = best[c.mac]; c.gen = wifi.genName(c.std, c.band);
+				c.std = best[key]; c.gen = wifi.genName(c.std, c.band);
 				if (c.legacyOnRadio && wifi.genRank(c.gen) > 4) {
 					c.legacyOnRadio = false;
 					m.radios.forEach(function(r) { if (!c.ap && r.id === c.radio) r.legacy--; });
 				}
 			}
-			else if (cur >= 0) best[c.mac] = c.std;
+			else if (cur >= 0) best[key] = c.std;
 		});
 	},
 
@@ -2769,13 +2826,22 @@ return view.extend(Object.assign({
 		});
 	},
 
+	/* the counters read as "since the last poll": CPU, each channel's
+	   airtime and each client's retries */
+	startOver: function() {
+		var st = this.st;
+		st.stat = null;
+		st.surveyPrev = Object.create(null); st.surveyLast = Object.create(null);
+		st.staRetryPrev = Object.create(null); st.staRetryLast = Object.create(null);
+	},
+
 	refresh: function() {
 		var self = this;
 		if (document.hidden) { this.st.paused = true; this.paintLive(); return Promise.resolve(); }
 		var resumed = this.st.paused;
-		/* back from a hidden tab: CPU starts over, rather than read as the
+		/* back from a hidden tab: these start over, rather than read as the
 		   average over the time nobody was looking */
-		if (this.st.paused) { this.st.stat = null; this.st.paused = false; this.paintLive(); }
+		if (this.st.paused) { this.startOver(); this.st.paused = false; this.paintLive(); }
 		/* one at a time; and none within 2 s of the last one's start (load()
 		   has just asked for all of it, and a poll loop that starts runs what
 		   it holds at once), or, idle (Low-power router), within
@@ -2793,6 +2859,7 @@ return view.extend(Object.assign({
 			(!this.st.chip || this.st.chip.since >= last.at);
 		function lost(err) {
 			self.st.lastErr = err;
+			self.interruptReadings();
 			self.paintLive();
 			if (self.walkPoll) self.walkPoll(null);
 		}
@@ -2922,15 +2989,19 @@ return view.extend(Object.assign({
 		this.watchStore();
 		document.addEventListener('visibilitychange', function() {
 			/* the tab shown again: someone is looking */
-			if (!document.hidden) self.inputAt = Date.now();
+			if (!document.hidden) {
+				self.inputAt = Date.now();
+				if (self.st.interrupted) self.interruptReadings();
+			}
+			else self.interruptReadings();
 			if (self.walkHidden) self.walkHidden(document.hidden);
 			if (!document.hidden && self.st.paused && poll.active()) self.refresh();
 			else self.paintLive();
 		});
 		/* LuCI's refresh paused or resumed from its indicator; on resume
-		   CPU starts over, rather than read as the average over the pause */
-		document.addEventListener('poll-stop', function() { window.setTimeout(function() { self.paintLive(); }, 0); });
-		document.addEventListener('poll-start', function() { self.st.stat = null; self.paintLive(); });
+		   these start over, rather than read as the average over the pause */
+		document.addEventListener('poll-stop', function() { self.interruptReadings(); window.setTimeout(function() { self.paintLive(); }, 0); });
+		document.addEventListener('poll-start', function() { self.startOver(); self.paintLive(); });
 		document.addEventListener('keydown', L.bind(this.handleKey, this));
 		window.setInterval(function() { self.paintLive(); }, 1000);
 		if (window.ResizeObserver) {
@@ -3050,6 +3121,9 @@ return view.extend(Object.assign({
 		var d = this.m.device, parts = this.identity(d).concat(
 			this.m.clientsPartial ? [ _('Some devices may be missing') ] :
 			this.m.wired ? [] : [ clients === 1 ? _('1 local Wi-Fi client') : _('%d local Wi-Fi clients').format(clients) ]);
+		var reports = this.st.signals;
+		if (this.collectorPerm && reports && reports.reporting < reports.total)
+			parts.push(_('%d of %d access points reporting').format(reports.reporting, reports.total));
 		var host = d.hostname && d.hostname !== d.model ? parts.indexOf(d.hostname) : -1;
 		if (host < 0) txt(this.el.subline, parts.join('  ·  '));
 		else patch(this.el.subline, parts.reduce(function(out, p, i) { return out.concat(i ? [ '  ·  ' ] : [], [ i === host ? kit.sens(p) : p ]); }, []));
@@ -3310,15 +3384,69 @@ return view.extend(Object.assign({
 		return !this.pairedAp(c, m) && !c.gateway && (!!c.ap || !!this.theirs(c) || !this.linePort(c.port, m));
 	},
 
+	/* One in-memory entry per full poll, before the faster client lane
+	   overlays the current rates. Keep three rows, never a copy of the
+	   model. A rate carried over by the live display is no new sample. */
+	noteActivity: function(m, at, sta, dev, lastSamples, resume, raw) {
+		var self = this, st = this.st, h = st.activity, last = h[h.length - 1];
+		if (last && last[0] >= at) return;
+		var primary = m.uplink && m.uplink.defaultRoute && m.uplink.carrier !== false ? m.uplink.iface : null;
+		var point = { primary: primary, was: null, links: [], measured: 0, shared: false };
+		series.push(h, [ at, point ], WINDOW_MS, HIST_MAX);
+		if (resume || !this.m || !last || at - last[0] > kit.gapMs()) return;
+		if (primary && last[1].primary && last[1].primary !== primary) point.was = last[1].primary;
+		var before = Object.create(null), aps = Object.create(null), now = Date.now();
+		var wiredOk = !raw.wiredPartial && !raw.fdbCrowded && !m.neighFull && !this.m.wiredPartial;
+		function remember(c) {
+			before[c.mac] = before[c.mac] !== undefined || c.peer || c.gateway || c.mixed || c.shared || c.bytesMissing ? null : c;
+		}
+		this.m.clients.forEach(remember);
+		this.m.wiredHosts.forEach(remember);
+		m.accessPoints.forEach(function(a) { aps[a.id] = a; });
+		function add(c, r, when) {
+			if (!r || !kit.rateFinite(r.rx) || !kit.rateFinite(r.tx) || r.rx < 0 || r.tx < 0) return;
+			point.measured++;
+			var total = r.rx + r.tx, links = point.links, i = 0;
+			if (!total) return;
+			while (i < links.length && links[i].up + links[i].down >= total) i++;
+			if (i >= 3) return;
+			links.splice(i, 0, { name: c.name, down: r.tx, up: r.rx, at: when });
+			if (links.length > 3) links.pop();
+		}
+		function remote(c, ap, wired) {
+			var sample = st.apSamples[ap.id];
+			if (!sample || (lastSamples && lastSamples[ap.id] === sample) || (ap.also && ap.also.length) ||
+			    !model.apCurrent(aps[ap.id], sample, now, wired) || sample.chart <= last[0]) return;
+			add(c, ap.rate, sample.chart);
+		}
+		m.clients.forEach(function(c) {
+			var run = st.signals.runs[c.mac], old = before[c.mac];
+			if (!run || run.skip || run.rejoined || run.reason === 'ambiguous' || run.reason === 'partial') return;
+			if (c.ap) remote(c, c.ap, false);
+			else if (old && !old.ap && old.ifname === c.ifname && !c.bytesMissing)
+				add(c, sta[c.mac], at);
+		});
+		m.wiredHosts.forEach(function(c) {
+			if (!self.talkHost(c, m)) return;
+			var ap = c.ap || self.theirs(c), old = before[c.mac];
+			if (ap) remote(c, ap, true);
+			/* the traffic add-on's rate for it comes a poll late: not of this moment */
+			else if (c.shared) point.shared = true;
+			else if (wiredOk && old && !old.ap && old.port === c.port && !c.mixed && !self.linePort(old.port, self.m))
+				add(c, dev[c.port], at);
+		});
+	},
+
 	/* Top talkers: the clients of this device and of its paired access
 	   points alike (#204), each by the rate the Clients list shows for
-	   it: a station's, and a wired host's where it has a port to itself
-	   (ownRate). Not a paired access point that is a station here: what
+	   it (listRate): a station's, a wired host's where it has a port to
+	   itself, and one on a shared port as luci-app-vantage-traffic counts
+	   it (#426). Not a paired access point that is a station here: what
 	   it moves is its clients' */
 	talkers: function(m) {
 		var self = this, rates = Object.create(null);
 		var hosts = (m.wiredHosts || []).filter(function(c) {
-			var r = self.talkHost(c, m) ? self.ownRate(c) : null;
+			var r = self.talkHost(c, m) ? self.listRate(c, m) : null;
 			if (r) rates[c.mac] = r;
 			return !!r;
 		});
@@ -3484,13 +3612,16 @@ return view.extend(Object.assign({
 		txt(this.el.radioCount, m.radios.length === 1 ? _('1 radio') : _('%d radios').format(m.radios.length));
 		/* condensed rows, shown when the section is folded on a phone */
 		dom.content(this.el.radioSum, m.radios.map(function(r) {
-			var rr = st.radioRates[r.id];
+			var rr = st.radioRates[r.id], cac = !!(r.dfs && r.dfs.active);
+			var dotCls = r.disabled ? 'off' : cac ? 'info' : r.up ? 'ok' : 'err';
+			var stateText = r.disabled ? _('Disabled') : cac ? (r.dfs.left > 0 ? _('DFS check · %s').format(fmt.duration(r.dfs.left)) : _('DFS check'))
+				: !r.up ? _('Down', 'vantage') : rr ? '↓ ' + fmt.bits(rr.tx) : fmt.DASH;
 			return E('button', { 'type': 'button', 'class': 'vt-rsum', 'click': function() { self.openDrawer('radio', r.id); } }, [
-				E('span', { 'class': 'vt-status vt-status-' + (r.disabled ? 'off' : r.up ? 'ok' : 'err'), 'aria-hidden': 'true' }),
+				E('span', { 'class': 'vt-status vt-status-' + dotCls, 'aria-hidden': 'true' }),
 				bandBadge(r.band),
 				E('span', { 'class': 'vt-rsum-main vt-tn' }, [ r.channel ? (r.width ? _('Ch %d · %d MHz').format(r.channel, r.width) : _('Ch %d').format(r.channel)) : fmt.DASH ]),
 				E('span', { 'class': 'vt-rsum-sub vt-tn' }, [ r.clients === 1 ? _('1 client') : _('%d clients').format(r.clients) ]),
-				E('span', { 'class': 'vt-rsum-rate vt-tn' }, [ r.disabled ? _('Disabled') : !r.up ? _('Down', 'vantage') : rr ? '↓ ' + fmt.bits(rr.tx) : fmt.DASH ]),
+				E('span', { 'class': 'vt-rsum-rate vt-tn' }, [ stateText ]),
 				icon('chevron', 'vt-ico-sm')
 			]);
 		}));
@@ -3512,11 +3643,15 @@ return view.extend(Object.assign({
 			}
 			var hist = st.hist.net[r.id] || [];
 			var clients = m.clients.filter(function(c) { return c.radio === r.id && !c.peer; });
-			return E('article', { 'class': 'vt-tile vt-radio vt-radio-' + (r.band || 'x') + (r.up ? '' : ' vt-radio-off'), 'data-radio': r.id }, [
+			var cac = !!(r.dfs && r.dfs.active);
+			var statusCls = r.disabled ? 'off' : cac ? 'info' : r.up ? 'ok' : 'err';
+			var statusLabel = r.disabled ? _('Disabled') : cac ? (r.dfs.left > 0 ? _('DFS check · %s').format(fmt.duration(r.dfs.left)) : _('DFS check'))
+				: r.up ? _('Up', 'vantage') : _('Down', 'vantage');
+			return E('article', { 'class': 'vt-tile vt-radio vt-radio-' + (r.band || 'x') + (r.up || cac ? '' : ' vt-radio-off'), 'data-radio': r.id }, [
 				E('header', { 'class': 'vt-radio-head' }, [
 					bandBadge(r.band),
 					E('span', { 'class': 'vt-radio-name' }, [ r.gen || r.id ]),
-					E('span', { 'class': 'vt-status vt-status-' + (r.disabled ? 'off' : r.up ? 'ok' : 'err') }, [ r.disabled ? _('Disabled') : r.up ? _('Up', 'vantage') : _('Down', 'vantage') ]),
+					E('span', { 'class': 'vt-status vt-status-' + statusCls + ' vt-tn' }, [ statusLabel ]),
 					E('button', { 'type': 'button', 'class': 'vt-icon-action', 'title': _('Radio details'), 'aria-label': _('Radio details'),
 						'click': function() { self.openDrawer('radio', r.id); } }, [ icon('chevron') ])
 				]),
@@ -3563,19 +3698,18 @@ return view.extend(Object.assign({
 	},
 
 	/* a wired host's traffic as a port to itself counts it: portRate's,
-	   or the rate a paired access point reports for it (theirs). What
-	   Top talkers ranks a wired host by */
+	   or the rate a paired access point reports for it (theirs) */
 	ownRate: function(c) {
 		var b = this.theirs(c);
 		return b ? b.rate : this.portRate(c);
 	},
 
-	/* what the Clients list shows for a wired host: ownRate's, else, for
-	   one sharing its port, the rate through this router (trafficRate;
-	   null without luci-app-vantage-traffic), which Top talkers does not
-	   rank by */
-	listRate: function(c) {
-		return c.shared && !this.theirs(c) ? this.trafficRate(c) : this.ownRate(c);
+	/* what the Clients list shows for a wired host and Top talkers ranks
+	   it by: ownRate's, else, for one sharing its port, the rate through
+	   this router (trafficRate; null without luci-app-vantage-traffic).
+	   m: a model not painted yet */
+	listRate: function(c, m) {
+		return c.shared && !this.theirs(c) ? this.trafficRate(c, m) : this.ownRate(c);
 	},
 
 	/* luci-app-vantage-traffic's answer for a poll (takeTraffic; undefined:
@@ -3617,13 +3751,13 @@ return view.extend(Object.assign({
 	   device routes: not the gateway, nor a host on a line's port or on a
 	   line's own network (a dumb access point's hosts reach the gateway
 	   past it, bridged, uncounted). null otherwise and without the package */
-	trafficRate: function(c) {
+	trafficRate: function(c, m) {
 		var t = this.st && this.st.trafficRates;
-		return t && this.trafficApplies(c) ? t[c.mac] || null : null;
+		return t && this.trafficApplies(c, m) ? t[c.mac] || null : null;
 	},
 
-	trafficApplies: function(c) {
-		var m = this.m;
+	trafficApplies: function(c, m) {
+		m = m || this.m;
 		if (!c.shared || this.theirs(c) || c.ap || c.gateway || this.linePort(c.port, m)) return false;
 		var onLine = ((m && m.uplinks) || []).some(function(x) {
 			var l3 = x && x.l3dev;
@@ -3693,16 +3827,19 @@ return view.extend(Object.assign({
 			   (all of them zero, or there would be a row): a station's
 			   (staRates: none before its second sample, nor where its
 			   counters cannot be read, here or on its access point), a
-			   wired host's own (ownRate) */
+			   wired host's (listRate) */
 			var stations = m.clients.filter(function(c) { return !self.pairedAp(c); });
 			var hosts = (m.wiredHosts || []).filter(function(c) { return self.talkHost(c); });
-			var measured = stations.some(function(c) { return !!self.st.staRates[c.mac]; }) || hosts.some(function(c) { return !!self.ownRate(c); });
+			var measured = stations.some(function(c) { return !!self.st.staRates[c.mac]; }) || hosts.some(function(c) { return !!self.listRate(c); });
 			/* wired hosts that all share their ports here are connected,
-			   and none of them can be measured. Not one a paired access
-			   point lists: its report has no rate for a host that shares
-			   its port there, and none before its second counter sample;
-			   which it is, the report does not say */
-			var shared = !stations.length && hosts.every(function(c) { return !c.ap && (c.shared || c.mixed) && !c.behind; });
+			   and none of them can be measured. Not one the traffic add-on
+			   answers for (its first rate needs two reads), nor one a
+			   paired access point lists: its report has no rate for a host
+			   that shares its port there, and none before its second
+			   counter sample; which it is, the report does not say */
+			var shared = !stations.length && hosts.every(function(c) {
+				return !c.ap && (c.shared || c.mixed) && !c.behind && !(self.st.traffic && self.st.traffic.acct !== false && self.trafficApplies(c));
+			});
 			dom.content(this.el.talkers, [ E('p', { 'class': 'vt-empty-inline' }, [ measured ? _('Nobody is moving data right now.')
 				: !stations.length && !hosts.length ? _('No clients connected.')
 				: shared ? _('No device has a port to itself; traffic on a shared port is not counted per device.')
@@ -3713,6 +3850,8 @@ return view.extend(Object.assign({
 			var c = (x.wired ? hostBy : byMac)[x.mac] || { mac: x.mac, name: x.name, icon: 'device' };
 			/* a paired access point's client says whose */
 			var at = c.ap || (x.wired && self.theirs(c)) || null;
+			/* counted by the traffic add-on: not all that it may move */
+			var through = x.wired && !at && c.shared;
 			var fill = E('span', { 'class': 'vt-talk-fill' });
 			setW(fill, x.share * 100);
 			/* built anew by every poll: data-mac says whose row it is (closeDrawer, and the focus below) */
@@ -3721,7 +3860,8 @@ return view.extend(Object.assign({
 				avatar(c, true),
 				E('span', { 'class': 'vt-talk-main' }, [
 					E('span', { 'class': 'vt-talk-top' }, [ E('span', { 'class': 'vt-talk-name vt-sens', 'title': c.name }, [ c.name ]),
-						at ? E('span', { 'class': 'vt-talk-via' }, kit.sensFmt(_('via %s'), [ kit.sens(at.name) ])) : '' ]),
+						at ? E('span', { 'class': 'vt-talk-via' }, kit.sensFmt(_('via %s'), [ kit.sens(at.name) ]))
+							: through ? E('span', { 'class': 'vt-talk-via vt-talk-through', 'title': [ self.trafficEvery(), _('Not counted: traffic with devices on the same network') ].concat(self.trafficNotes()).join('\n') }, [ _('through this router') ]) : '' ]),
 					E('span', { 'class': 'vt-talk-bar' }, [ fill ]),
 					E('span', { 'class': 'vt-talk-sub vt-tn', 'title': _('To device %s, from device %s').format(fmt.bits(x.down), fmt.bits(x.up)) }, [
 						E('b', {}, [ fmt.bits(x.total) ]), E('span', { 'class': 'vt-talk-share' }, [ fmt.pct(x.pct) ]), fmt.rates(x.down, x.up) ])
@@ -4327,7 +4467,9 @@ return view.extend(Object.assign({
 			n.clients += clients;
 		}
 		if (this.el.clients.getClientRects().length) {
-			m.ssids.forEach(function(s) { net(s.ssid, s.band, s.clients, s.mode); });
+			/* an MLO network's entries share one interface's clients */
+			var counted = Object.create(null);
+			m.ssids.forEach(function(s) { net(s.ssid, s.band, s.mlo && counted[s.id] ? 0 : s.clients, s.mode); counted[s.id] = true; });
 			this.aps().forEach(function(a) { a.nodes.forEach(function(n) { net(n.ssid, n.band, n.clients); }); });
 		}
 		give('ssid', nets.map(function(n) {

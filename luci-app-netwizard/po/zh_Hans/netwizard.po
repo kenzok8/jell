@@ -321,5 +321,20 @@ msgstr "启用检测更新提示"
 msgid "Auto-fetch"
 msgstr "自动获取"
 
+msgid "IPv6 Mode"
+msgstr "IPv6模式"
+
+msgid "Auto: standard mode, uses PD if the ISP provides it. Relay: when upstream only hands out IA_NA (no prefix delegation), e.g. ONT/router without PD."
+msgstr "自动模式：标准模式，如果ISP提供PD则使用。中继模式：当上游仅分配IA_NA（无前缀委托）时，例如没有PD的ONT/路由器。"
+
+msgid "Auto (standard, use PD if available)"
+msgstr "自动（标准，若可用则使用PD）"
+
+msgid "Prefix Delegation (recommended for PPPoE with PD)"
+msgstr "前缀委托（建议用于带PD的PPPoE）"
+
+msgid "Relay (upstream has no PD)"
+msgstr "中继模式（上游无PD）"
+
 msgid ""
 msgstr ""

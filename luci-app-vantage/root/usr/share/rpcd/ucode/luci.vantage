@@ -74,8 +74,10 @@
 //              hardware flow offloading is active, from the kernel
 //              module's live reference count and the firewall defaults'
 //              two offloading booleans, without exposing the firewall
-//              configuration to the login (#166). Read group
-//              luci-app-vantage.
+//              configuration to the login (#166). Where traffic shaping is
+//              on, also sqm: whether sch_cake is in use, and the device and
+//              qdisc of each enabled queue, as hardware offloading bypasses
+//              them. Read group luci-app-vantage.
 //   proxies    the running state of known proxy suites in PROXY_SERVICES,
 //              from procd's `service list`, with a bounded read-only
 //              fallback for non-procd suites (PassWall / PassWall 2: init
@@ -84,9 +86,10 @@
 //              service names, never arguments, environment or other
 //              services. Read group luci-app-vantage.
 //   survey     { device }: the channel survey of one Wi-Fi interface, for
-//              the noise floor: { mhz, noise } (dBm) for each channel the
-//              driver gives a noise value, at most MAX_SURVEY: one
-//              read-only NL80211 survey dump. Not through rpcd's iwinfo
+//              the noise floor and the airtime: { mhz, noise (dBm),
+//              active, busy, tx, rx, ext_busy (ms) }, each where the
+//              driver has it, at most MAX_SURVEY: one read-only
+//              NL80211 survey dump. Not through rpcd's iwinfo
 //              survey: libiwinfo has a survey for its NL80211 backend
 //              only, and for any other (the MediaTek mtwifi backend of
 //              the mt798x builds) rpcd calls the missing function and
@@ -188,7 +191,10 @@ const FDB_PARSE = 512;            // brforward records read one by one, all brid
 const NEIGH_FRESH_S = 300;        // a neighbour confirmed longer ago is not listed (a bridge forgets a host after as long)
 const NETWORK = 'network';        // read only, by switches(): switch_vlan sections
 const FIREWALL = 'firewall';      // read only, by offload(): defaults sections
+const SQM = 'sqm';                // read only, by sqm(): queue sections
 const OFFLOAD_REFCNT = '/sys/module/nft_flow_offload/refcnt';
+const CAKE_REFCNT = '/sys/module/sch_cake/refcnt';
+const MAX_SQM = 16;
 const BOARD = '/etc/board.json';
 const BOARD_MAX = 65536;          // bytes read of it
 const MAX_SWITCH_VLANS = 64;
@@ -249,6 +255,7 @@ const RE_VID = /^[0-9]{1,4}$/;
 const RE_VLAN_BASE = /^(.+)\.[0-9]{1,4}$/;
 const RE_VLAN_DEV = /^[A-Za-z0-9_-]{1,10}\.([0-9]{1,4})$/;  // 'eth1.1'
 const RE_REFCNT = /^[0-9]{1,6}$/;
+const RE_QDISC = /^[a-z0-9_-]{1,24}$/;
 const RE_PID = /^[0-9]+$/;
 const RE_NOT_ALNUM = /[^A-Za-z0-9]/g;
 
@@ -1374,6 +1381,45 @@ function offload() {
 	return (k != null || sw) ? (hw ? 'hw' : 'sw') : 'none';
 }
 
+// Read-only sqm / cake shaping state for the check against hardware flow
+// offloading: enabled, interface and qdisc of /etc/config/sqm's queues, and
+// whether sch_cake is in use. null without an enabled queue or a live cake.
+// A cake queue with no cake in use is stopped; of other qdiscs that is not
+// known, and they count as set up.
+function sqm() {
+	let ref = trim(readfile(CAKE_REFCNT, 16) ?? '');
+	let k = match(ref, RE_REFCNT) ? int(ref) : null;
+	let sq = cursor();
+	let queues = [];
+
+	if (sq.load(SQM)) {
+		sq.foreach(SQM, 'queue', (s) => {
+			if (!uci_true(s.enabled))
+				return;
+
+			let dev = netdev(s.interface);
+
+			if (!dev)
+				return;
+
+			let qdisc = (type(s.qdisc) == 'string' && match(s.qdisc, RE_QDISC)) ? s.qdisc : 'sqm';
+
+			if (qdisc == 'cake' && k === 0)
+				return;
+
+			if (length(queues) >= MAX_SQM)
+				return false;
+
+			push(queues, { dev, qdisc });
+		});
+	}
+
+	if (!length(queues))
+		return (k != null && k > 0) ? { active: true, cake: true, queues: [] } : null;
+
+	return { active: true, cake: k != null && k > 0, queues };
+}
+
 /* ------------------------------------------------------------- survey */
 
 // whether dev names an interface cfg80211 drives (its phy80211 link): any
@@ -1382,9 +1428,15 @@ function cfg80211_dev(dev) {
 	return netdev(dev) && dev != '.' && dev != '..' && access(NET + '/' + dev + '/phy80211');
 }
 
-// The channel survey of one Wi-Fi interface: [ { mhz, noise } ] for each
-// channel the driver reports with a noise value (dBm, a signed byte as
-// NL80211 carries it; 0 is "none"), at most MAX_SURVEY. Asked of the
+// a counter as the driver gives it, or null
+function counter(v) {
+	return (type(v) == 'int' && v >= 0 && v <= MAX_COUNTER) ? v : null;
+}
+
+// The channel survey of one Wi-Fi interface: [ { mhz, noise?, active?,
+// busy?, tx?, rx?, ext_busy? } ] for each channel the driver reports
+// with a noise value (dBm, a signed byte as NL80211 carries it; 0 is
+// "none") or active survey timing (ms), at most MAX_SURVEY. Asked of the
 // kernel only for an interface cfg80211 drives (cfg80211_dev).
 // The reply of a dump is an array of messages; null when it had none or
 // failed, false when it was cut short.
@@ -1398,12 +1450,34 @@ function survey(dev) {
 
 	for (let m in ((type(res) == 'array') ? res : ((type(res) == 'object') ? [ res ] : []))) {
 		let s = (type(m) == 'object' && type(m.survey_info) == 'object') ? m.survey_info : null;
-		let mhz = s?.frequency, noise = s?.noise;
+		let mhz = s?.frequency, noise = s?.noise, active = counter(s?.time);
+		let has_noise = type(noise) == 'int' && noise != 0 && noise >= -128 && noise <= 127;
+		let has_time = active != null && active > 0;
 
-		if (type(mhz) != 'int' || mhz <= 0 || mhz > MAX_MHZ || type(noise) != 'int' || noise == 0 || noise < -128 || noise > 127)
+		if (type(mhz) != 'int' || mhz <= 0 || mhz > MAX_MHZ || (!has_noise && !has_time))
 			continue;
 
-		push(out, { mhz, noise });
+		let row = { mhz };
+
+		if (has_noise)
+			row.noise = noise;
+
+		if (has_time) {
+			row.active = active;
+
+			let busy = counter(s?.busy), tx = counter(s?.time_tx), rx = counter(s?.time_rx), ext = counter(s?.ext_busy);
+
+			if (busy != null)
+				row.busy = busy;
+			if (tx != null)
+				row.tx = tx;
+			if (rx != null)
+				row.rx = rx;
+			if (ext != null)
+				row.ext_busy = ext;
+		}
+
+		push(out, row);
 
 		if (length(out) >= MAX_SURVEY)
 			break;
@@ -1424,11 +1498,6 @@ function qca_iface(dev) {
 					return i;
 
 	return null;
-}
-
-// a counter as the driver gives it, or null
-function counter(v) {
-	return (type(v) == 'int' && v >= 0 && v <= MAX_COUNTER) ? v : null;
 }
 
 // The counters of the stations on one Wi-Fi interface of a Qualcomm
@@ -1770,7 +1839,13 @@ const methods = {
 
 	routes: {
 		call: function() {
-			return { routes: routes(), offload: offload() };
+			let reply = { routes: routes(), offload: offload() };
+			let s = sqm();
+
+			if (s)
+				reply.sqm = s;
+
+			return reply;
 		}
 	},
 

@@ -111,6 +111,7 @@
 	"Give connected devices custom names and icons by MAC address. Saved on this router without modifying DHCP static leases, and kept across theme and firmware upgrades.": "按 MAC 地址为已连接设备设置自定义名称和图标。保存在本机路由器配置中，不修改 DHCP 静态地址分配，升级主题或保留配置刷机后依然保留。",
 	"Hidden network": "隐藏网络",
 	"Hide detailed status": "收起详细状态",
+	"Hide public IP and MAC addresses": "隐藏公网 IP 和 MAC 地址",
 	"High": "高负载",
 	"Home Wi-Fi": "家用无线",
 	"Icon": "图标",

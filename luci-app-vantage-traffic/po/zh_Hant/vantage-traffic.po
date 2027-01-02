@@ -11,5 +11,8 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 
 #: luci-app-vantage-traffic/root/usr/share/rpcd/acl.d/luci-app-vantage-traffic.json
-msgid "Vantage dashboard: per-device traffic through this router, from its connection tracking (luci.vantage.traffic hosts: bytes from and to each MAC address, no remote addresses). Experimental. Not part of the dashboard's own group: grant it with luci-app-vantage to a login that may see per-device traffic too"
-msgstr "Vantage 儀表板：經由此路由器的各裝置流量，來源為其連線追蹤（luci.vantage.traffic hosts：每個 MAC 位址的收發位元組數，不含遠端位址）。實驗性功能。不屬於儀表板自身的群組：請搭配 luci-app-vantage 授予可檢視各裝置流量的登入帳號"
+msgid "Vantage dashboard: per-device traffic through this router, from its connection tracking (luci.vantage.traffic hosts: bytes from and to each MAC address and how many connections it has, no remote addresses). Experimental. Not part of the dashboard's own group: grant it with luci-app-vantage to a login that may see per-device traffic too"
+msgstr "Vantage 儀表板：經由此路由器的各裝置流量，來源為其連線追蹤（luci.vantage.traffic hosts：每個 MAC 位址的收發位元組數和連線數，不含遠端位址）。實驗性功能。不屬於儀表板自身的群組：請搭配 luci-app-vantage 授予可檢視各裝置流量的登入帳號"
+
+#~ msgid "Vantage dashboard: per-device traffic through this router, from its connection tracking (luci.vantage.traffic hosts: bytes from and to each MAC address, no remote addresses). Experimental. Not part of the dashboard's own group: grant it with luci-app-vantage to a login that may see per-device traffic too"
+#~ msgstr "Vantage 儀表板：經由此路由器的各裝置流量，來源為其連線追蹤（luci.vantage.traffic hosts：每個 MAC 位址的收發位元組數，不含遠端位址）。實驗性功能。不屬於儀表板自身的群組：請搭配 luci-app-vantage 授予可檢視各裝置流量的登入帳號"

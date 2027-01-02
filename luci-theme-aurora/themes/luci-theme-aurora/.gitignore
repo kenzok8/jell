@@ -1,0 +1,23 @@
+# Node & package manager
+node_modules
+package-lock.json
+yarn.lock
+
+# Env files
+.env
+
+# System Configuration File
+.DS_Store
+
+# Superpowers AI workflow docs
+docs/superpowers/
+.dev/docs/superpowers/
+.superpowers/
+.worktrees/
+
+# Local decision records — of which only the template ships
+/.dev/decisions/*
+!/.dev/decisions/TEMPLATE.md
+
+# Local page snapshots for the dev /mocks/ route — see .dev/docs/DEVELOPMENT.md
+/.dev/mocks/

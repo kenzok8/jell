@@ -1,0 +1,226 @@
+.nav-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  text-decoration: none;
+  appearance: none;
+  cursor: pointer;
+  user-select: none;
+  background-color: transparent;
+  border: 0;
+  box-shadow: none;
+  transition: var(--_au-tr-c);
+
+  &:hover {
+    text-decoration: none;
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--focus-ring);
+  }
+}
+
+.nav-link {
+  display: block;
+  padding: var(--_au-s15) var(--_au-s3);
+  color: var(--text);
+  text-decoration: none;
+  border-radius: var(--radius-xl);
+  transition: var(--_au-tr-c);
+
+  &:hover {
+    text-decoration: none;
+    background-color: var(--hover-faint);
+  }
+}
+
+.navigation-direct {
+  color: var(--text);
+
+  &:hover {
+    color: var(--text);
+  }
+}
+
+.navigation-direct.is-active-page {
+  color: var(--brand);
+  background-color: var(--brand-subtle);
+
+  &:hover {
+    color: var(--brand);
+  }
+}
+
+:where(.sidebar-list) {
+  & .nav-row {
+    color: var(--text-muted);
+
+    &:hover {
+      color: var(--text);
+    }
+  }
+
+  & .navigation-direct:hover {
+    background-color: var(--hover-faint);
+  }
+}
+
+.navigation-group-toggle {
+  &::after {
+    flex-shrink: 0;
+    width: calc(var(--spacing) * 4.5);
+    height: calc(var(--spacing) * 4.5);
+    content: "";
+    background-color: currentColor;
+    opacity: 0.55;
+    mask: var(--_au-ico-arrow-right) center / cover no-repeat;
+    transition:
+      transform 250ms var(--_au-ease-io),
+      rotate 250ms var(--_au-ease-io),
+      opacity 250ms var(--_au-ease-io);
+  }
+
+  &:hover::after {
+    opacity: 1;
+  }
+}
+
+.navigation-group.is-expanded > .navigation-group-toggle {
+  color: var(--brand);
+
+  &::after {
+    rotate: 90deg;
+  }
+}
+
+.navigation-group.is-active-group > .navigation-group-toggle {
+  color: var(--brand);
+}
+
+.nav-icon {
+  flex-shrink: 0;
+  background-color: currentColor;
+  opacity: 0.55;
+  mask: var(--_au-menu-ico, var(--_au-ico-category)) center / contain no-repeat;
+  transition: opacity 150ms var(--_au-ease-io);
+}
+
+.nav-label,
+.nav-category-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.navigation-direct:hover .nav-icon,
+.navigation-group-toggle:hover .nav-icon,
+.navigation-direct.is-active-page .nav-icon,
+.navigation-group.is-expanded > .navigation-group-toggle .nav-icon,
+.navigation-group.is-active-group > .navigation-group-toggle .nav-icon {
+  opacity: 1;
+}
+
+.navigation-group-region {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 250ms var(--_au-ease-out),
+    opacity 250ms var(--_au-ease-out);
+}
+
+.navigation-group.is-expanded > .navigation-group-region {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.navigation-submenu-list {
+  min-height: 0;
+  overflow: hidden;
+  list-style: none;
+}
+
+.navigation-sublink {
+  position: relative;
+  display: flex;
+  font-weight: 500;
+  color: var(--text-muted);
+  text-decoration: none;
+  border-radius: var(--radius-xl);
+  transition: var(--_au-tr-c);
+
+  &:hover {
+    color: var(--text);
+    background-color: var(--hover-faint);
+  }
+}
+
+.navigation-sublink.is-active-page {
+  font-weight: 600;
+  color: var(--brand);
+  background-color: var(--brand-subtle);
+
+  &:hover {
+    color: var(--brand);
+  }
+}
+
+.nav-category-preview {
+  padding-bottom: var(--_au-s1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-subtle);
+  white-space: nowrap;
+
+  & .nav-preview-current {
+    color: var(--brand);
+  }
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="status"] {
+  --_au-menu-ico: var(--_au-ico-activity);
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="statistics"] {
+  --_au-menu-ico: var(--_au-ico-chart-bar);
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="nlbw"] {
+  --_au-menu-ico: var(--_au-ico-gauge);
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="system"] {
+  --_au-menu-ico: var(--_au-ico-settings);
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="services"] {
+  --_au-menu-ico: var(--_au-ico-apps);
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="nas"] {
+  --_au-menu-ico: var(--_au-ico-server);
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="control"] {
+  --_au-menu-ico: var(--_au-ico-adjustments);
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="network"] {
+  --_au-menu-ico: var(--_au-ico-world);
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="vpn"] {
+  --_au-menu-ico: var(--_au-ico-shield);
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="docker"] {
+  --_au-menu-ico: var(--_au-ico-box);
+}
+
+:is(.desktop-nav-title, .navigation-direct, .navigation-group-toggle)[data-section="asterisk"] {
+  --_au-menu-ico: var(--_au-ico-phone);
+}

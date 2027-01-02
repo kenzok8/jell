@@ -1,0 +1,271 @@
+#!/bin/sh
+
+readonly CONF_FILE="${CONF_FILE:-/etc/config/aurora}"
+readonly DEFAULT_TEMPLATE="${DEFAULT_TEMPLATE:-/usr/share/aurora/default.template}"
+readonly SAGE_GREEN_TEMPLATE="${SAGE_GREEN_TEMPLATE:-/usr/share/aurora/sage-green.template}"
+readonly AMBER_SAND_TEMPLATE="${AMBER_SAND_TEMPLATE:-/usr/share/aurora/amber-sand.template}"
+readonly MONOCHROME_TEMPLATE="${MONOCHROME_TEMPLATE:-/usr/share/aurora/monochrome.template}"
+readonly SKY_BLUE_TEMPLATE="${SKY_BLUE_TEMPLATE:-/usr/share/aurora/sky-blue.template}"
+readonly COLOR_TOKENS_FILE="${COLOR_TOKENS_FILE:-/usr/share/aurora/color-tokens.conf}"
+readonly DEVICE_DIR="${DEVICE_DIR:-/etc/aurora}"
+readonly PRE_MIGRATE_BACKUP="$DEVICE_DIR/pre-migrate.conf"
+readonly LOG_TAG="aurora"
+readonly SCHEMA_VERSION="7"
+
+log() {
+    logger -t "$LOG_TAG" "$1" 2>/dev/null || true
+}
+
+# Write a sparse initial /etc/config/aurora omitting the 67 default colour and
+# structural options so header.ut injects 0 B <style> and main.css's native
+# oklch() tokens apply directly. Templates on disk stay 100% full.
+write_sparse_default_config() {
+    local template="$1" tmp="${CONF_FILE}.tmp.$$"
+
+    grep -vE '^[[:space:]]*option[[:space:]]+(light_|dark_|struct_)' "$template" > "$tmp" && [ -s "$tmp" ] || {
+        rm -f "$tmp"
+        return 1
+    }
+    chmod 644 "$tmp" && mv -f "$tmp" "$CONF_FILE" || {
+        rm -f "$tmp"
+        return 1
+    }
+    uci -q revert aurora 2>/dev/null || true
+    uci -q set aurora.theme.active_preset='default' &&
+        uci -q set aurora.theme.config_version="$SCHEMA_VERSION" &&
+        uci -q commit aurora
+}
+
+migrate_structure_keys() {
+    local old
+
+    old=$(uci -q get aurora.theme.struct_container_max_width)
+    [ -n "$old" ] || return 0
+
+    if [ -z "$(uci -q get aurora.theme.struct_content_width_centered)" ]; then
+        uci -q set aurora.theme.struct_content_width_centered="$old" || return 1
+    fi
+    uci -q delete aurora.theme.struct_container_max_width || return 1
+    uci -q commit aurora || return 1
+    log "Renamed struct_container_max_width -> struct_content_width_centered (${old})"
+    return 0
+}
+
+is_valid_color_token() {
+    local candidate="$1" valid_tokens="$2" tok
+    for tok in $valid_tokens; do
+        [ "$candidate" = "$tok" ] && return 0
+    done
+    return 1
+}
+
+backup_pre_migrate_config() {
+    local tmp="${PRE_MIGRATE_BACKUP}.tmp.$$"
+    mkdir -p "$DEVICE_DIR" 2>/dev/null || return 0
+    if cp "$CONF_FILE" "$tmp" 2>/dev/null &&
+        chmod 644 "$tmp" 2>/dev/null &&
+        mv -f "$tmp" "$PRE_MIGRATE_BACKUP" 2>/dev/null; then
+        log "Backed up pre-v$SCHEMA_VERSION config to $PRE_MIGRATE_BACKUP"
+    else
+        rm -f "$tmp" 2>/dev/null
+    fi
+    return 0
+}
+
+# Non-destructive migration for pre-v7 configs: back up existing config,
+# migrate renamed structure keys first, prune only obsolete pre-v7 light_*/dark_*
+# colour keys absent from color-tokens.conf while preserving all valid user
+# colour overrides, custom images, layout options, and toolbar_item sections,
+# then stamp config_version='7'.
+migrate_pre_v7_config() {
+    local valid_tokens="" theme_dump key tok
+
+    backup_pre_migrate_config
+
+    if [ -z "$(uci -q get aurora.theme)" ]; then
+        uci -q set aurora.theme='aurora' || return 1
+    fi
+
+    migrate_structure_keys || return 1
+
+    if [ -r "$COLOR_TOKENS_FILE" ]; then
+        valid_tokens=$(grep -v '^#' "$COLOR_TOKENS_FILE" 2>/dev/null)
+    fi
+    [ -n "$valid_tokens" ] || {
+        log "Cannot read valid colour token list from $COLOR_TOKENS_FILE"
+        return 1
+    }
+
+    theme_dump=$(uci -q show aurora.theme 2>/dev/null) || return 1
+
+    while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        tok=${key#*_}
+        if ! is_valid_color_token "$tok" "$valid_tokens"; then
+            uci -q delete "aurora.theme.$key" || return 1
+            log "Pruned obsolete colour option aurora.theme.$key"
+        fi
+    done <<-EOF
+	$(printf '%s\n' "$theme_dump" | sed -n -e 's/^aurora\.theme\.\(light_[^=]*\)=.*/\1/p' -e 's/^aurora\.theme\.\(dark_[^=]*\)=.*/\1/p')
+	EOF
+
+    uci -q set aurora.theme.config_version="$SCHEMA_VERSION" || return 1
+    uci -q commit aurora || return 1
+    log "Migrated existing configuration in place to schema v$SCHEMA_VERSION"
+    return 0
+}
+
+# Sparsify an existing v7 config ONLY when it is still an untouched factory
+# default (active_source unset or builtin:default, no hub_applied, no custom
+# wallpaper/tunables, and every stored light_*/dark_*/struct_* value equals
+# default.template or legacy Lato). Any user customization is preserved 100%.
+migrate_untouched_v7_to_sparse() {
+    local template="$1" active_source active_preset line key val tpl_val changed=0
+    local theme_dump
+
+    [ "$template" = "$DEFAULT_TEMPLATE" ] || return 0
+    [ -z "$(uci -q get aurora.theme.hub_applied)" ] || return 0
+
+    active_source=$(uci -q get aurora.theme.active_source)
+    case "$active_source" in
+    ""|"builtin:default"|"builtin:classic") ;;
+    *) return 0 ;;
+    esac
+
+    active_preset=$(uci -q get aurora.theme.active_preset)
+    case "$active_preset" in
+    ""|"default"|"classic") ;;
+    *) return 0 ;;
+    esac
+
+    theme_dump=$(uci -q show aurora.theme 2>/dev/null) || return 1
+
+    # Never touch configs carrying login/main wallpapers or extra struct_* options.
+    while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        case "$key" in
+        struct_spacing|struct_radius_base|struct_content_width_centered|struct_font_sans|struct_font_mono) ;;
+        *) return 0 ;;
+        esac
+    done <<-EOF
+	$(printf '%s\n' "$theme_dump" | sed -n 's/^aurora\.theme\.\(struct_[^=]*\)=.*/\1/p')
+	EOF
+
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        key=${line%%=*}
+        val=${line#*=}
+        tpl_val=$(sed -n "s/^[[:space:]][[:space:]]*option[[:space:]][[:space:]]*${key}[[:space:]][[:space:]]*'\(.*\)'$/\1/p" "$template" | head -1)
+        [ "$val" = "$tpl_val" ] || return 0
+    done <<-EOF
+	$(printf '%s\n' "$theme_dump" | sed -n -e "s/^aurora\.theme\.\(light_[^=]*\)='\(.*\)'$/\1=\2/p" -e "s/^aurora\.theme\.\(dark_[^=]*\)='\(.*\)'$/\1=\2/p")
+	EOF
+
+    for key in struct_spacing struct_radius_base struct_content_width_centered struct_font_mono; do
+        val=$(uci -q get "aurora.theme.$key")
+        [ -n "$val" ] || continue
+        tpl_val=$(sed -n "s/^[[:space:]][[:space:]]*option[[:space:]][[:space:]]*${key}[[:space:]][[:space:]]*'\(.*\)'$/\1/p" "$template" | head -1)
+        [ "$val" = "$tpl_val" ] || return 0
+    done
+
+    val=$(uci -q get aurora.theme.struct_font_sans)
+    if [ -n "$val" ]; then
+        tpl_val=$(sed -n "s/^[[:space:]][[:space:]]*option[[:space:]][[:space:]]*struct_font_sans[[:space:]][[:space:]]*'\(.*\)'$/\1/p" "$template" | head -1)
+        if [ "$val" != "$tpl_val" ] && [ "$val" != '"Lato", ui-sans-serif, system-ui, sans-serif' ]; then
+            return 0
+        fi
+    fi
+
+    while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        uci -q delete "aurora.theme.$key" || return 1
+        changed=1
+    done <<-EOF
+	$(printf '%s\n' "$theme_dump" | sed -n -e 's/^aurora\.theme\.\(light_[^=]*\)=.*/\1/p' -e 's/^aurora\.theme\.\(dark_[^=]*\)=.*/\1/p')
+	EOF
+
+    for key in struct_spacing struct_radius_base struct_content_width_centered struct_font_sans struct_font_mono; do
+        if [ -n "$(uci -q get "aurora.theme.$key")" ]; then
+            uci -q delete "aurora.theme.$key" || return 1
+            changed=1
+        fi
+    done
+
+    if [ "$changed" -eq 1 ]; then
+        if [ -n "$(uci -q get aurora.theme.active_fingerprint)" ]; then
+            uci -q delete aurora.theme.active_fingerprint
+            uci -q delete aurora.theme.active_source
+        fi
+        uci -q commit aurora || return 1
+        log "Sparsified untouched factory default config"
+    fi
+    return 0
+}
+
+main() {
+    local template="" ver=""
+
+    log "Initializing Aurora theme configuration"
+
+    if [ -f "$DEFAULT_TEMPLATE" ]; then
+        template="$DEFAULT_TEMPLATE"
+    elif [ -f "$SAGE_GREEN_TEMPLATE" ]; then
+        template="$SAGE_GREEN_TEMPLATE"
+    elif [ -f "$AMBER_SAND_TEMPLATE" ]; then
+        template="$AMBER_SAND_TEMPLATE"
+    elif [ -f "$MONOCHROME_TEMPLATE" ]; then
+        template="$MONOCHROME_TEMPLATE"
+    elif [ -f "$SKY_BLUE_TEMPLATE" ]; then
+        template="$SKY_BLUE_TEMPLATE"
+    fi
+
+    if [ ! -f "$CONF_FILE" ]; then
+        if [ -z "$template" ]; then
+            log "Template missing: $DEFAULT_TEMPLATE"
+            exit 1
+        fi
+        if write_sparse_default_config "$template"; then
+            log "First-time initialization: Sparse config created at schema v$SCHEMA_VERSION"
+            exit 0
+        else
+            log "Failed to create config from template"
+            exit 1
+        fi
+    fi
+
+    log "Configuration already exists, checking colour token schema"
+    if ! uci -q show aurora >/dev/null 2>&1; then
+        log "Existing $CONF_FILE could not be parsed by uci"
+        exit 1
+    fi
+
+    ver=$(uci -q get aurora.theme.config_version)
+    case "$ver" in
+    "$SCHEMA_VERSION")
+        migrate_structure_keys || exit 1
+        if [ -n "$template" ]; then
+            migrate_untouched_v7_to_sparse "$template" || exit 1
+        fi
+        ;;
+    ""|*[!0-9]*)
+        migrate_pre_v7_config || exit 1
+        if [ -n "$template" ]; then
+            migrate_untouched_v7_to_sparse "$template" || exit 1
+        fi
+        ;;
+    *)
+        if [ "$ver" -gt "$SCHEMA_VERSION" ]; then
+            log "Config version $ver is newer than supported v$SCHEMA_VERSION; leaving intact"
+            exit 0
+        fi
+        migrate_pre_v7_config || exit 1
+        if [ -n "$template" ]; then
+            migrate_untouched_v7_to_sparse "$template" || exit 1
+        fi
+        ;;
+    esac
+}
+
+main
+
+exit 0

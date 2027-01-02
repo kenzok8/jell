@@ -111,6 +111,7 @@
 	"Give connected devices custom names and icons by MAC address. Saved on this router without modifying DHCP static leases, and kept across theme and firmware upgrades.": "MAC 주소별로 연결된 기기에 사용자 지정 이름과 아이콘을 지정합니다. DHCP 고정 임대를 수정하지 않고 라우터에 저장되며 테마 및 펌웨어 업그레이드 후에도 유지됩니다.",
 	"Hidden network": "숨겨진 네트워크",
 	"Hide detailed status": "자세한 상태 숨기기",
+	"Hide public IP and MAC addresses": "공인 IP 및 MAC 주소 숨기기",
 	"High": "높음",
 	"Home Wi-Fi": "가정용 Wi-Fi",
 	"Icon": "아이콘",

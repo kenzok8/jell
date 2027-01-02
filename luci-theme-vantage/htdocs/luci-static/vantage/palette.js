@@ -41,7 +41,7 @@
 			dark:  { bg: '000000', s1: '0b0c0f', s2: '121419', s3: '1a1d24', accent: '38bdf8', ok: '2dd4bf', warn: 'f5b84a', err: 'ff6b6b', info: '6cb4ff' }
 		},
 		nord: {
-			light: { bg: 'e5e9f0', s1: 'f4f6f9', s2: 'ffffff', s3: 'e5e9f0', accent: '2e6f95', ok: '3b7a48', warn: '945d00', err: 'b93746', info: '2d5fa3' },
+			light: { bg: 'e5e9f0', s1: 'f4f6f9', s2: 'ffffff', s3: 'e5e9f0', accent: '2e6f95', ok: '3b7a48', warn: '945d00', err: 'b93746', info: '5146a0' },
 			dark:  { bg: '242933', s1: '2e3440', s2: '353c4a', s3: '3b4252', accent: '88c0d0', ok: 'a3be8c', warn: 'ebcb8b', err: 'f29099', info: '8fb4dc' }
 		},
 		catppuccin: {
@@ -53,11 +53,11 @@
 			dark:  { bg: '13141c', s1: '1a1b26', s2: '222433', s3: '292e42', accent: '7aa2f7', ok: '73daca', warn: 'e0af68', err: 'f7768e', info: '7dcfff' }
 		},
 		gruvbox: {
-			light: { bg: 'ece0c0', s1: 'f9f2dd', s2: 'fffbee', s3: 'e9dbb6', accent: '985d00', ok: '3b7341', warn: '9e4c00', err: 'b8251a', info: '1f6478' },
+			light: { bg: 'ece0c0', s1: 'f9f2dd', s2: 'fffbee', s3: 'e9dbb6', accent: '985d00', ok: '3b7341', warn: 'b83f00', err: '9a0020', info: '1f6478' },
 			dark:  { bg: '1d2021', s1: '282828', s2: '32302f', s3: '3c3836', accent: 'fabd2f', ok: 'a6cc7a', warn: 'fe9642', err: 'fb7365', info: '8ec0b8' }
 		},
 		rosepine: {
-			light: { bg: 'f2e9e1', s1: 'faf4ed', s2: 'fffaf3', s3: 'ece2d8', accent: 'a94162', ok: '24737e', warn: '995c0c', err: 'ba2c52', info: '6a4aa6' },
+			light: { bg: 'f2e9e1', s1: 'faf4ed', s2: 'fffaf3', s3: 'ece2d8', accent: 'a94162', ok: '24737e', warn: '995c0c', err: 'c9281f', info: '6a4aa6' },
 			dark:  { bg: '14121f', s1: '1f1d2e', s2: '26233a', s3: '2f2b45', accent: 'ebbcba', ok: '9ccfd8', warn: 'f6c177', err: 'f07c9c', info: 'c4a7e7' }
 		},
 		solarized: {

@@ -167,6 +167,8 @@ const PROVIDED_KINDS = [ 'client', 'radio', 'ssid', 'interface' ];
 const PROVIDED_MAX = 8;
 const PROVIDED_SCAN = 64;                 /* entries looked at, of however many came */
 const PROVIDED_TEXT = 128, PROVIDED_WORDS = 512;
+/* rows of the open page the search looks through */
+const ONPAGE_ROWS = 1000;
 const callLookSet = rpc.declare({ object: 'uci', method: 'set', params: [ 'config', 'section', 'values' ], reject: true });
 const callLookCommit = rpc.declare({ object: 'uci', method: 'commit', params: [ 'config' ], reject: true });
 /* While an apply awaits its rollback, rpcd refuses commit and revert alike, but not set: a pick set
@@ -555,21 +557,173 @@ function providedEntries(list) {
 	return out;
 }
 
+/* On-page entries rank title matches first, then detail/word matches
+   without discarding detail matches when a title also matches. */
+function rankOnPage(query, pool) {
+	const onTitle = [], onPath = [];
+	for (const e of pool) {
+		const t = fuzzy(query, e.title);
+		if (t) { onTitle.push({ e, score: t.score, idx: t.idx }); continue; }
+		const p = pathScore(query, e.find || e.path);
+		if (p != null) onPath.push({ e, score: p, idx: [] });
+	}
+	onTitle.sort((a, b) => b.score - a.score);
+	onPath.sort((a, b) => b.score - a.score);
+	return onTitle.concat(onPath);
+}
+
 /* The palette with a query: the pages as rankPalette left them and, where
    a provider answered, its entries ranked the same way a kind at a time,
-   each kind under its header. The part that holds the best match comes
-   first, the pages on a tie; while they lead they go without a header,
-   as they do alone. pages: [ { e, score, idx } ]; provided:
-   providedEntries'; pagesHead: the pages' header -> [ { r, head, path } ] */
-function paletteSections(query, pages, provided, pagesHead) {
+   each kind under its header (plus optional on-page entries for other LuCI
+   views). The part that holds the best match comes first, the pages on a
+   tie; while they lead they go without a header, as they do alone. pages:
+   [ { e, score, idx } ]; provided: providedEntries'; pagesHead: the pages'
+   header; extra: optional on-page entries -> [ { r, head, path } ] */
+function paletteSections(query, pages, provided, pagesHead, extra) {
 	const parts = [ { rows: pages, head: pagesHead, pages: true } ];
 	for (const kind of PROVIDED_KINDS) {
 		const mine = provided.filter(e => e.kind === kind);
 		if (mine.length) parts.push({ rows: rankPalette(query, mine), head: mine[0].group });
 	}
+	if (Array.isArray(extra) && extra.length) {
+		const ranked = rankOnPage(query, extra).slice(0, PROVIDED_MAX);
+		if (ranked.length) parts.push({ rows: ranked, head: extra[0].group });
+	}
 	/* sort() keeps the order of equals: the pages, then the kinds as listed */
 	const order = parts.filter(p => p.rows.length).sort((a, b) => b.rows[0].score - a.rows[0].score);
 	return order.flatMap((p, n) => p.rows.map((r, i) => ({ r, head: (i || (p.pages && !n)) ? null : p.head, path: r.e.path })));
+}
+
+/* Pending UCI changes summary and lockout-risk classification (LuCI's
+   .uci-dialog modal). Pure over extracted [ { pkg, lines: [ { kind, text } ] } ]
+   so unit tests cover every package and risk rule without a DOM. */
+const UCI_RISK_NETWORK = /^uci (?:add network (?:interface|device|bridge-vlan|switch(?:_vlan|_port)?)\b|del network\.[^\s.]+$|rename network\.[^\s.=]+=)|\bnetwork\.(?:lan\b|[^\s.]+\.(?:ipaddr|ip6addr|netmask|gateway|proto|disabled|device|ports|ifname|vid|vlan|type|name|vlan_filtering|enable_vlan|local|auto)\b)/;
+const UCI_RISK_WIRELESS = /^uci (?:add wireless (?:wifi-device|wifi-iface)\b|del wireless\.[^\s.]+$|rename wireless\.[^\s.=]+=)|\bwireless\.[^\s.]+\.(?:disabled|ssid|encryption|key|channel|network|mode|macfilter|maclist)\b/;
+const UCI_QUIET_FIREWALL = /^uci \S+ firewall\.[^\s.]+\.(?:name|counter|log|log_limit|reflection\w*)(?:=|$)/;
+/* A new port forward can lock nobody out unless it takes a port the router
+   is managed on (or names none, which takes them all). */
+function uciFirewallRisk(texts) {
+	const ports = [];
+	for (const t of texts) {
+		const opt = /\bfirewall\.@redirect\[-1\]\.(\w+)=(.*)$/.exec(t);
+		if (/^uci add firewall redirect\b/.test(t)) ports.push('');
+		else if (opt && ports.length) {
+			if (opt[1] === 'src_dport') ports[ports.length - 1] = opt[2].replace(/'/g, '');
+		}
+		else if (!UCI_QUIET_FIREWALL.test(t)) return true;
+	}
+	return ports.some(p => {
+		const m = /^(\d+)(?:[-:](\d+))?$/.exec(p);
+		return !m || [ 22, 80, 443 ].some(n => n >= +m[1] && n <= +(m[2] || m[1]));
+	});
+}
+/* Nothing runs over a WireGuard interface that is only being added. */
+function uciNetworkRisk(texts) {
+	const has = t => texts.indexOf(t) >= 0;
+	return texts.some(t => {
+		const m = /\bnetwork\.([^\s.=]+)\./.exec(t);
+		return UCI_RISK_NETWORK.test(t) && !(m && has(`uci set network.${m[1]}=interface`) && has(`uci set network.${m[1]}.proto='wireguard'`));
+	});
+}
+function uciChangesSummary(groups) {
+	const packages = [], risks = [];
+	const addRisk = r => { if (risks.indexOf(r) < 0) risks.push(r); };
+	let total = 0, add = 0, change = 0, remove = 0;
+	for (const g of Array.isArray(groups) ? groups : []) {
+		if (!g || !g.pkg || !Array.isArray(g.lines) || !g.lines.length) continue;
+		const pkg = String(g.pkg);
+		let pAdd = 0, pChange = 0, pRemove = 0;
+		for (const l of g.lines) {
+			if (!l) continue;
+			if (l.kind === 'add') pAdd++;
+			else if (l.kind === 'remove') pRemove++;
+			else pChange++;
+		}
+		const pTotal = pAdd + pChange + pRemove;
+		const texts = g.lines.filter(Boolean).map(l => String(l.text || '').trim());
+		if (pTotal && (pkg === 'uhttpd' || pkg === 'dropbear' || pkg === 'rpcd' ||
+			(pkg === 'network' && uciNetworkRisk(texts)) ||
+			(pkg === 'firewall' && uciFirewallRisk(texts)) ||
+			(pkg === 'wireless' && texts.some(t => UCI_RISK_WIRELESS.test(t))))) addRisk(pkg);
+		total += pTotal; add += pAdd; change += pChange; remove += pRemove;
+		packages.push({ pkg, total: pTotal, add: pAdd, change: pChange, remove: pRemove });
+	}
+	return { total, add, change, remove, packages, risks };
+}
+
+function uciRiskLabel(risk) {
+	switch (risk) {
+	case 'network': return _('Network or LAN settings');
+	case 'firewall': return _('Firewall rules or zone policies');
+	case 'uhttpd': return _('Web server (uHTTPd) settings');
+	case 'dropbear': return _('SSH (Dropbear) access');
+	case 'rpcd': return _('Login accounts (rpcd)');
+	case 'wireless': return _('Wi-Fi settings');
+	}
+	return null;
+}
+
+/* Visible text of a DOM subtree, excluding tooltips, buttons, form controls,
+   hidden dropdown fragments and sensitive values (.vt-sens). */
+function visibleNodeText(root) {
+	if (!root) return '';
+	if (!root.childNodes || !root.childNodes.length)
+		return String(root.textContent || '').replace(/\s+/g, ' ').trim();
+	const parts = [];
+	const walk = n => {
+		if (!n) return;
+		if (n.nodeType === 3) {
+			const s = String(n.data != null ? n.data : n.textContent || '').replace(/\s+/g, ' ').trim();
+			if (s) parts.push(s);
+			return;
+		}
+		if (n.nodeType !== 1) return;
+		if (n.hidden || (n.style && n.style.display === 'none')) return;
+		if (n.matches && n.matches('.cbi-tooltip, .hide-close, .vt-sens, button, .btn, .cbi-button, script, style, input, select, textarea')) return;
+		for (const c of Array.from(n.childNodes || [])) walk(c);
+	};
+	for (const c of Array.from(root.childNodes)) walk(c);
+	return parts.join(' ').replace(/\s+/g, ' ').replace(/ ([,;])/g, '$1').trim();
+}
+
+/* Readable text of one LuCI table cell for cross-page Ctrl+K search:
+   skips passwords, sensitive values and action/checkbox cells; understands
+   LuCI's .cbi-dynlist and .cbi-dropdown widgets as well as plain text,
+   text inputs and selects. */
+function pageCellText(cell) {
+	if (!cell || (cell.matches && cell.matches('.cbi-section-actions, .drag-handle, .cbi-section-remove, .vt-sens'))) return '';
+	if (cell.closest && cell.closest('.vt-sens')) return '';
+	if (cell.querySelector && cell.querySelector('input[type="password"], input.cbi-input-password')) return '';
+	const dyn = cell.querySelector ? cell.querySelector('.cbi-dynlist') : null;
+	if (dyn && dyn.querySelectorAll) {
+		const items = [];
+		for (const sp of dyn.querySelectorAll('.item > span')) {
+			const t = visibleNodeText(sp);
+			if (t && items.indexOf(t) < 0) items.push(t);
+		}
+		return items.join(', ');
+	}
+	const dd = cell.querySelector ? cell.querySelector('.cbi-dropdown') : null;
+	if (dd && dd.querySelectorAll) {
+		let lis = Array.from(dd.querySelectorAll('ul:not(.dropdown) > li[display]:not([placeholder]), ul:not(.dropdown) > li[selected]:not([placeholder])'));
+		if (!lis.length) lis = Array.from(dd.querySelectorAll('ul > li[selected]:not([placeholder])'));
+		const items = [];
+		for (const li of lis) {
+			const t = visibleNodeText(li);
+			if (t && items.indexOf(t) < 0) items.push(t);
+		}
+		return items.join(', ');
+	}
+	const ctrl = cell.querySelector ? cell.querySelector('select, input[type="text"]:not(.create-item-input), input:not([type]):not(.create-item-input)') : null;
+	if (ctrl) {
+		if (ctrl.tagName === 'SELECT' && ctrl.options && ctrl.selectedIndex >= 0) {
+			const opt = ctrl.options[ctrl.selectedIndex];
+			return opt ? String(opt.textContent || '').replace(/\s+/g, ' ').trim() : '';
+		}
+		return String(ctrl.value || '').replace(/\s+/g, ' ').trim();
+	}
+	if (cell.querySelector && cell.querySelector('.cbi-checkbox, input[type="checkbox"]')) return '';
+	return visibleNodeText(cell);
 }
 
 /* The palette without a query: rows under their category's header, which
@@ -2624,7 +2778,7 @@ return baseclass.extend({
 		const overlay = E('div', { 'class': 'vt-pal-overlay' }, box);
 		overlay.addEventListener('mousedown', ev => { if (ev.target === overlay) this.closePalette(); });
 
-		this.pal = { overlay, input, list, count, items: [], active: 0, answered: false };
+		this.pal = { overlay, input, list, count, items: [], active: 0, answered: false, onPage: null };
 		input.addEventListener('input', () => this.filterPalette());
 		input.addEventListener('keydown', ev => this.handlePaletteKeys(ev));
 
@@ -2658,6 +2812,136 @@ return baseclass.extend({
 		return { entries, answered };
 	},
 
+	/* On-page search entries for non-dashboard LuCI pages (tabs, visible
+	   section headings, and visible table rows). Never runs when a page
+	   already answers PALETTE_EVENT (the dashboard). Jumping scrolls and
+	   focuses passively, never clicking action buttons. */
+	highlightJump(target) {
+		if (!target || !target.isConnected) return;
+		if (this.jumpHit && this.jumpHit.el) {
+			this.jumpHit.el.classList.remove('vt-pal-hit');
+			window.clearTimeout(this.jumpHit.timer);
+		}
+		if (!target.hasAttribute('tabindex') && !/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(target.tagName))
+			target.setAttribute('tabindex', '-1');
+		if (target.focus) target.focus({ preventScroll: true });
+		if (target.scrollIntoView) target.scrollIntoView({ block: 'center', behavior: this.stillNavigation() ? 'instant' : 'smooth' });
+		target.classList.add('vt-pal-hit');
+		const timer = window.setTimeout(() => {
+			target.classList.remove('vt-pal-hit');
+			if (this.jumpHit && this.jumpHit.el === target) this.jumpHit = null;
+		}, 1600);
+		this.jumpHit = { el: target, timer };
+	},
+
+	onPageEntries() {
+		const view = document.getElementById('view');
+		/* an open dialog keeps the focus: nothing behind it to go to */
+		if (!view || document.body.classList.contains('modal-overlay-active')) return [];
+		const out = [], seen = new Set(), group = _('On this page');
+		const clip = (s, max) => s.length > max ? s.slice(0, max) : s;
+		const pushEntry = (title, detail, words, run) => {
+			const t = clip(String(title || '').replace(/\s+/g, ' ').trim(), PROVIDED_TEXT);
+			if (!t) return;
+			const d = clip(String(detail || '').replace(/\s+/g, ' ').trim(), PROVIDED_TEXT);
+			const k = t.toLowerCase() + '|' + d.toLowerCase();
+			if (seen.has(k)) return;
+			seen.add(k);
+			out.push({ kind: 'onpage', group, title: t, path: d, find: clip((d + ' ' + String(words || '')).trim(), PROVIDED_WORDS), run });
+		};
+		/* 1. Form tabs / page section jumps tracked by watchPageTabs() */
+		const tabKind = (this.liveTabs && this.liveTabs.jump) ? _('Section', 'vantage-theme') : _('Tab', 'vantage-theme');
+		const walkTabs = (list, parent, depth) => {
+			if (!Array.isArray(list) || depth > 3) return;
+			for (const t of list) {
+				if (!t || !t.title || !t.key) continue;
+				pushEntry(t.title, parent || tabKind, t.key, () => {
+					this.selectFormTab(t.key, false);
+					if (this.liveTabs && !this.liveTabs.jump) {
+						const ctl = this.liveTabs.controls.get(t.key);
+						if (ctl && ctl.isConnected) {
+							if (ctl.focus) ctl.focus({ preventScroll: true });
+							if (ctl.scrollIntoView) ctl.scrollIntoView({ block: 'nearest', behavior: this.stillNavigation() ? 'instant' : 'smooth' });
+						}
+					}
+				});
+				if (t.subs && t.subs.length) walkTabs(t.subs, t.title, depth + 1);
+			}
+		};
+		if (this.liveTabs && Array.isArray(this.liveTabs.tree)) walkTabs(this.liveTabs.tree, '', 1);
+		/* 2. Visible section headings outside modals and Vantage app views */
+		let hCount = 0;
+		const headings = view.querySelectorAll('.cbi-section > h3, .cbi-section > .cbi-title > h3, fieldset > legend');
+		for (const h of headings) {
+			if (hCount >= 24) break;
+			if (h.classList && h.classList.contains('vt-repeat')) continue;
+			if ((h.closest && h.closest('.modal, [role="dialog"], [data-tab-active="false"], .vt-app, .vt-sens')) || h.hidden) continue;
+			if (h.getClientRects && !h.getClientRects().length) continue;
+			const raw = Array.from(h.childNodes || []).filter(n => n.nodeType === 3).map(n => n.data || n.textContent || '').join('').trim() || visibleNodeText(h);
+			const title = raw.replace(/\s+/g, ' ').trim();
+			if (!title || seen.has(title.toLowerCase() + '|' + tabKind.toLowerCase())) continue;
+			hCount++;
+			pushEntry(title, _('Section', 'vantage-theme'), '', () => this.highlightJump(h));
+		}
+		/* 3. Visible table rows (DHCP leases, firewall rules, wireless, interfaces, startup...) */
+		const rowVals = tr => {
+			const vals = [];
+			const trTitle = tr.getAttribute ? String(tr.getAttribute('data-title') || '').replace(/\s+/g, ' ').trim() : '';
+			if (trTitle) vals.push(trTitle);
+			const cells = tr.querySelectorAll ? tr.querySelectorAll(':scope > td, :scope > .td') : [];
+			for (const c of cells) {
+				const v = pageCellText(c);
+				if (v && vals.indexOf(v) < 0) vals.push(v);
+			}
+			return vals;
+		};
+		const findLiveRow = (tr, sid, id, fp) => {
+			if (tr && tr.isConnected) return tr;
+			const liveView = document.getElementById('view');
+			if (!liveView) return null;
+			if (id && document.getElementById) {
+				const byId = document.getElementById(id);
+				if (byId && liveView.contains && liveView.contains(byId)) return byId;
+			}
+			const candidates = liveView.querySelectorAll ? liveView.querySelectorAll('table.table tbody > tr, .table > .tr') : [];
+			for (const c of candidates) {
+				if (sid && c.getAttribute && c.getAttribute('data-sid') === sid) return c;
+				if (fp && rowVals(c).slice(0, 3).join('\0') === fp) return c;
+			}
+			return null;
+		};
+		const rows = view.querySelectorAll('table.table tbody > tr, .table > .tr');
+		const found = [], times = new Map();
+		for (const tr of rows) {
+			if (found.length >= ONPAGE_ROWS) break;
+			if (tr.matches && tr.matches('.table-titles, .cbi-section-table-titles, .cbi-section-table-descr, .cbi-section-table-filter, .cbi-section-table-footer, .placeholder')) continue;
+			if ((tr.closest && tr.closest('.modal, [role="dialog"], [data-tab-active="false"], .vt-app, .vt-sens')) || tr.hidden || (tr.style && tr.style.display === 'none')) continue;
+			if (tr.getClientRects && !tr.getClientRects().length) continue;
+			const vals = rowVals(tr);
+			if (!vals.length) continue;
+			found.push([ tr, vals ]);
+			for (const v of vals) times.set(v, (times.get(v) || 0) + 1);
+		}
+		for (const [ tr, vals ] of found) {
+			const sid = tr.getAttribute ? (tr.getAttribute('data-sid') || '') : '';
+			const id = tr.id || '';
+			const fp = vals.slice(0, 3).join('\0');
+			/* rows that lead with a number (Startup priority, Processes PID) go
+			   by their rarest word: the command, not the owner "root" */
+			let title = vals[0];
+			if (/^\d+$/.test(title)) {
+				for (const v of vals)
+					if (/\p{L}/u.test(v) && (title === vals[0] || times.get(v) < times.get(title))) title = v;
+			}
+			const rest = vals.filter(v => v !== title);
+			pushEntry(title, rest.slice(0, 2).join(' · '), rest.slice(2).join(' '), () => {
+				const live = findLiveRow(tr, sid, id, fp);
+				if (live) this.highlightJump(live);
+			});
+		}
+		return out;
+	},
+
 	filterPalette() {
 		const pal = this.pal;
 		const q = pal.input.value.trim();
@@ -2670,9 +2954,14 @@ return baseclass.extend({
 		}
 		const found = q ? rankPalette(q, pool) : null;
 		const results = q ? found.slice(0, 40) : pool.map(e => ({ e, idx: [] }));
+		let onPage = [];
+		if (q && !got.answered) {
+			if (!pal.onPage) pal.onPage = this.onPageEntries();
+			onPage = pal.onPage;
+		}
 		/* without a query a provider's entries come after the pages and
 		   actions, which stay where they are on every page */
-		const rows = q ? paletteSections(q, results, got.entries, _('Pages and actions'))
+		const rows = q ? paletteSections(q, results, got.entries, _('Pages and actions'), onPage)
 			: paletteLayout(results.concat(got.entries.map(e => ({ e, idx: [] }))));
 
 		pal.list.textContent = '';
@@ -2694,7 +2983,7 @@ return baseclass.extend({
 		});
 
 		if (!rows.length)
-			pal.list.appendChild(E('li', { 'class': 'vt-pal-empty', 'role': 'presentation' }, [ got.answered ? _('Nothing found') : _('No matching pages') ]));
+			pal.list.appendChild(E('li', { 'class': 'vt-pal-empty', 'role': 'presentation' }, [ (got.answered || onPage.length) ? _('Nothing found') : _('No matching pages') ]));
 
 		/* every page that matched, shown or not, and the provider's rows */
 		const total = q ? found.length + rows.length - results.length : 0;
@@ -4148,6 +4437,85 @@ return baseclass.extend({
 			.forEach(desc => this.addIntroHelp(desc));
 		this.markRepeats();
 		this.decorateRowActions();
+		this.decorateUciChanges();
+	},
+
+	/* Pending UCI changes modal (.modal.uci-dialog): package summary jump
+	   chips and a passive lockout-risk note when staged changes touch LAN,
+	   firewall, web server, SSH or Wi-Fi. LuCI's own diff lines and Apply /
+	   Revert buttons stay untouched. */
+	decorateUciChanges() {
+		document.querySelectorAll('#modal_overlay > .modal.uci-dialog .uci-change-list:not([data-vt-uci-done])').forEach(list => {
+			const groups = [], heads = new Map();
+			let current = null;
+			for (const child of Array.from(list.children || [])) {
+				if (child.tagName === 'H5') {
+					const raw = (child.textContent || '').trim();
+					const m = /^#\s*\/etc\/config\/([^\s/]+)/.exec(raw);
+					const pkg = m ? m[1] : raw.replace(/^#\s*/, '');
+					current = { pkg, lines: [], el: child };
+					groups.push(current);
+					if (pkg && !heads.has(pkg)) heads.set(pkg, child);
+					continue;
+				}
+				if (!current) continue;
+				const tag = child.tagName;
+				if (tag !== 'INS' && tag !== 'DEL' && tag !== 'VAR') continue;
+				const kind = tag === 'INS' ? 'add'
+					: tag === 'DEL' ? 'remove'
+					: (child.querySelector && child.querySelector('del') && !child.querySelector('ins')) ? 'remove' : 'change';
+				current.lines.push({ kind, text: (child.textContent || '').trim() });
+			}
+			const summary = uciChangesSummary(groups);
+			if (!summary.total) return;
+			list.setAttribute('data-vt-uci-done', '1');
+			for (const g of groups) {
+				if (!g.el || !g.lines.length) continue;
+				g.el.setAttribute('data-vt-uci-pkg', g.pkg);
+				if (!g.el.querySelector('.vt-uci-count'))
+					g.el.appendChild(E('span', { 'class': 'vt-uci-count' }, [ String(g.lines.length) ]));
+			}
+			const holder = list.parentNode;
+			if (!holder) return;
+			holder.querySelectorAll(':scope > .vt-uci-warn, :scope > .vt-uci-summary').forEach(n => n.remove());
+			if (summary.risks.length) {
+				const names = summary.risks.map(uciRiskLabel).filter(Boolean).join(', ');
+				const warn = E('div', { 'class': 'vt-uci-warn', 'role': 'note' }, [
+					svg('info', 16),
+					E('span', {}, [ _('These changes affect: %s. Applying them could interrupt access to LuCI or SSH — prefer Save & Apply with auto-rollback over Apply unchecked.').format(names) ])
+				]);
+				holder.insertBefore(warn, list);
+			}
+			if (summary.packages.length > 1) {
+				const chips = summary.packages.map(p => {
+					const parts = [];
+					if (p.add) parts.push('+' + p.add);
+					if (p.change) parts.push('~' + p.change);
+					if (p.remove) parts.push('−' + p.remove);
+					const aria = '%s — %s'.format(p.pkg, N_(p.total, '%d change', '%d changes', 'vantage-theme').format(p.total));
+					const btn = E('button', { 'type': 'button', 'class': 'vt-uci-chip', 'aria-label': aria, 'title': '%s (%s)'.format(p.pkg, parts.join(' ')) }, [
+						E('span', { 'class': 'vt-uci-chip-name' }, [ p.pkg ]),
+						E('span', { 'class': 'vt-uci-chip-n' }, [ String(p.total) ])
+					]);
+					btn.addEventListener('click', () => {
+						const h = heads.get(p.pkg);
+						if (!h) return;
+						/* Scroll only .uci-change-list so the modal header, warning and
+						   package chips stay visible above it. */
+						if (h.getBoundingClientRect && list.getBoundingClientRect) {
+							const top = Math.max(0, (list.scrollTop || 0) + (h.getBoundingClientRect().top - list.getBoundingClientRect().top) - 8);
+							if (list.scrollTo) list.scrollTo({ top, behavior: this.stillNavigation() ? 'instant' : 'smooth' });
+							else list.scrollTop = top;
+						}
+						else if (h.scrollIntoView) {
+							h.scrollIntoView({ block: 'start', behavior: this.stillNavigation() ? 'instant' : 'smooth' });
+						}
+					});
+					return btn;
+				});
+				holder.insertBefore(E('div', { 'class': 'vt-uci-summary', 'role': 'group', 'aria-label': _('Changed configurations') }, chips), list);
+			}
+		});
 	},
 
 	/* ---------------------------------------------- row action menus */

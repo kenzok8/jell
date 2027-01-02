@@ -41,6 +41,18 @@ msgid "%d SSID · %d idle"
 msgid_plural "%d SSIDs · %d idle"
 msgstr[0] "%d 个 SSID · %d 个空闲"
 
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgctxt "vantage"
+msgid "%d block"
+msgid_plural "%d blocks"
+msgstr[0] "%d 条阻止"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgctxt "vantage"
+msgid "%d block rule"
+msgid_plural "%d block rules"
+msgstr[0] "%d 条阻止规则"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
 msgid "%d change of access point"
 msgid_plural "%d changes of access point"
@@ -76,6 +88,12 @@ msgstr[0] "%d 天前"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "%d devices"
 msgstr "%d 台设备"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgctxt "vantage"
+msgid "%d forward"
+msgid_plural "%d forwards"
+msgstr[0] "%d 条转发"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
 msgid "%d gap"
@@ -116,6 +134,11 @@ msgstr[0] "%d 个月前"
 msgid "%d of %d"
 msgstr "%d/%d"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
+msgid "%d of %d access points reporting"
+msgstr "已上报的接入点 · %d/%d"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "%d of %d columns"
 msgstr "%d/%d 列"
@@ -123,6 +146,10 @@ msgstr "%d/%d 列"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "%d of %d connected"
 msgstr "%d/%d 已连接"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "%d of %d other active clients below %s"
+msgstr "其他活跃客户端中有 %d/%d 的信号低于 %s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "%d older devices (Wi-Fi 4 or earlier) slow airtime"
@@ -140,6 +167,12 @@ msgstr[0] "%d 个或更多 IPv4 端口映射"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "%d peers"
 msgstr "%d 个对端"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgctxt "vantage"
+msgid "%d port forward has no resolved destination zone and is omitted from the grid."
+msgid_plural "%d port forwards have no resolved destination zone and are omitted from the grid."
+msgstr[0] "%d 条端口转发无法确定目标区域，未列入表格。"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "%d radio down"
@@ -165,6 +198,12 @@ msgid "%d reading"
 msgid_plural "%d readings"
 msgstr[0] "%d 个读数"
 
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgctxt "vantage"
+msgid "%d rule"
+msgid_plural "%d rules"
+msgstr[0] "%d 条规则"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/kit.js
 msgctxt "vantage"
 msgid "%d s"
@@ -175,6 +214,12 @@ msgstr "%d 秒"
 msgctxt "vantage"
 msgid "%d s ago"
 msgstr "%d 秒前"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgctxt "vantage"
+msgid "%d standard rule"
+msgid_plural "%d standard rules"
+msgstr[0] "%d 条标准规则"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
@@ -204,6 +249,14 @@ msgstr "%d–%d MHz 属于 %d–%d MHz 频段"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "%s (%s)"
 msgstr "%s（%s）"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "%s (%s) is checking its DFS channel for radar"
+msgstr "%s（%s）正在检查 DFS 信道是否有雷达"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "%s (%s) is checking its DFS channel for radar (%s left)"
+msgstr "%s（%s）正在检查 DFS 信道是否有雷达（剩余 %s）"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "%s (%s) is disabled"
@@ -280,6 +333,10 @@ msgstr "%s（%s）；低于 %s 时漫游和吞吐量会受影响"
 msgctxt "vantage"
 msgid "%s available"
 msgstr "可用 %s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "%s checking channel"
+msgstr "%s 正在检查信道"
 
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "%s dB"
@@ -465,6 +522,18 @@ msgstr "%s 的新建 IPv6 连接"
 msgid "%s of new connections"
 msgstr "%s 的新建连接"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "%s of recent frames fail"
+msgstr "近期帧失败率：%s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "%s of recent frames to the device fail"
+msgstr "近期发往设备的帧失败率：%s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "%s of recent frames to the device fail; interference likely"
+msgstr "近期发往设备的帧失败率：%s，可能存在干扰"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "%s over %d core"
 msgid_plural "%s over %d cores"
@@ -478,6 +547,10 @@ msgstr[0] "%s 个节点"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
 msgid "%s radio"
 msgstr "%s 射频"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "%s recent retries"
+msgstr "近期重试 %s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 msgid "%s reports these as addresses of its own too: %s"
@@ -494,6 +567,70 @@ msgstr "发送 %s · 重试 %s · 失败 %s"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "%s shown"
 msgstr "%s 已显示"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: %s (otherwise dropped)"
+msgstr "%s 到 %s：%s（其余丢弃）"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: %s (otherwise rejected)"
+msgstr "%s 到 %s：%s（其余拒绝）"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: IPv%d accepted by zone forwarding, other family dropped by default"
+msgstr "%s 到 %s：区域转发接受 IPv%d，另一地址族默认丢弃"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: IPv%d accepted by zone forwarding, other family rejected by default"
+msgstr "%s 到 %s：区域转发接受 IPv%d，另一地址族默认拒绝"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: accepted by default Forward policy"
+msgstr "%s 到 %s：默认转发策略接受"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: accepted by zone Input policy"
+msgstr "%s 到 %s：区域入站策略接受"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: accepted by zone forwarding"
+msgstr "%s 到 %s：区域转发接受"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: accepted within the same zone"
+msgstr "%s 到 %s：同一区域内接受"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: cannot tell, as zones share a device"
+msgstr "%s 到 %s：无法判断，因为有区域共用同一设备"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: different address families"
+msgstr "%s 到 %s：地址族不同"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: dropped by default Forward policy"
+msgstr "%s 到 %s：默认转发策略丢弃"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: dropped by zone Input policy"
+msgstr "%s 到 %s：区域入站策略丢弃"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: dropped within the same zone"
+msgstr "%s 到 %s：同一区域内丢弃"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: rejected by default Forward policy"
+msgstr "%s 到 %s：默认转发策略拒绝"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: rejected by zone Input policy"
+msgstr "%s 到 %s：区域入站策略拒绝"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "%s to %s: rejected within the same zone"
+msgstr "%s 到 %s：同一区域内拒绝"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "%s up"
@@ -518,6 +655,10 @@ msgstr "%s · %d 台设备"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "%s · %s"
 msgstr "%s · %s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "%s · %s left"
+msgstr "%s · 剩余 %s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "%s · channel %d · %d MHz"
@@ -639,6 +780,11 @@ msgstr "无线设备显示已连接时长，有线设备显示最后活动时间
 msgid "A walk test with %s is not finished."
 msgstr "与 %s 的走测尚未完成。"
 
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgctxt "vantage"
+msgid "Accept"
+msgstr "接受"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Access point"
@@ -652,6 +798,7 @@ msgstr "接入点"
 msgid "Active"
 msgstr "活跃"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 msgid "Active connections"
 msgstr "活动连接"
@@ -676,6 +823,7 @@ msgstr "崩溃后"
 msgid "Air conditioner"
 msgstr "空调"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "Airtime"
 msgstr "空口时间"
@@ -730,6 +878,10 @@ msgid "At least %d moves between paired access points in the last 5 minutes."
 msgstr "过去 5 分钟内在已配对的接入点之间至少切换 %d 次。"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "At least two other active clients with signal readings are needed."
+msgstr "需要至少两台其他活跃客户端的信号读数才能比较。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Automatic"
 msgstr "自动"
 
@@ -746,6 +898,11 @@ msgstr "B/s"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "BSSID"
 msgstr "BSSID"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+msgctxt "vantage"
+msgid "Back to live"
+msgstr "返回实时视图"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
@@ -764,9 +921,22 @@ msgstr "卧室"
 msgid "Behind %s, its port %s"
 msgstr "位于 %s 之后，其端口 %s"
 
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgctxt "vantage"
+msgid "Blocked"
+msgstr "已阻止"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Brief link changes between polls may be missed. A dash means unavailable."
+msgstr "两次轮询之间的短暂链路变化可能无法被检测到。横线表示无可用数据。"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Built locally from what this page already knows. Excludes addresses, SSIDs, names, error details and provider text; data hidden by permissions is marked unavailable."
 msgstr "仅根据本页已有信息在本地生成。不包含地址、SSID、名称、错误详情和提供者文本；因权限隐藏的数据会标记为不可用。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+msgid "Busiest client links"
+msgstr "最繁忙的客户端链路"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "Busiest radio: %s of Wi-Fi traffic"
@@ -789,6 +959,7 @@ msgstr[0] "繁忙；负载 %s（%d 核）；查看最繁忙进程"
 msgid "By network"
 msgstr "按网络分组"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
@@ -833,10 +1004,15 @@ msgstr "在此设备上保持本页打开，带着它走遍家中各处。进入
 msgid "Cause"
 msgstr "原因"
 
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "Cells with “?” depend on the order of zones that share a device: %s."
+msgstr "带“?”的单元格取决于共用同一设备的区域的顺序：%s。"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Centre frequency"
 msgstr "中心频率"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "Ch %d"
@@ -848,9 +1024,21 @@ msgid "Ch %d · %d MHz"
 msgstr "信道 %d · %d MHz"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Changes over %s"
+msgstr "%s 内的变化"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "Channel"
 msgstr "信道"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Channel airtime"
+msgstr "信道空口时间"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Channel airtime %s busy"
+msgstr "信道空口时间占用 %s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Channel width"
@@ -864,10 +1052,22 @@ msgstr "信道 —"
 msgid "Check which devices can reach the source zone before allowing traffic between these zones."
 msgstr "允许这些区域之间的流量之前，请检查哪些设备可以访问源区域。"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Checking DFS channel for radar"
+msgstr "正在检查 DFS 信道是否有雷达"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Checking DFS channel for radar (%s left)"
+msgstr "正在检查 DFS 信道是否有雷达（剩余 %s）"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 msgctxt "vantage"
 msgid "Clear filter"
 msgstr "清除筛选"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+msgid "Client links include local transfers. Internet usage can differ."
+msgstr "客户端链路包含本地传输，实际互联网流量可能不同。"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
@@ -892,6 +1092,11 @@ msgid "Close"
 msgstr "关闭"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Collisions"
+msgstr "冲突"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "Collisions: %s"
 msgstr "冲突：%s"
@@ -899,6 +1104,11 @@ msgstr "冲突：%s"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Compact, one line each"
 msgstr "紧凑，每项一行"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Compare signal"
+msgstr "比较信号"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Configured gateway"
@@ -953,6 +1163,10 @@ msgid "Core %d: %s"
 msgstr "核心 %d：%s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Could not identify a single wireless link for this client."
+msgstr "无法唯一确定此客户端的无线链路。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Could not load the walk test."
 msgstr "无法加载走测。"
 
@@ -998,6 +1212,19 @@ msgstr "自定义"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "Customize the dashboard"
 msgstr "自定义仪表盘"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
+msgid "DFS check"
+msgstr "DFS 检查"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
+msgid "DFS check · %s"
+msgstr "DFS 检查 · %s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/names.js
 msgid "DHCP"
@@ -1057,6 +1284,10 @@ msgstr "以太网端口上的设备发送流量后会显示在这里；约五分
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Devices on this port"
 msgstr "此端口上的设备"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+msgid "Devices that share a port are not listed."
+msgstr "未列出共用端口的设备。"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
@@ -1141,6 +1372,11 @@ msgstr "拖动卡片手柄或使用其按钮移动。宽屏布局保存在此浏
 msgid "Drag to move"
 msgstr "拖动以移动"
 
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgctxt "vantage"
+msgid "Drop"
+msgstr "丢弃"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgctxt "vantage"
 msgid "Dropped"
@@ -1159,12 +1395,21 @@ msgstr "电子书阅读器"
 msgid "Edit"
 msgstr "编辑"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Elevated recent Wi-Fi retries (%s)"
+msgstr "近期 Wi-Fi 重试偏高（%s）"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/wifi.js
 msgid "Enhanced Open (OWE)"
 msgstr "增强开放 (OWE)"
 
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "Error"
+msgstr "错误"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Errors"
 msgstr "错误"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
@@ -1197,6 +1442,10 @@ msgstr "%s 后到期"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
 msgid "Export as JSON"
 msgstr "导出为 JSON"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Extension channel busy: %s"
+msgstr "扩展信道占用：%s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "External port %s"
@@ -1263,10 +1512,15 @@ msgstr "默认接受转发"
 msgid "Frames to device"
 msgstr "发往设备的帧"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/model.js
 msgctxt "vantage"
 msgid "Free"
 msgstr "空闲"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "From / To"
+msgstr "来源 / 目标"
 
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "From another package: %s"
@@ -1284,6 +1538,7 @@ msgstr "来自设备：%s"
 msgid "From network"
 msgstr "来自网络"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "From part of the connection table: reading all of it took too long"
 msgstr "仅来自部分连接表：读取整个连接表耗时过长"
@@ -1385,6 +1640,18 @@ msgstr "走廊"
 msgid "Handshake %s"
 msgstr "上次握手 %s"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Hardware flow offloading, where the device supports it, takes connections past CAKE traffic shaping. Turn it off in the firewall settings to keep traffic shaping active."
+msgstr "如果设备支持，硬件流量卸载会让连接绕过 CAKE 流量整形。请在防火墙设置中将其关闭，使流量整形保持生效。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Hardware flow offloading, where the device supports it, takes connections past SQM (%s) on %s. Turn it off in the firewall settings to keep traffic shaping active."
+msgstr "如果设备支持，硬件流量卸载会让连接绕过 SQM（%s，位于 %s）。请在防火墙设置中将其关闭，使流量整形保持生效。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Hardware offloading is on"
+msgstr "硬件卸载已开启"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Headphones"
 msgstr "耳机"
@@ -1406,6 +1673,11 @@ msgctxt "vantage"
 msgid "Hidden"
 msgstr "隐藏"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgctxt "vantage"
+msgid "Hide"
+msgstr "隐藏"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Hide %s"
 msgstr "隐藏 %s"
@@ -1417,6 +1689,10 @@ msgstr "截图时隐藏详细信息"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/kit.js
 msgid "Hide details for screenshots: cover names, addresses and SSIDs on the dashboard, not in the page header or the search"
 msgstr "截图时隐藏详细信息。仅遮盖仪表盘中的名称、地址和 SSID，页眉和搜索中的信息仍可见。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "High recent Wi-Fi retries (%s); interference or poor link"
+msgstr "近期 Wi-Fi 重试过高（%s）；存在干扰或链路质量差"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Home Assistant"
@@ -1433,6 +1709,10 @@ msgstr "加湿器"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "IP addresses"
 msgstr "IP 地址"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "IPv%d only"
+msgstr "仅 IPv%d"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
@@ -1465,6 +1745,10 @@ msgstr "图标"
 msgctxt "vantage"
 msgid "Identity"
 msgstr "身份"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Idle or unavailable · %d"
+msgstr "空闲或无可用数据 · %d"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgctxt "vantage"
@@ -1500,6 +1784,11 @@ msgstr "入站数据"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgid "Input on %s is set to accept"
 msgstr "%s 的入站策略设为接受"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+msgctxt "vantage"
+msgid "Inspect"
+msgstr "查看详情"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
@@ -1591,6 +1880,11 @@ msgid "Last address"
 msgstr "最后地址"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Last change"
+msgstr "上次变化"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Last crash"
 msgstr "上次崩溃"
 
@@ -1612,6 +1906,11 @@ msgstr "上次报告 %s"
 msgid "Last seen"
 msgstr "最后出现"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Latest reading"
+msgstr "最新读数"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Layout reset"
 msgstr "布局已重置"
@@ -1631,6 +1930,11 @@ msgstr "旧版"
 msgctxt "vantage"
 msgid "Link"
 msgstr "链路"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Link changes"
+msgstr "链路变化"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 msgid "Link rate"
@@ -1729,9 +2033,17 @@ msgstr "使 %s 变窄"
 msgid "Make %s wider"
 msgstr "使 %s 加宽"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "May be bypassed"
+msgstr "可能被绕过"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/fmt.js
 msgid "Mbit/s"
 msgstr "Mbit/s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+msgid "Measured links were idle"
+msgstr "测得的链路均为空闲"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "Measuring over the next poll"
@@ -1744,6 +2056,15 @@ msgstr "测量中…"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Media server"
 msgstr "媒体服务器"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Median of other clients"
+msgstr "其他客户端的中位数"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Median signal over %s"
+msgstr "%s 内的信号中位数"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
@@ -1841,6 +2162,10 @@ msgstr "命名此端口"
 msgid "Named ports not reported right now:"
 msgstr "当前未报告的已命名端口："
 
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "Needs attention"
+msgstr "需要关注"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Network"
@@ -1876,6 +2201,10 @@ msgstr "网络：%s"
 msgctxt "vantage"
 msgid "New"
 msgstr "新增"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "New baseline after a reset or gap"
+msgstr "重置或采样中断后已重新建立基准"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
 msgid "New walk"
@@ -1943,6 +2272,10 @@ msgstr "没有最新报告"
 msgid "No handshake yet"
 msgstr "尚未握手"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+msgid "No individual link readings"
+msgstr "无单个链路的读数"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "No interface with a route"
 msgstr "没有带路由的接口"
@@ -1997,6 +2330,10 @@ msgstr "尚未标记房间。"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgid "No rule or port forward opens anything; the warnings above say what does."
 msgstr "没有规则或端口转发开放任何内容；上方的警告说明了开放的内容。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+msgid "No samples at this time"
+msgstr "此时没有样本"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/wifi.js
 msgid "No signal"
@@ -2084,6 +2421,7 @@ msgid "Not counted per device on a shared port"
 msgstr "共用端口不按设备统计"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "Not counted: traffic with devices on the same network"
 msgstr "不统计：与同一网络中设备之间的流量"
 
@@ -2176,6 +2514,10 @@ msgid "Only standard housekeeping (ping, DHCP renewals and the like): %d rule"
 msgid_plural "Only standard housekeeping (ping, DHCP renewals and the like): %d rules"
 msgstr[0] "只有标准的常规规则（ping、DHCP 续租等）：%d 条"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Only this client has weak signal in the measured group. Try a walk test."
+msgstr "测得的客户端中只有此客户端信号弱。请尝试走测。"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/wifi.js
 msgctxt "vantage"
 msgid "Open"
@@ -2201,13 +2543,26 @@ msgstr "开放网络"
 msgid "OpenWrt device"
 msgstr "OpenWrt 设备"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgid "Operating on channel %d (configured channel %d, likely radar fallback)"
+msgstr "当前使用信道 %d（配置为信道 %d，可能因雷达而切换）"
+
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgid "Option %s in General Settings has a value firewall4 refuses, so it loads no new rules: what is open is unknown."
 msgstr "基本设置中的选项 %s 的值被 firewall4 拒绝，因此不会加载新规则：无法确定开放了哪些内容。"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Other"
+msgstr "其他"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 msgid "Other access points"
 msgstr "其他接入点"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Other clients measured · %d"
+msgstr "有读数的其他客户端 · %d"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Oven"
@@ -2295,6 +2650,11 @@ msgstr "端口名"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 msgid "Port total: %s"
 msgstr "端口合计：%s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Port watch"
+msgstr "端口监测"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
@@ -2404,6 +2764,11 @@ msgstr "实时图表"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgctxt "vantage"
+msgid "Receive"
+msgstr "接收"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
 msgid "Received"
 msgstr "已接收"
 
@@ -2427,6 +2792,11 @@ msgstr "冰箱"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 msgid "Refused this device's key"
 msgstr "拒绝了此设备的密钥"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgctxt "vantage"
+msgid "Reject"
+msgstr "拒绝"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Reload page"
@@ -2458,6 +2828,11 @@ msgstr "重置"
 msgctxt "vantage"
 msgid "Restart"
 msgstr "重启"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Restart watch"
+msgstr "重新开始监测"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "Restarted after a crash: %s"
@@ -2505,9 +2880,22 @@ msgstr "路由跃点数"
 msgid "Router admin open: %s"
 msgstr "路由器管理界面已开放：%s"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
+msgctxt "vantage"
+msgid "SQM"
+msgstr "SQM"
+
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgid "SSH (port 22)"
 msgstr "SSH（端口 22）"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Same access point and wireless interface"
+msgstr "相同接入点和无线接口"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Same radio"
+msgstr "同一无线电设备"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Satellite dish"
@@ -2553,6 +2941,10 @@ msgid "Settings to check"
 msgstr "待检查的设置"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Several clients have weak signal. Check coverage here."
+msgstr "多台客户端信号弱。请检查此处的无线覆盖。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Shared by %d devices"
 msgstr "%d 台设备共用"
 
@@ -2571,6 +2963,21 @@ msgstr "与 LAN VLAN 共用端口且开启了硬件流量分载：分载流量�
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "Shared with a LAN VLAN while software flow offloading is on: upload is counted as download too"
 msgstr "与 LAN VLAN 共用端口且开启了软件流量分载：上行流量也会被计入下行"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Show %d SSID"
+msgid_plural "Show %d SSIDs"
+msgstr[0] "显示 %d 个 SSID"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Show %d item"
+msgid_plural "Show %d items"
+msgstr[0] "显示 %d 项"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Show %d weak client on %s"
+msgid_plural "Show %d weak clients on %s"
+msgstr[0] "显示 %d 个信号弱的客户端（%s）"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Show %s"
@@ -2631,12 +3038,17 @@ msgstr "显示 %s 的节点"
 msgid "Show the wired devices of %s"
 msgstr "显示 %s 的有线设备"
 
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "Shown from the configured zones and rules; actual traffic depends on the setup notes above."
+msgstr "依据已配置的区域和规则显示；实际流量取决于上方的说明。"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "Signal"
 msgstr "信号强度"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "Signal not reported"
 msgstr "未报告信号"
@@ -2676,6 +3088,10 @@ msgstr "客户端排序"
 msgid "Source"
 msgstr "来源"
 
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "Specific rules"
+msgstr "特定规则"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgctxt "vantage"
 msgid "Speed"
@@ -2708,6 +3124,11 @@ msgstr "站点一旦关联到任一 SSID 便会显示在这里。"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "Status"
 msgstr "状态"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Stop watching"
+msgstr "停止监测"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
@@ -2865,6 +3286,10 @@ msgid "The walk was interrupted"
 msgstr "走测已中断"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "The wireless report is incomplete or stale."
+msgstr "无线报告不完整或已过期。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Thermostat"
 msgstr "温控器"
 
@@ -2875,6 +3300,11 @@ msgstr "此接入点"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgid "This address family is in no zone: the default policies apply."
 msgstr "此地址族不属于任何区域：适用默认策略。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "This client"
+msgstr "此客户端"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
@@ -2930,6 +3360,7 @@ msgid "This radio is not reported any more."
 msgstr "驱动不再报告此射频。"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgctxt "vantage"
 msgid "This router"
 msgstr "此路由器"
@@ -2945,6 +3376,10 @@ msgstr "此配置超出本概览的检查范围"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "This station is not associated right now."
 msgstr "此站点当前未关联。"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "This switch reports link changes only."
+msgstr "此交换机仅报告链路变化。"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
 msgid "This tab was in the background"
@@ -2974,8 +3409,8 @@ msgid "Throughput chart"
 msgstr "吞吐量图表"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
-msgid "Throughput per link; arrow keys read the values over time"
-msgstr "每条链路的吞吐量；方向键可查看历史值"
+msgid "Throughput per link. Select a point or use the arrow keys to inspect it. Escape returns to live."
+msgstr "每条链路的吞吐量。选择一个点或使用方向键查看详情。按 Esc 键返回实时视图。"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/fmt.js
 msgctxt "vantage"
@@ -3036,6 +3471,11 @@ msgid "Traffic to the internet goes through %s, a tunnel over this line"
 msgstr "去往互联网的流量经过 %s，一条在此线路上运行的隧道"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Transmit"
+msgstr "发送"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Tunnel"
 msgstr "隧道"
 
@@ -3091,6 +3531,10 @@ msgctxt "vantage"
 msgid "Unnamed rule"
 msgstr "未命名的规则"
 
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "Unzoned traffic (%s) is not a row here and uses the default policies."
+msgstr "不属于任何区域的流量（%s）在此没有对应行，适用默认策略。"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
@@ -3117,6 +3561,10 @@ msgstr "上行链路"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
 msgid "Uplink %s"
 msgstr "上行链路 %s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/chart.js
+msgid "Uplink changed"
+msgstr "上行链路已切换"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
@@ -3146,6 +3594,10 @@ msgstr "上游"
 msgid "Uptime"
 msgstr "运行时间"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Use this device to generate traffic, then check again."
+msgstr "请在此设备上传输数据，然后再检查。"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/clients.js
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "VLAN %d"
@@ -3168,8 +3620,8 @@ msgid "Vantage dashboard: name stations and ports, and keep a station's weak sig
 msgstr "Vantage 仪表盘：命名站点和端口，并将站点的弱信号排除在警告之外（luci.vantage set_alias、set_port 和 set_quiet：仅将校验后的名称和静默 MAC 写入 /etc/config/vantage，至多 512 个站点名称、64 个端口名称和 512 个静默 MAC）"
 
 #: luci-app-vantage/root/usr/share/rpcd/acl.d/luci-app-vantage.json
-msgid "Vantage dashboard: read-only status of the device, uplink, radios and stations (wireless configuration without keys, through luci.vantage wireless), its temperature sensors (luci.vantage thermal), the cause of the last kernel crashes kept in /sys/fs/pstore (luci.vantage crash: kind, panic reason, function and module, never the log), the wired hosts its bridges have learned and, on a network without a bridge, those in the kernel's neighbour table (luci.vantage wired: MAC, port or device and when last heard, and which switch ports a port's VLAN has), the link state of those switch ports (luci getSwconfigPortState), the default route the kernel takes to the internet and whether flow offloading is active (luci.vantage routes: family, device, metric and offload state, no gateways or firewall rules), the running state of allowlisted proxy suites (luci.vantage proxies: id and running boolean only, never command arguments, environment or other services), each radio's noise floor (luci.vantage survey: the channel survey read through nl80211), on Qualcomm qcawificfg80211 radios the stations' byte and packet counters (luci.vantage stations: one nl80211 station request a station), and the byte counters a switch chip keeps for its ports (luci.vantage.ports counters: starts ethtool -S for each of the device's own DSA ports, where ethtool is installed, or swconfig to read the WAN port's counters of an older switch)"
-msgstr "Vantage 仪表盘：只读访问设备、上行链路、无线电和终端的状态（通过 luci.vantage wireless 读取不含密钥的无线配置）、温度传感器（luci.vantage thermal）、保存在 /sys/fs/pstore 中的最近几次内核崩溃的原因（luci.vantage crash：类型、崩溃原因、函数和模块，不读取日志）、网桥学习到的有线主机以及无网桥网络中内核邻居表内的主机（luci.vantage wired：MAC、端口或设备、最后活动时间以及端口所在 VLAN 包含的交换机端口）、这些交换机端口的链路状态（luci getSwconfigPortState）、内核访问互联网使用的默认路由及流量分载是否启用（luci.vantage routes：地址族、设备、跃点数和分载状态，不含网关或防火墙规则）、白名单代理套件的运行状态（luci.vantage proxies：仅含 ID 和运行布尔值，不含命令行参数、环境变量或其他服务）、各无线电的底噪（luci.vantage survey：通过 nl80211 读取信道调查数据）、高通 qcawificfg80211 无线电上各终端的字节和数据包计数器（luci.vantage stations：每个终端一次 nl80211 请求），以及交换芯片的端口字节计数器（luci.vantage.ports counters：安装了 ethtool 时对本机每个 DSA 端口运行 ethtool -S，或用 swconfig 读取旧式交换机的 WAN 端口计数器）"
+msgid "Vantage dashboard: read-only status of the device, uplink, radios and stations (wireless configuration without keys, through luci.vantage wireless), its temperature sensors (luci.vantage thermal), the cause of the last kernel crashes kept in /sys/fs/pstore (luci.vantage crash: kind, panic reason, function and module, never the log), the wired hosts its bridges have learned and, on a network without a bridge, those in the kernel's neighbour table (luci.vantage wired: MAC, port or device and when last heard, and which switch ports a port's VLAN has), the link state of those switch ports (luci getSwconfigPortState), the default route the kernel takes to the internet and whether flow offloading is active (luci.vantage routes: family, device, metric, offload state and the devices and queue types of SQM, no gateways or firewall rules), the running state of allowlisted proxy suites (luci.vantage proxies: id and running boolean only, never command arguments, environment or other services), each radio's noise floor and airtime (luci.vantage survey: the channel survey read through nl80211), on Qualcomm qcawificfg80211 radios the stations' byte and packet counters (luci.vantage stations: one nl80211 station request a station), and the byte counters a switch chip keeps for its ports (luci.vantage.ports counters: starts ethtool -S for each of the device's own DSA ports, where ethtool is installed, or swconfig to read the WAN port's counters of an older switch)"
+msgstr "Vantage 仪表盘：只读访问设备、上行链路、无线电和终端的状态（通过 luci.vantage wireless 读取不含密钥的无线配置）、温度传感器（luci.vantage thermal）、保存在 /sys/fs/pstore 中的最近几次内核崩溃的原因（luci.vantage crash：类型、崩溃原因、函数和模块，不读取日志）、网桥学习到的有线主机以及无网桥网络中内核邻居表内的主机（luci.vantage wired：MAC、端口或设备、最后活动时间以及端口所在 VLAN 包含的交换机端口）、这些交换机端口的链路状态（luci getSwconfigPortState）、内核访问互联网使用的默认路由及流量分载是否启用（luci.vantage routes：地址族、设备、跃点数、分载状态以及 SQM 的设备和队列类型，不含网关或防火墙规则）、白名单代理套件的运行状态（luci.vantage proxies：仅含 ID 和运行布尔值，不含命令行参数、环境变量或其他服务）、各无线电的底噪和空口时间（luci.vantage survey：通过 nl80211 读取信道调查数据）、高通 qcawificfg80211 无线电上各终端的字节和数据包计数器（luci.vantage stations：每个终端一次 nl80211 请求），以及交换芯片的端口字节计数器（luci.vantage.ports counters：安装了 ethtool 时对本机每个 DSA 端口运行 ethtool -S，或用 swconfig 读取旧式交换机的 WAN 端口计数器）"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
 msgid "Vantage's access point add-on is not installed on it"
@@ -3305,6 +3757,10 @@ msgid "Waiting for its first report"
 msgstr "正在等待首次报告"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "Waiting for the next reading"
+msgstr "等待下一次读数"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Walk test"
 msgstr "走测"
 
@@ -3320,6 +3776,11 @@ msgstr "警告"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Washing machine"
 msgstr "洗衣机"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgctxt "vantage"
+msgid "Watch port"
+msgstr "监测端口"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/insight.js
 msgid "Watchdog"
@@ -3402,12 +3863,28 @@ msgid "With Low-power router on, this router's own Wi-Fi is read every 10 second
 msgstr "开启“低性能路由器”后，每 10 秒读取一次路由器自身的 Wi-Fi 数据。若连续五分钟未点按屏幕，则改为每 30 秒读取一次。每 30 秒查询一次已配对的接入点。"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "With some drivers, Receive includes other networks on this channel"
+msgstr "部分驱动程序的“接收”也包含此信道上的其他网络"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Your name for this device"
 msgstr "你为此设备设置的名称"
 
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgid "Zone %s"
 msgstr "区域 %s"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "Zone matrix"
+msgstr "区域矩阵"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "Zone matrix legend"
+msgstr "区域矩阵图例"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
+msgid "Zone-to-zone traffic policy matrix"
+msgstr "区域间流量策略矩阵"
 
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgid "Zones"
@@ -3443,6 +3920,10 @@ msgstr "任意区域（默认策略）"
 msgctxt "vantage-icon"
 msgid "ap"
 msgstr "无线接入点"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "at least %s"
+msgstr "至少 %s"
 
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgid "auto"
@@ -3764,6 +4245,10 @@ msgstr "速率不可用"
 msgid "received on %s"
 msgstr "在 %s 上接收"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
+msgid "recent: %s retried · %s failed"
+msgstr "近期：重传 %s · 失败 %s"
+
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgctxt "vantage"
 msgid "reject"
@@ -3848,6 +4333,10 @@ msgstr "%s 中的地址集合"
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/firewall.js
 msgid "this router"
 msgstr "此路由器"
+
+#: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
+msgid "through this router"
+msgstr "经过此路由器"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/fmt.js
 msgid "today"

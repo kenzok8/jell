@@ -1,0 +1,132 @@
+#content_syslog > div {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.5rem;
+  align-items: center;
+
+  > select,
+  > input {
+    margin-block: 0 !important;
+  }
+}
+
+#content_syslog > .syslog-view {
+  display: block;
+}
+
+#syslog,
+#log_textarea {
+  width: 100%;
+  font-size: 0.75rem;
+  line-height: 1.375;
+}
+
+#syslog {
+  padding: 1rem;
+  margin-bottom: 1.25rem;
+  color: var(--terminal-fg);
+  background-color: var(--terminal-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+#content_syslog.log-enhanced > #syslog {
+  display: none;
+}
+
+.syslog-view {
+  width: 100%;
+  padding: 1rem 0.5rem;
+  margin-bottom: 1.25rem;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.7;
+  color: var(--terminal-fg);
+  outline: none;
+  background-color: var(--terminal-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+
+  &:focus-visible {
+    box-shadow: 0 0 0 3px var(--ring-a50);
+  }
+
+  .log-row {
+    width: max-content;
+    min-width: 100%;
+    padding-inline: 0.5rem;
+    white-space: pre;
+    border-radius: 0.25rem;
+
+    &:hover {
+      background-color: var(--terminal-hover);
+    }
+  }
+
+  ::selection {
+    background-color: var(--info-a40);
+  }
+
+  .log-time {
+    opacity: 0.55;
+  }
+
+  .log-sev {
+    font-weight: 600;
+  }
+
+  .log-tag {
+    opacity: 0.8;
+  }
+
+  @media (--md) {
+    .log-time,
+    .log-sev,
+    .log-tag {
+      display: inline-block;
+      vertical-align: bottom;
+    }
+
+    .log-time {
+      min-width: 24ch;
+    }
+
+    .log-sev {
+      min-width: 16ch;
+    }
+
+    .log-tag {
+      min-width: 18ch;
+    }
+  }
+
+  .lv-info .log-sev {
+    color: var(--info);
+  }
+
+  .lv-notice .log-sev {
+    color: var(--success);
+  }
+
+  .lv-warn .log-sev {
+    color: var(--warning);
+  }
+
+  .lv-debug {
+    opacity: 0.5;
+  }
+
+  .lv-err,
+  .lv-crit {
+    background-color: var(--destructive-a20);
+
+    &:hover {
+      background-color: var(--destructive-a30);
+    }
+
+    .log-sev {
+      color: var(--destructive);
+    }
+  }
+}

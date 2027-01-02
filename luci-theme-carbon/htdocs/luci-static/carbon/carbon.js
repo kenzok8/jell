@@ -333,6 +333,7 @@
 		thermo: '<path d="M10 14.3V5.5a2 2 0 0 1 4 0v8.8a4 4 0 1 1-4 0z"/><path d="M12 10v6.5"/>',
 		bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2H4.5z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
 		eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+		eyeoff: '<path d="M10 5.7a9.6 9.6 0 0 1 2-.2c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-2.6 3.3M6.4 7.2A15.6 15.6 0 0 0 2.5 12s3.5 6.5 9.5 6.5a9.3 9.3 0 0 0 4.6-1.2M10 10a2.8 2.8 0 0 0 4 4M4 4l16 16"/>',
 		chevleft: '<path d="M14.5 6l-6 6 6 6"/>',
 		/* whale carrying a stack of containers (Docker) */
 		docker: '<path d="M2.6 12.4h16.7c.5-1.3 1.6-2 2.9-1.8-.1 1.2-.9 2-2.1 2.3-1.3 4-4.9 6.6-9.4 6.6-4.4 0-7.2-2.8-8.1-7.1z"/>' +
@@ -588,6 +589,245 @@
 		if (mq.addEventListener) mq.addEventListener('change', onChange);
 		else if (mq.addListener) mq.addListener(onChange);
 	}
+
+	/* ------------------------------------------------------------------
+	 * Hide public IP and MAC addresses on Overview — for screenshots
+	 *
+	 * Sensitive addresses on the overview page show up beyond the WAN tile
+	 * (topology, interface list, tooltips, client MACs and delegated IPv6
+	 * prefixes, plus LuCI's detailed status tables below), so this masks
+	 * rendered text across the overview content container while the hero
+	 * card is visible. A MutationObserver runs before the next paint, so
+	 * polled updates never flash. Display only: form fields, option values
+	 * and the data behind the page are untouched. Kept per browser.
+	 * ------------------------------------------------------------------ */
+	const IP4_RE = /\d{1,3}(?:\.\d{1,3}){3}/g;
+	const IP6_RE = /[0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,8}(?:(?:\.\d{1,3}){3})?/gi;
+	const MAC_MASK_RE = /(^|[^0-9a-z-])([0-9a-f]{2}([:-])[0-9a-f]{2}(?:\3[0-9a-f]{2}){4})(?![0-9a-z:-])/gi;
+	const DUID_MAC_RE = /(^|[^0-9a-z])(000(?:10001[0-9a-f]{8}|30001)[0-9a-f]{6})([0-9a-f]{6})(?![0-9a-z])/gi;
+	const IP4_VER_PRE = /(?:OpenWrt|ImmortalWrt|LEDE|Linux|Kernel|Version|ver\.?)\s+$/i;
+	const IP4_VER_POST = /^(?:\.?\d|[+~][0-9a-z]|-[a-z]|-\d+(?!\d*\.\d{1,3}\.\d{1,3}\.\d{1,3}))/i;
+	const IP4_MASK = '•••.•••.•••.•••', IP6_MASK = '••••:••••:••••::••••';
+	const validIPv4Octets = (ip) => {
+		const parts = ip.split('.');
+		if (parts.length !== 4) return null;
+		const nums = [];
+		for (let i = 0; i < 4; i++) {
+			const s = parts[i];
+			if (!/^\d{1,3}$/.test(s) || (s.length > 1 && s[0] === '0')) return null;
+			const n = Number(s);
+			if (n > 255) return null;
+			nums.push(n);
+		}
+		return nums;
+	};
+	const isPublicIPv4 = (ip) => {
+		const p = validIPv4Octets(ip);
+		if (!p) return false;
+		const a = p[0], b = p[1], c = p[2];
+		/* carrier-grade NAT (100.64/10) counts: it is the WAN address there */
+		return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+			(a === 169 && b === 254) ||
+			(a === 172 && b >= 16 && b <= 31) ||
+			(a === 192 && b === 0 && c === 0) ||
+			(a === 192 && b === 168) ||
+			(a === 198 && (b === 18 || b === 19)));
+	};
+	/* global unicast, 2000::/3 — not ULA, link-local, MAC addresses, double-:: or times */
+	const isPublicIPv6 = (ip) => {
+		if (!/^[23][0-9a-f]{3}:/i.test(ip)) return false;
+		const halves = ip.split('::');
+		if (halves.length > 2) return false;
+		let groups = 0;
+		for (let h = 0; h < halves.length; h++) {
+			if (!halves[h]) continue;
+			const segs = halves[h].split(':');
+			for (let i = 0; i < segs.length; i++) {
+				const s = segs[i];
+				if (!s) return false;
+				if (s.indexOf('.') >= 0) {
+					if (h !== halves.length - 1 || i !== segs.length - 1 || !validIPv4Octets(s)) return false;
+					groups += 2;
+				}
+				else if (/^[0-9a-f]{1,4}$/i.test(s)) groups += 1;
+				else return false;
+			}
+		}
+		return halves.length === 2 ? groups <= 7 : groups === 8;
+	};
+	const isMaskTargetMac = (mac) => !/^(?:00[:-]){5}00$|^(?:ff[:-]){5}ff$/i.test(mac);
+	const maskPrivacy = (text) => {
+		if (!/\d\.\d|[:-]|000[13]0001/i.test(text)) return text;
+		return text
+			.replace(IP6_RE, (m, at, all) =>
+				(/[0-9a-z:]/i.test(all[at - 1] || '') || /[0-9a-z:]/i.test(all[at + m.length] || '') || !isPublicIPv6(m)) ? m : IP6_MASK)
+			.replace(IP4_RE, (m, at, all) =>
+				(/[\w.]/.test(all[at - 1] || '') ||
+					IP4_VER_PRE.test(all.slice(Math.max(0, at - 16), at)) ||
+					IP4_VER_POST.test(all.slice(at + m.length, at + m.length + 20)) ||
+					!isPublicIPv4(m)) ? m : IP4_MASK)
+			.replace(MAC_MASK_RE, (full, pre, m, sep, at, all) => {
+				if (pre === ':' && sep === ':' && /(?:^|[^0-9a-z.])(?:[0-9a-f]{1,4}|:)$/i.test(all.slice(Math.max(0, at - 5), at))) return full;
+				if (!isMaskTargetMac(m)) return full;
+				return pre + m.slice(0, 8) + sep + '••' + sep + '••' + sep + '••';
+			})
+			.replace(DUID_MAC_RE, (full, pre, head, tail) =>
+				/^(?:0{12}|f{12})$/i.test(head.slice(-6) + tail) ? full : pre + head + '••••••');
+	};
+	C.privacy = (function () {
+		const KEY = 'carbon.hidePrivacy';
+		const ATTRS = ['title', 'aria-label', 'data-tooltip'];
+		const SKIP = /^(?:SCRIPT|STYLE|TEXTAREA|INPUT)$/i;
+		let texts = new WeakMap(), attrs = new WeakMap(), observer = null, activeRoot = null, hostRoot = null, allowed = false;
+
+		const recoverRaw = (cur, prev) =>
+			(prev && prev.masked && cur.indexOf(prev.masked) >= 0) ? cur.replace(prev.masked, () => prev.raw) : cur;
+		const eachNode = (root, onText, onElement) => {
+			if (!root) return;
+			if (root.nodeType === 3) { onText(root); return; }
+			if (root.nodeType !== 1 || !document.createTreeWalker) return;
+			const walker = document.createTreeWalker(root, 5 /* elements and text */);
+			for (let n = root; n; n = walker.nextNode()) {
+				if (n.nodeType === 3) onText(n);
+				else onElement(n);
+			}
+		};
+		const maskText = (node) => {
+			const el = node.parentNode;
+			/* an <option> without a value attribute submits its text */
+			if (!el || SKIP.test(el.nodeName) || (el.nodeName === 'OPTION' && !el.hasAttribute('value')) || el.isContentEditable) return;
+			const cur = node.data, prev = texts.get(node);
+			if (prev && cur === prev.masked) return;
+			const raw = recoverRaw(cur, prev), masked = maskPrivacy(raw);
+			if (masked === raw) {
+				if (prev) texts.delete(node);
+				return;
+			}
+			texts.set(node, { raw: raw, masked: masked });
+			node.data = masked;
+		};
+		const maskAttr = (el, name) => {
+			const cur = el.getAttribute(name);
+			const saved = attrs.get(el);
+			const prev = saved && saved[name];
+			if (!cur) {
+				if (prev) delete saved[name];
+				return;
+			}
+			if (prev && cur === prev.masked) return;
+			const raw = recoverRaw(cur, prev), masked = maskPrivacy(raw);
+			if (masked === raw) {
+				if (prev) delete saved[name];
+				return;
+			}
+			const next = saved || {};
+			next[name] = { raw: raw, masked: masked };
+			attrs.set(el, next);
+			el.setAttribute(name, masked);
+		};
+		const maskTree = (root) => eachNode(root, maskText, (el) => ATTRS.forEach((name) => maskAttr(el, name)));
+		const stop = () => {
+			if (observer) {
+				observer.disconnect();
+				observer = null;
+			}
+			if (activeRoot) {
+				/* restore only what still shows our mask */
+				eachNode(activeRoot, (node) => {
+					const t = texts.get(node);
+					if (t && node.data === t.masked) node.data = t.raw;
+				}, (el) => {
+					const saved = attrs.get(el);
+					if (saved) Object.keys(saved).forEach((name) => {
+						if (el.getAttribute(name) === saved[name].masked) el.setAttribute(name, saved[name].raw);
+					});
+				});
+				activeRoot = null;
+			}
+			texts = new WeakMap();
+			attrs = new WeakMap();
+		};
+		const start = (target) => {
+			if (!target || !window.MutationObserver) return;
+			if (observer && activeRoot !== target) stop();
+			if (!observer) {
+				activeRoot = target;
+				observer = new window.MutationObserver((records) => records.forEach((r) => {
+					if (r.type === 'childList') r.addedNodes.forEach(maskTree);
+					else if (r.type === 'attributes') maskAttr(r.target, r.attributeName);
+					else if (r.target.nodeType === 3) maskText(r.target);
+				}));
+				observer.observe(target, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS });
+			}
+			maskTree(target);
+			if (observer) observer.takeRecords();
+		};
+		const sync = () => {
+			if (allowed && hostRoot && store.get(KEY, '0') === '1') start(hostRoot);
+			else stop();
+		};
+		const rawText = (root) => {
+			if (!root) return '';
+			if (root.nodeType === 3) {
+				const t = texts.get(root);
+				return (t && root.data === t.masked) ? t.raw : String(root.data != null ? root.data : (root.textContent || ''));
+			}
+			let out = '';
+			const kids = root.childNodes || [];
+			for (let i = 0; i < kids.length; i++) {
+				const n = kids[i];
+				if (n.nodeType === 3 || n.nodeType === 1) out += rawText(n);
+			}
+			return out;
+		};
+		const cloneRaw = (node) => {
+			if (!node || typeof node.cloneNode !== 'function') return node;
+			if (node.nodeType === 3) {
+				const c = node.cloneNode(false);
+				c.data = rawText(node);
+				return c;
+			}
+			if (node.nodeType !== 1) return node.cloneNode(true);
+			const c = node.cloneNode(false);
+			const saved = attrs.get(node);
+			if (saved) Object.keys(saved).forEach((name) => {
+				if (c.getAttribute(name) === saved[name].masked) c.setAttribute(name, saved[name].raw);
+			});
+			const kids = node.childNodes || [];
+			for (let i = 0; i < kids.length; i++) c.appendChild(cloneRaw(kids[i]));
+			return c;
+		};
+		const preAttachOverview = () => {
+			if (hostRoot) return;
+			const body = document.body;
+			if (!body || typeof body.getAttribute !== 'function' || !/(?:^|-)status-overview$/.test(body.getAttribute('data-page') || '')) return;
+			const app = document.querySelector('.cb-app');
+			const uciAttr = app && typeof app.getAttribute === 'function' ? app.getAttribute('data-dashboard') : null;
+			const raw = uciAttr != null ? uciAttr : store.get('carbon.dashboard', '');
+			if (/\bhero=0\b/.test(raw)) return;
+			hostRoot = body;
+			allowed = true;
+			sync();
+		};
+		if (document.body) preAttachOverview();
+		else document.addEventListener('DOMContentLoaded', preAttachOverview, { once: true });
+
+		return {
+			mask: maskPrivacy,
+			rawText: rawText,
+			cloneRaw: cloneRaw,
+			get() { return store.get(KEY, '0') === '1'; },
+			set(on) {
+				store.set(KEY, on ? '1' : '0');
+				sync();
+			},
+			attach(root, allow) {
+				hostRoot = root || null;
+				allowed = !!allow;
+				sync();
+			}
+		};
+	})();
 
 	/* Navigation mode (simple / pro) */
 	C.mode = {
@@ -4104,7 +4344,7 @@
 				if (out.trim()) break;
 				continue;
 			}
-			const parts = (node.textContent || '').split('\n');
+			const parts = C.privacy.rawText(node).split('\n');
 			for (let i = 0; i < parts.length; i++) {
 				if (i > 0 && out.trim()) return out.trim();
 				out += parts[i];
@@ -4118,14 +4358,15 @@
 		if (!cell || cell.querySelector('.cb-host')) return;
 		let mac = '';
 		for (const c of cells) {
-			const text = c.textContent.trim();
+			const text = C.privacy.rawText(c).trim();
 			const m = text.match(MAC_TEXT);
 			mac = m ? m[0] : duidMac(text);
 			if (mac) break;
 		}
 		const origNodes = Array.from(cell.childNodes);
-		if (leaseCellOrig && !leaseCellOrig.has(cell)) leaseCellOrig.set(cell, origNodes);
-		const host = cleanHostname(cell.textContent);
+		if (leaseCellOrig && !leaseCellOrig.has(cell))
+			leaseCellOrig.set(cell, origNodes.map(C.privacy.cloneRaw));
+		const host = cleanHostname(C.privacy.rawText(cell));
 		const custom = mac ? deviceNames.getEntry(mac) : null;
 		const alias = custom && custom.name ? custom.name : '';
 		const id = C.identify(host.replace(/\s*\(.*\)$/, ''), mac, custom);
@@ -4151,7 +4392,7 @@
 			const orig = cell && leaseCellOrig.get(cell);
 			if (!cell || !orig) return;
 			cell.innerHTML = '';
-			orig.forEach((n) => cell.appendChild(n));
+			orig.forEach((n) => cell.appendChild(typeof n.cloneNode === 'function' ? n.cloneNode(true) : n));
 		});
 	}
 	function decorateLeaseTable(table) {
@@ -4432,6 +4673,7 @@
 			const L = C.dashboardLayout;
 			const hasUciSave = typeof opts.saveLayout === 'function';
 			const dash = h('section', { class: 'cb-dash', 'aria-label': t('Overview') });
+			const privacyRoot = document.getElementById('maincontent') ? (document.body || document.getElementById('maincontent')) : host;
 			host.appendChild(dash);
 
 			/* initial layout: UCI attribute (router) → localStorage (preview) → default (+ legacy traffic) */
@@ -4608,6 +4850,7 @@
 					}
 				}
 				savedLayout = L.clone(clean);
+				if (!clean.hero && C.privacy.get()) C.privacy.set(false);
 			}
 
 			function destroyView() {
@@ -4644,15 +4887,28 @@
 				const wan6El = h('span', { class: 'cb-meta-val cb-mono cb-ip6', text: '—' });
 				const wan6Item = metaItem(t('WAN IPv6'), wan6El);
 				wan6Item.classList.add('hidden');
+				const privacyLabel = t('Hide public IP and MAC addresses');
+				const privacyBtn = h('button', { type: 'button', class: 'cb-privacy', title: privacyLabel, 'aria-label': privacyLabel });
+				const paintPrivacy = () => {
+					const on = C.privacy.get();
+					privacyBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+					privacyBtn.innerHTML = icon(on ? 'eyeoff' : 'eye');
+				};
+				privacyBtn.addEventListener('click', () => {
+					C.privacy.set(!C.privacy.get());
+					paintPrivacy();
+				});
+				paintPrivacy();
 				const el = h('div', { class: 'cb-card cb-hero span-12', 'data-panel-key': 'hero' }, [
 					h('div', { class: 'cb-hero-id' }, [
 						heroIcon(),
 						h('div', { class: 'cb-hero-text' }, [hostEl, subEl])
 					]),
-					h('div', { class: 'cb-hero-meta' }, [netEl, metaItem(t('WAN IP'), wanEl), wan6Item, metaItem(t('LAN IP'), lanEl)])
+					h('div', { class: 'cb-hero-meta' }, [netEl, metaItem(t('WAN IP'), wanEl), wan6Item, metaItem(t('LAN IP'), lanEl)]),
+					privacyBtn
 				]);
 				dash.appendChild(el);
-				view.hero = { el: el, host: hostEl, sub: subEl, net: netEl, wan: wanEl, lan: lanEl, wan6: wan6El, wan6Item: wan6Item };
+				view.hero = { el: el, host: hostEl, sub: subEl, net: netEl, wan: wanEl, lan: lanEl, wan6: wan6El, wan6Item: wan6Item, privacy: privacyBtn };
 			}
 
 			function buildTopology() {
@@ -5367,6 +5623,7 @@
 					paintInfo();
 					paintConntrack();
 					paintTemps();
+					C.privacy.attach(privacyRoot, activeLayout.hero);
 				}
 				finally {
 					dash.style.minHeight = '';

@@ -54,6 +54,7 @@
 	--vt-r-xl: var(--v-r-xl, .75rem);       /* large icon tiles (drawer) */
 	--vt-ctl: var(--v-ctl-h, 2.25rem);       /* every control: buttons, fields, chips */
 	--vt-r-ctl: var(--v-r, .375rem);          /* their corners, as the theme's controls */
+	--vt-r-seg: var(--v-r-seg, .375rem);      /* a drawn segment inside its track */
 	--vt-sp-0-5: var(--v-sp-0-5, .125rem);    /* spacing: the theme's scale */
 	--vt-sp-1: var(--v-sp-1, .25rem);
 	--vt-sp-1-5: var(--v-sp-1-5, .375rem);
@@ -68,6 +69,10 @@
 	--vt-shadow: var(--v-shadow, 0 1px .125rem rgba(16, 20, 24, .05), 0 1px 1px rgba(16, 20, 24, .03));
 	--vt-shadow-raise: var(--v-shadow-raise, 0 .375rem 1rem rgba(12, 14, 17, .08));
 	--vt-shadow-pop: var(--v-shadow-pop, 0 .75rem 2rem rgba(16, 20, 24, .16), 0 .125rem .375rem rgba(16, 20, 24, .08));
+	--vt-edge: var(--v-edge, transparent);    /* the lit edge and the glass: the theme's only */
+	--vt-edge-accent: color-mix(in oklab, var(--vt-accent-line) 75%, var(--vt-surface));   /* of a card with an accent border */
+	--vt-pane: var(--v-pane, var(--vt-surface));
+	--vt-glass-blur: var(--v-glass-blur, none);
 
 	/* the accent by role. Other themes give one accent; a lime or
 	   vermilion one is a fill colour, not a text colour, so the text and
@@ -98,7 +103,7 @@
 	--vt-chart-1: var(--v-chart-1, #6f9c00);
 	--vt-chart-2: var(--v-chart-2, #2a78d6);
 	--vt-chart-3: var(--v-chart-3, #e0632f);
-	--vt-chart-4: var(--v-chart-4, #0f9fb0);
+	--vt-chart-4: var(--v-chart-4, #0e99a9);
 	--vt-chart-5: var(--v-chart-5, #8b5cf6);
 	--vt-chart-grid: var(--v-chart-grid, color-mix(in srgb, var(--vt-text) 8%, transparent));
 	--vt-chart-axis: var(--v-chart-axis, var(--vt-text-3));
@@ -108,7 +113,7 @@
 	--vt-b5: var(--vt-chart-3);
 	--vt-b6: var(--vt-chart-4);
 	--vt-b60: var(--vt-text-2);
-	--vt-band-ink: 60%;   /* band colour in a chip's text: 4.5:1 on light surfaces */
+	--vt-band-ink: 50%;   /* band colour in a chip's text: 4.5:1 in every palette */
 	--vt-series-up: var(--vt-chart-1);
 	--vt-tunnel: var(--vt-chart-4);  /* a VPN's pipe on the line: apart from the accent, which the packets in it keep */
 	/* throughput directions: download keeps the uplink colour, upload
@@ -121,7 +126,8 @@
 	--vt-av-s: 55%;
 	--vt-av-ink-l: 34%;
 	--vt-scrim: var(--v-scrim, rgba(12, 14, 17, .32));
-	--vt-sheet-shadow: -1.125rem 0 3rem rgba(12, 14, 17, .16), -.125rem 0 .5rem rgba(12, 14, 17, .06);
+	/* a drawer's free edge is its left one */
+	--vt-sheet-shadow: inset 1px 0 0 var(--vt-edge), -1.125rem 0 3rem rgba(12, 14, 17, .16), -.125rem 0 .5rem rgba(12, 14, 17, .06);
 	/* layers: inside the dashboard, then the drawer over the page's shell */
 	--vt-z-raised: 1;      /* nodes, labels over the path's wires */
 	--vt-z-over: 4;        /* chart tooltip, the arranging overlay */
@@ -177,12 +183,12 @@ html[data-darkmode="true"] .vt-app {
 	--vt-chart-5: var(--v-chart-5, #9a7cf2);
 	--vt-chart-grid: var(--v-chart-grid, color-mix(in srgb, var(--vt-text) 7%, transparent));
 	--vt-fill-op: var(--v-chart-fill-opacity, .2);
-	--vt-band-ink: 78%;
+	--vt-band-ink: 55%;
 	--vt-av-l: 24%;
 	--vt-av-s: 30%;
 	--vt-av-ink-l: 76%;
 	--vt-scrim: var(--v-scrim, rgba(0, 0, 0, .5));
-	--vt-sheet-shadow: -1.125rem 0 3rem rgba(0, 0, 0, .5);
+	--vt-sheet-shadow: inset 1px 0 0 var(--vt-edge), -1.125rem 0 3rem rgba(0, 0, 0, .5);
 }
 
 /* -------------------------------------------------------------- 2. base */
@@ -221,12 +227,12 @@ html[data-darkmode="true"] .vt-app {
 	justify-content: flex-start; align-items: center; text-align: left;
 	height: auto; min-height: 0; white-space: normal; user-select: auto; vertical-align: baseline;
 }
-.vt-app .vt-mono { font-family: var(--vt-mono); font-size: .92em; letter-spacing: -.01em; }
+.vt-app .vt-mono { font-family: var(--vt-mono); font-size: max(.92em, var(--vt-fs-micro)); letter-spacing: -.01em; }
 .vt-app .vt-tn { font-variant-numeric: tabular-nums; }
 .vt-app .vt-muted { color: var(--vt-text-3); }
 .vt-app .vt-hint { color: var(--vt-text-3); font-size: var(--vt-fs-sm); }
-.vt-app .vt-t-warn { color: var(--vt-warn); }
-.vt-app .vt-t-err { color: var(--vt-err); }
+.vt-app .vt-t-warn { color: var(--vt-warn-text); }
+.vt-app .vt-t-err { color: var(--vt-err-text); }
 .vt-app .vt-label { display: block; color: var(--vt-text-3); font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); letter-spacing: .08em; text-transform: uppercase; }
 .vt-app .vt-big { font-size: var(--vt-fs-2xl); font-weight: var(--vt-fw-bold); letter-spacing: -.02em; line-height: 1.05; }
 
@@ -277,7 +283,7 @@ html[data-darkmode="true"] .vt-app {
 
 .vt-app .vt-band {
 	display: inline-flex; align-items: center; height: 1.125rem; padding: 0 .375rem;
-	border-radius: .25rem; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-bold); letter-spacing: .01em; white-space: nowrap;
+	border-radius: var(--v-r-sm, .25rem); font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-bold); letter-spacing: .01em; white-space: nowrap;
 	/* "2.4 GHz" keeps its case inside an upper-case label (the path's kickers) */
 	text-transform: none;
 	--vt-bc: var(--vt-b60);
@@ -292,7 +298,7 @@ html[data-darkmode="true"] .vt-app {
 
 .vt-app .vt-src {
 	display: inline-flex; align-items: center; height: 1rem; padding: 0 .3125rem;
-	border-radius: .25rem; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-bold); letter-spacing: .06em; text-transform: none;
+	border-radius: var(--v-r-sm, .25rem); font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-bold); letter-spacing: .06em; text-transform: none;
 	background: var(--vt-surface-3); color: var(--vt-text-3); white-space: nowrap;
 }
 .vt-app .vt-src-alias { background: var(--vt-accent-soft); color: var(--vt-accent-text); }
@@ -300,12 +306,12 @@ html[data-darkmode="true"] .vt-app {
 /* avatar: hue from the MAC, icon from the device type */
 .vt-app .vt-av {
 	display: inline-flex; align-items: center; justify-content: center; flex: none;
-	width: 2.125rem; height: 2.125rem; border-radius: .5rem;
+	width: 2.125rem; height: 2.125rem; border-radius: var(--v-r, .5rem);
 	background: hsl(var(--vt-h, 210) var(--vt-av-s) var(--vt-av-l));
 	color: hsl(var(--vt-h, 210) 42% var(--vt-av-ink-l));
 }
 .vt-app .vt-av .vt-ico { width: 1.25rem; height: 1.25rem; }
-.vt-app .vt-av-sm { width: 1.5rem; height: 1.5rem; border-radius: .5rem; }
+.vt-app .vt-av-sm { width: 1.5rem; height: 1.5rem; border-radius: var(--v-r, .5rem); }
 .vt-app .vt-av-sm .vt-ico { width: .875rem; height: .875rem; }
 .vt-app .vt-av-gone { filter: grayscale(1); opacity: .6; }
 
@@ -340,7 +346,7 @@ html[data-darkmode="true"] .vt-app {
 }
 .vt-app .vt-sk-thresh {
 	position: absolute; transform: translate(-100%, -120%);
-	font-size: var(--vt-fs-micro); line-height: 1; color: var(--vt-warn); white-space: nowrap; pointer-events: none;
+	font-size: var(--vt-fs-micro); line-height: 1; color: var(--vt-warn-text); white-space: nowrap; pointer-events: none;
 }
 .vt-app .vt-sk-note { position: absolute; right: 0; bottom: .25rem; font-size: var(--vt-fs-micro); color: var(--vt-chart-axis); }
 .vt-app .vt-spark-cpu { --vt-sc: var(--vt-chart-5); }
@@ -404,7 +410,7 @@ html[data-darkmode="true"] .vt-app {
 	position: sticky; top: calc(var(--v-stick-top, 3rem) + .5rem); z-index: var(--vt-z-float);
 	display: flex; flex-wrap: wrap; align-items: center; gap: .625rem 1rem;
 	margin: 0 0 var(--vt-sp-4); padding: .75rem .875rem; border-radius: var(--vt-r-lg);
-	border: 1px solid var(--vt-accent-line); background: var(--vt-surface); box-shadow: var(--vt-shadow);
+	border: 1px solid var(--vt-accent-line); background: var(--vt-surface); box-shadow: inset 0 1px 0 var(--vt-edge-accent), var(--vt-shadow);
 }
 .vt-app .vt-editbar[hidden] { display: none; }
 .vt-app .vt-editbar-text { display: flex; flex-direction: column; gap: .125rem; flex: 1 1 16.25rem; min-width: 0; }
@@ -495,7 +501,7 @@ html[data-darkmode="true"] .vt-app {
 }
 .vt-app .vt-ov-bar {
 	display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .5rem;
-	margin: .5rem; padding: .375rem; border-radius: var(--vt-r-sm);
+	margin: .5rem; padding: .375rem; border-radius: var(--vt-r-ctl);
 	background: var(--vt-surface); border: 1px solid var(--vt-line-2); box-shadow: var(--vt-shadow);
 }
 .vt-app .vt-ov-name { flex: 1 1 auto; min-width: 0; font-weight: var(--vt-fw-semibold); font-size: var(--vt-fs-base); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -672,7 +678,7 @@ html[data-darkmode="true"] .vt-app {
 /* the client drawer's "Don't warn about its signal" (#110) */
 .vt-app .vt-quiet { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 var(--vt-sp-3); font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
 .vt-app .vt-quiet input { margin: 0; }
-.vt-app .vt-quiet-err { color: var(--vt-err); }
+.vt-app .vt-quiet-err { color: var(--vt-err-text); }
 .vt-app .vt-quiet-err:empty { display: none; }
 @keyframes vt-beat { 0% { transform: scale(1); opacity: 1; } 70%, 100% { transform: scale(2.75); opacity: 0; } }
 @keyframes vt-beat-soft { 0% { transform: scale(1); opacity: .6; } 70%, 100% { transform: scale(2.2); opacity: 0; } }
@@ -688,7 +694,7 @@ html[data-darkmode="true"] .vt-app {
 @container vt (width >= 68.75rem) { .vt-app.vt-wired .vt-health { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .vt-app .vt-chip {
 	display: flex; align-items: flex-start; gap: .625rem; min-width: 0;
-	padding: .6875rem .75rem; border-radius: var(--vt-r);
+	padding: .6875rem .75rem; border-radius: var(--v-r-lg, .625rem);
 	border: 1px solid var(--vt-line); background: var(--vt-surface);
 	color: var(--vt-text); text-decoration: none; text-align: left; cursor: pointer;
 	box-shadow: var(--vt-shadow);
@@ -698,6 +704,10 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-chip:hover { text-decoration: none; border-color: color-mix(in oklab, var(--vt-cc) 55%, var(--vt-line)); transform: translateY(-1px); }
 .vt-app .vt-chip-warn { --vt-cc: var(--vt-warn); background: color-mix(in oklab, var(--vt-warn) 7%, var(--vt-surface)); border-color: color-mix(in oklab, var(--vt-warn) 35%, var(--vt-line)); }
 .vt-app .vt-chip-err { --vt-cc: var(--vt-err); background: color-mix(in oklab, var(--vt-err) 7%, var(--vt-surface)); border-color: color-mix(in oklab, var(--vt-err) 35%, var(--vt-line)); }
+/* a card whose border has a colour has its top edge in the same one, on
+   top of the tint and the border: here a check that needs attention, and
+   in the path the accent of this device and the access points */
+.vt-app :is(.vt-chip-warn, .vt-chip-err) { box-shadow: inset 0 1px 0 color-mix(in oklab, var(--vt-cc) 75%, var(--vt-surface)), var(--vt-shadow); }
 .vt-app .vt-chip-info { --vt-cc: var(--vt-text-3); }
 /* the check's own icon, in the card's top right corner so the text
    runs from its left edge: plain while all is well, in the level's
@@ -783,7 +793,7 @@ html[data-darkmode="true"] .vt-app {
 }
 .vt-app .vt-connections strong { color: var(--vt-text); font-weight: var(--vt-fw-semibold); }
 .vt-app .vt-connection-track {
-	display: block; width: 5rem; height: .3125rem; border-radius: 1rem;
+	display: block; width: 5rem; height: .3125rem; border-radius: var(--v-r-xs, 1rem);
 	overflow: hidden; background: var(--vt-line);
 }
 .vt-app .vt-connection-track > span { display: block; height: 100%; background: var(--vt-accent-line); }
@@ -879,7 +889,7 @@ html[data-darkmode="true"] .vt-app {
 	text-align: left; cursor: pointer; height: auto; line-height: 1.3; text-transform: none; font-weight: var(--vt-fw-regular);
 	transition: border-color .15s, transform .15s, box-shadow .15s;
 }
-.vt-app .vt-node:hover { border-color: color-mix(in oklab, var(--vt-accent-line) 60%, var(--vt-line)); transform: translateY(-1px); box-shadow: var(--vt-shadow-raise); background: var(--vt-surface); }
+.vt-app .vt-node:hover { border-color: color-mix(in oklab, var(--vt-accent-line) 60%, var(--vt-line)); transform: translateY(-1px); box-shadow: inset 0 1px 0 var(--vt-edge-accent), var(--vt-shadow-raise); background: var(--vt-surface); }
 .vt-app .vt-node-body { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
 .vt-app .vt-node-kicker { display: flex; align-items: center; gap: .375rem; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); color: var(--vt-text-3); text-transform: uppercase; letter-spacing: .08em; white-space: nowrap; }
 .vt-app .vt-node-title { font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -903,7 +913,7 @@ html[data-darkmode="true"] .vt-app {
 	.vt-app .vt-node-net-name { max-width: 100%; }
 }
 .vt-app .vt-node-ico {
-	flex: none; width: 2rem; height: 2rem; border-radius: .5rem;
+	flex: none; width: 2rem; height: 2rem; border-radius: var(--v-r, .5rem);
 	display: inline-flex; align-items: center; justify-content: center;
 	background: var(--vt-surface-3); color: var(--vt-text-2);
 }
@@ -912,10 +922,10 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-node-kind { position: absolute; top: .5rem; right: .625rem; display: inline-flex; color: var(--vt-text-3); pointer-events: none; }
 .vt-app .vt-node:has(> .vt-node-kind) .vt-node-title { padding-inline-end: 1.5rem; }
 .vt-app .vt-node-gw { justify-self: stretch; align-self: center; }
-.vt-app .vt-node-ap { justify-self: stretch; align-self: center; padding: .75rem; border-color: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line)); }
+.vt-app .vt-node-ap { justify-self: stretch; align-self: center; padding: .75rem; border-color: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line)); box-shadow: inset 0 1px 0 var(--vt-edge-accent), var(--vt-shadow); }
 .vt-app .vt-node-ap .vt-node-ico { background: var(--vt-accent-fill); color: var(--vt-accent-fill-ink); }
 /* a port named as an access point's (config port, icon 'ap'): styled as a paired one */
-.vt-app .vt-node-port-ap { border-color: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line)); }
+.vt-app .vt-node-port-ap { border-color: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line)); box-shadow: inset 0 1px 0 var(--vt-edge-accent), var(--vt-shadow); }
 .vt-app .vt-node-port-ap .vt-node-ico { background: var(--vt-accent-fill); color: var(--vt-accent-fill-ink); }
 .vt-app .vt-node-ap .vt-node-title { font-size: var(--vt-fs-md); }
 /* plain text, unlike a radio's: a wider font or language stays inside */
@@ -934,7 +944,10 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-node-title.vt-ssid-name > .vt-band { flex: none; }
 .vt-app .vt-node-idle { background: var(--vt-surface-2); box-shadow: none; }
 .vt-app .vt-node-idle .vt-node-title { color: var(--vt-text-2); font-weight: var(--vt-fw-semibold); }
-.vt-app .vt-node-off { opacity: .6; border-style: dashed; }
+/* muted, not see-through: why a card is off must stay readable */
+.vt-app .vt-path .vt-node.vt-node-off { border-style: dashed; box-shadow: none; }
+.vt-app .vt-node-off :is(.vt-node-title, .vt-node-sub) { color: var(--vt-text-3); }
+.vt-app .vt-node-off .vt-node-ico { opacity: .6; }
 
 /* Paired access points: everything under .vt-path-mesh, which the path
    has only with at least one, so without one it is as before. The
@@ -942,19 +955,20 @@ html[data-darkmode="true"] .vt-app {
    traffic), in one grid so the columns line up */
 .vt-app .vt-path-mesh .vt-leaf-rows { display: grid; grid-template-columns: minmax(0, 1fr) 13.5ch 8.5ch 6.5ch 6.5ch; column-gap: .625rem; row-gap: 1px; margin-top: .25rem; min-width: 0; }
 .vt-app .vt-path-mesh .vt-leaf-rows:empty { display: none; }
-.vt-app .vt-path-mesh .vt-leaf-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: baseline; font-size: var(--vt-fs-sm); color: var(--vt-text-2); padding: 1px .25rem; margin: 0 -.25rem; border-radius: .25rem; cursor: pointer; }
+.vt-app .vt-path-mesh .vt-leaf-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: baseline; font-size: var(--vt-fs-sm); color: var(--vt-text-2); padding: 1px .25rem; margin: 0 -.25rem; border-radius: var(--v-r-sm, .25rem); cursor: pointer; }
 .vt-app .vt-path-mesh .vt-leaf-row:hover { background: var(--vt-surface-3); }
 .vt-app .vt-path-mesh .vt-leaf-row:hover .vt-leaf-name { text-decoration: underline; }
 .vt-app .vt-path-mesh .vt-leaf-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vt-text); }
 .vt-app .vt-path-mesh .vt-leaf-sig { text-align: right; white-space: nowrap; }
-.vt-app .vt-path-mesh .vt-leaf-sig.vt-lvl-ok { color: var(--vt-ok); }
-.vt-app .vt-path-mesh .vt-leaf-sig.vt-lvl-warn { color: var(--vt-warn); }
-.vt-app .vt-path-mesh .vt-leaf-sig.vt-lvl-crit { color: var(--vt-err); }
+.vt-app .vt-path-mesh .vt-leaf-sig.vt-lvl-ok { color: var(--vt-ok-text); }
+.vt-app .vt-path-mesh .vt-leaf-sig.vt-lvl-warn { color: var(--vt-warn-text); }
+.vt-app .vt-path-mesh .vt-leaf-sig.vt-lvl-crit { color: var(--vt-err-text); }
 .vt-app .vt-path-mesh .vt-leaf-rate { white-space: nowrap; }
 .vt-app .vt-path-mesh .vt-leaf-ip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--vt-text-3); }
 .vt-app .vt-path-mesh .vt-leaf-more { grid-column: 1 / -1; font-size: var(--vt-fs-sm); color: var(--vt-text-3); cursor: pointer; }
 .vt-app .vt-path-mesh .vt-leaf-more:hover { color: var(--vt-text-2); text-decoration: underline; }
-.vt-app .vt-path-mesh .vt-node-peer { padding: .625rem .75rem; border-color: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line)); }
+.vt-app .vt-path-mesh .vt-node-peer { padding: .625rem .75rem; border-color: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line)); box-shadow: inset 0 1px 0 var(--vt-edge-accent), var(--vt-shadow); }
+.vt-app .vt-path-mesh .vt-node-peer:hover { box-shadow: inset 0 1px 0 var(--vt-edge-accent), var(--vt-shadow-raise); }
 .vt-app .vt-path-mesh .vt-node-peer .vt-node-ico { background: var(--vt-accent-fill); color: var(--vt-accent-fill-ink); }
 .vt-app .vt-path-mesh .vt-node-peer .vt-node-title { font-size: var(--vt-fs-md); }
 /* its address and counts are one line of data: wrapped on a narrow card, never cut */
@@ -985,7 +999,7 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-link-below { grid-row: 3; align-self: start; display: flex; flex-direction: column; align-items: center; max-width: 100%; min-width: 0; }
 .vt-app .vt-link-rate {
 	display: inline-flex; align-items: baseline; gap: .1875rem; white-space: nowrap;
-	padding: 0 .375rem; border-radius: .375rem; background: var(--vt-surface);
+	padding: 0 .375rem; border-radius: var(--vt-r-sm); background: var(--vt-surface);
 }
 .vt-app .vt-link-rate .vt-ico { width: .75rem; height: .75rem; align-self: center; stroke-width: 2; }
 .vt-app .vt-link-rate b { font-size: var(--vt-fs-lg); font-weight: var(--vt-fw-bold); letter-spacing: -.01em; }
@@ -999,9 +1013,9 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-link-rate.vt-link-na b { font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-medium); color: var(--vt-text-3); overflow: hidden; text-overflow: ellipsis; }
 .vt-app .vt-link-rate.vt-link-na .vt-ico { color: var(--vt-text-3); }
 .vt-app .vt-link-meta { font-size: var(--vt-fs-micro); color: var(--vt-text-3); font-family: var(--vt-mono); white-space: nowrap; margin-top: .125rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
-	padding: 0 .375rem; border-radius: .375rem; background: var(--vt-surface); }
+	padding: 0 .375rem; border-radius: var(--vt-r-sm); background: var(--vt-surface); }
 .vt-app .vt-link-note { font-size: var(--vt-fs-micro); color: var(--vt-text-3); white-space: nowrap; margin-top: 1px; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
-	padding: 0 .375rem; border-radius: .375rem; background: var(--vt-surface); }
+	padding: 0 .375rem; border-radius: var(--vt-r-sm); background: var(--vt-surface); }
 .vt-app .vt-link-note[hidden] { display: none; }
 /* a full-tunnel VPN over the main line: its wire drawn as a pipe in its
    own colour around the traffic, the tunnel named under the line's rates */
@@ -1009,7 +1023,7 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-wire-tunnel.vt-wire-on { stroke: color-mix(in oklab, var(--vt-tunnel) 36%, transparent); }
 .vt-app .vt-link-tunnel {
 	display: inline-flex; align-items: center; gap: .25rem; max-width: 100%; min-width: 0; margin-top: .25rem; padding: 1px .375rem;
-	border: 1px solid color-mix(in oklab, var(--vt-tunnel) 60%, var(--vt-line)); border-radius: .375rem;
+	border: 1px solid color-mix(in oklab, var(--vt-tunnel) 60%, var(--vt-line)); border-radius: var(--vt-r-sm);
 	background: var(--vt-surface); color: var(--vt-text-2); font-size: var(--vt-fs-micro); white-space: nowrap;
 }
 .vt-app .vt-link-tunnel[hidden] { display: none; }
@@ -1025,7 +1039,7 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-link-proxies[hidden] { display: none; }
 .vt-app .vt-link-proxy {
 	display: inline-flex; align-items: center; gap: .25rem; max-width: 100%; min-width: 0; padding: 1px .4375rem;
-	border: 1px solid var(--vt-line-2); border-radius: .375rem;
+	border: 1px solid var(--vt-line-2); border-radius: var(--vt-r-sm);
 	background: var(--vt-surface); color: var(--vt-text-2); font-size: var(--vt-fs-micro); white-space: nowrap; text-decoration: none;
 }
 .vt-app a.vt-link-proxy:hover { border-color: var(--vt-text-3); color: var(--vt-text); background: var(--vt-surface-2); text-decoration: none; }
@@ -1070,7 +1084,7 @@ html[data-darkmode="true"] .vt-app {
 /* the main line among others: the default route the kernel takes */
 .vt-app .vt-node-tag {
 	display: inline-block; height: 1rem; line-height: 1rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-	padding: 0 .3125rem; border-radius: .25rem; text-transform: none; letter-spacing: 0; font-weight: var(--vt-fw-medium);
+	padding: 0 .3125rem; border-radius: var(--v-r-sm, .25rem); text-transform: none; letter-spacing: 0; font-weight: var(--vt-fw-medium);
 	background: var(--vt-accent-soft); color: var(--vt-accent-text);
 }
 
@@ -1079,6 +1093,35 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-branches { display: flex; flex-direction: column; justify-content: space-between; gap: 1.125rem; padding: .125rem 0 .125rem 2.125rem; min-width: 0; }
 .vt-app .vt-branch { display: grid; grid-template-columns: minmax(8.5rem, 10.75rem) minmax(0, 1fr); column-gap: 2.125rem; align-items: center; min-width: 0; }
 .vt-app .vt-branch-ssids { display: flex; flex-direction: column; gap: var(--vt-sp-2); min-width: 0; }
+.vt-app .vt-branch-ssids > .vt-node[hidden], .vt-app .vt-branch-sum[hidden], .vt-app .vt-branch-weak[hidden] { display: none; }
+.vt-app .vt-branch-ctrl { position: relative; z-index: var(--vt-z-raised); display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; min-width: 0; }
+.vt-app .vt-branch-fold, .vt-app .vt-branch-weak {
+	display: inline-flex; align-items: center; gap: .25rem; min-height: 1.5rem; margin: 0; padding: .125rem .4375rem;
+	border: 1px solid var(--vt-line); border-radius: var(--vt-r-xs); background: var(--vt-surface);
+	color: var(--vt-text-2); font-family: inherit; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-medium); line-height: 1.3;
+	text-transform: none; box-shadow: none; cursor: pointer; white-space: nowrap;
+	transition: border-color .15s, background .15s, color .15s;
+}
+.vt-app .vt-branch-fold:hover, .vt-app .vt-branch-weak:hover { border-color: var(--vt-line-2); background: var(--vt-surface-2); color: var(--vt-text); }
+.vt-app .vt-branch-fold:focus-visible, .vt-app .vt-branch-weak:focus-visible { outline: .125rem solid var(--vt-focus); outline-offset: .125rem; }
+.vt-app .vt-branch-fold .vt-ico { width: .75rem; height: .75rem; flex: none; color: var(--vt-text-3); transition: transform .15s; }
+.vt-app .vt-branch-fold[aria-expanded="true"] .vt-ico { transform: rotate(90deg); }
+.vt-app .vt-branch-folded .vt-branch-fold { background: var(--vt-surface-2); color: var(--vt-text); }
+.vt-app .vt-branch-sum { font-size: var(--vt-fs-sm); color: var(--vt-text-2); white-space: nowrap; }
+.vt-app .vt-branch-weak {
+	border-color: color-mix(in oklab, var(--vt-warn) 45%, var(--vt-line));
+	background: var(--vt-warn-soft);
+	color: var(--vt-warn-text); font-weight: var(--vt-fw-semibold);
+}
+.vt-app .vt-branch-weak:hover {
+	border-color: var(--vt-warn);
+	background: var(--vt-warn-soft);
+	color: var(--vt-warn-text);
+}
+.vt-app .vt-branch-dot { width: .4375rem; height: .4375rem; border-radius: 50%; background: var(--vt-warn); flex: none; }
+@media (pointer: coarse) {
+	.vt-app .vt-branch-fold, .vt-app .vt-branch-weak { min-height: max(44px, 2.25rem); padding: .25rem .625rem; font-size: var(--vt-fs-sm); }
+}
 .vt-app .vt-branch-ssids .vt-node { max-width: 16.25rem; }
 /* with paired access points: room for the rows at the ends; each node
    the container its rows ask how wide it is */
@@ -1356,6 +1399,10 @@ html[data-darkmode="true"] .vt-app {
 		repeating-linear-gradient(-45deg, color-mix(in srgb, var(--vt-meter) 55%, transparent) 0 .1875rem, color-mix(in srgb, var(--vt-meter) 25%, transparent) .1875rem .375rem);
 }
 .vt-app .vt-seg-free { background: transparent; }
+.vt-app .vt-seg-tx { background: var(--vt-dir-dn); }
+.vt-app .vt-seg-rx { background: var(--vt-dir-up); }
+.vt-app .vt-seg-other { background: var(--vt-warn); }
+.vt-app .vt-airtime { display: flex; flex-direction: column; gap: .4375rem; }
 .vt-app .vt-legend { display: flex; flex-wrap: wrap; gap: .25rem .875rem; font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
 .vt-app .vt-legend-item { display: inline-flex; align-items: center; gap: .375rem; white-space: nowrap; }
 /* Wrap the memory label, keeping the value and its unit together. */
@@ -1398,8 +1445,46 @@ html[data-darkmode="true"] .vt-app {
    a shared time axis and one crosshair across all rows */
 .vt-app .vt-chart { display: flex; flex-direction: column; --vt-mh: 8.5rem; --vt-mg: 1rem; }
 .vt-app .vt-chart .vt-tile-title { flex-wrap: wrap; row-gap: 0; }
+.vt-app .vt-chart .vt-tile-extra { flex: 1 1 auto; justify-content: flex-end; }
+.vt-app .vt-chart .vt-legend-item { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.vt-app .vt-chart .vt-inspect-open { gap: .375rem; height: auto; min-height: 2rem; white-space: normal; font-size: var(--vt-fs-sm); overflow-wrap: anywhere; }
+.vt-app .vt-inspect-open .vt-ico { width: .875rem; height: .875rem; }
+.vt-app .vt-chart .vt-inspect-open[aria-expanded="true"] { background: var(--vt-accent-soft); color: var(--vt-accent-text); }
+.vt-app .vt-inspection { margin-top: .75rem; scroll-margin-block: calc(var(--v-stick-top, 3rem) + .75rem) .75rem; }
+.vt-app .vt-inspect-head { justify-content: space-between; margin-bottom: .625rem; }
+.vt-app .vt-inspect-head strong { font-size: var(--vt-fs-lg); }
+.vt-app .vt-inspect-rates { display: flex; flex-wrap: wrap; gap: .125rem .625rem; }
+.vt-app .vt-inspect-rates > span { white-space: nowrap; }
+.vt-app .vt-inspect-body > div { min-width: 0; }
+.vt-app .vt-inspect-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 1rem; }
+.vt-app .vt-inspect-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .125rem .5rem; padding: .25rem 0; font-size: var(--vt-fs-sm); }
+.vt-app .vt-inspect-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .375rem; min-width: 0; }
+.vt-app .vt-inspect-label small { font-size: var(--vt-fs-micro); color: var(--vt-text-3); }
+.vt-app .vt-inspect-row > .vt-tn { font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-inspect-row .vt-bar { flex-basis: 100%; height: .25rem; }
+.vt-app .vt-inspect-switch { display: flex; align-items: baseline; flex-wrap: wrap; gap: .125rem .25rem; border-top: 1px solid var(--vt-line); padding-top: .5rem; margin-top: .375rem; font-size: var(--vt-fs-sm); }
+.vt-app .vt-inspect-switch .vt-inspect-label { margin-inline-end: auto; color: var(--vt-text-3); }
+@media (pointer: coarse) {
+	.vt-app .vt-chart .vt-inspect-open { min-height: max(44px, var(--vt-ctl)); }
+}
+@container vt (width < 43.75rem) {
+	.vt-app .vt-chart.vt-folded .vt-inspect-open { display: none; }
+	.vt-app .vt-inspection { scroll-margin-block-end: calc(4.5rem + env(safe-area-inset-bottom)); }
+	.vt-app .vt-chart .vt-inspect-open { min-height: max(44px, var(--vt-ctl)); }
+}
 .vt-app .vt-chart-sub { font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-medium); color: var(--vt-text-3); }
 .vt-app .vt-chart-sub::before { content: "·"; margin: 0 .375rem 0 0; }
+/* Keep the caption on its own line as the time span changes. */
+@container vtcell (width < 33rem) {
+	.vt-app .vt-chart .vt-tile-title { display: grid; grid-template-columns: auto minmax(0, 1fr); overflow-wrap: anywhere; }
+	.vt-app .vt-chart-sub { grid-column: 2; }
+	.vt-app .vt-chart-sub::before { content: none; }
+}
+@container vtcell (width < 18.5rem) {
+	.vt-app .vt-chart .vt-inspect-open { width: max(44px, var(--vt-ctl)); padding-inline: 0; justify-content: center; }
+	.vt-app .vt-chart .vt-inspect-open > span:not(.vt-ico) { display: none; }
+	.vt-app .vt-inspect-open .vt-ico { width: 1rem; height: 1rem; }
+}
 .vt-app .vt-lg-key { width: .75rem; height: .1875rem; border-radius: var(--vt-r-xs); background: var(--vt-sc); flex: none; }
 /* one colour per direction in every row (series, gradients, dots, keys) */
 .vt-app .vt-chart, .vt-app .vt-chart .vt-k-dn { --vt-sc: var(--vt-dir-dn); }
@@ -1488,6 +1573,7 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-status { margin-left: auto; display: inline-flex; align-items: center; gap: .3125rem; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); }
 .vt-app .vt-status::before { content: ""; width: .4375rem; height: .4375rem; border-radius: 50%; background: var(--vt-ok); }
 .vt-app .vt-status-warn::before { background: var(--vt-warn); }
+.vt-app .vt-status-info::before { background: var(--vt-info); }
 .vt-app .vt-status-err::before { background: var(--vt-err); }
 /* a radio switched off on purpose: grey, not a warning */
 .vt-app .vt-status-off::before { background: var(--vt-text-3); }
@@ -1499,7 +1585,7 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-icon-action:hover { background: var(--vt-surface-3); color: var(--vt-text); }
 .vt-app .vt-radio-chan { display: flex; align-items: baseline; gap: .5rem; }
 .vt-app .vt-radio-width { font-size: var(--vt-fs-md); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); }
-.vt-app .vt-spectrum { position: relative; height: .5rem; border-radius: .25rem; background: var(--vt-surface-3); margin-bottom: .75rem; }
+.vt-app .vt-spectrum { position: relative; height: .5rem; border-radius: var(--v-r-xs, .25rem); background: var(--vt-surface-3); margin-bottom: .75rem; }
 .vt-app .vt-spectrum-blk { position: absolute; top: -.125rem; bottom: -.125rem; border-radius: var(--vt-r-xs); background: var(--vt-bc); box-shadow: 0 0 0 .125rem var(--vt-surface); }
 .vt-app .vt-spectrum-lo, .vt-app .vt-spectrum-hi { position: absolute; top: .6875rem; font-size: var(--vt-fs-micro); color: var(--vt-text-3); }
 .vt-app .vt-spectrum-lo { left: 0; }
@@ -1551,7 +1637,7 @@ html[data-darkmode="true"] .vt-app {
 /* the theme's keycap (.vt-kbd), as by its search box */
 .vt-app .vt-key-hint {
 	display: inline-flex; align-items: center; flex: none; height: 1.25rem; padding: 0 .375rem;
-	border: 1px solid var(--vt-line-2); border-bottom-width: .125rem; border-radius: .25rem;
+	border: 1px solid var(--vt-line-2); border-bottom-width: .125rem; border-radius: var(--v-r-sm, .25rem);
 	background: var(--vt-surface-3); color: var(--vt-text-2);
 	font: var(--vt-fw-medium) var(--vt-fs-micro)/1 var(--vt-mono); letter-spacing: .02em;
 }
@@ -1571,7 +1657,7 @@ html[data-darkmode="true"] .vt-app {
 }
 .vt-app .vt-kind {
 	display: inline-flex; align-items: center; justify-content: center; gap: .375rem; min-height: var(--vt-ctl); padding: 0 .625rem; margin: 0; min-width: 0;
-	border: .1875rem solid transparent; background-clip: padding-box; border-radius: calc(var(--vt-r-ctl) + .1875rem);
+	border: .1875rem solid transparent; background-clip: padding-box; border-radius: calc(var(--vt-r-seg) + .1875rem);
 	background-color: transparent; box-shadow: none; text-transform: none;
 	color: var(--vt-text-2); font-size: var(--vt-fs-base); font-weight: var(--vt-fw-medium); cursor: pointer;
 }
@@ -1584,7 +1670,7 @@ html[data-darkmode="true"] .vt-app {
 	.vt-app .vt-kinds.is-gliding { position: relative; isolation: isolate; }
 	.vt-app .vt-kinds.is-gliding::before {
 		content: ""; position: absolute; z-index: -1; pointer-events: none;
-		background-color: var(--vt-seg-on); box-shadow: var(--vt-seg-on-ring); border-radius: var(--vt-r-ctl);
+		background-color: var(--vt-seg-on); box-shadow: var(--vt-seg-on-ring); border-radius: var(--vt-r-seg);
 	}
 	.vt-app .vt-kinds.is-gliding .vt-kind.vt-kind-on { background-color: transparent; box-shadow: none; }
 }
@@ -1629,7 +1715,7 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-fmenu-check .vt-ico { width: .875rem; height: .875rem; }
 .vt-app .vt-fmenu-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vt-app .vt-fmenu-n { color: var(--vt-text-3); font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); }
-.vt-app .vt-fmenu-warn .vt-fmenu-n { color: var(--vt-warn); }
+.vt-app .vt-fmenu-warn .vt-fmenu-n { color: var(--vt-warn-text); }
 .vt-app .vt-fchip {
 	display: inline-flex; align-items: center; gap: .375rem; height: var(--vt-ctl); padding: 0 .75rem; margin: 0;
 	border: 1px solid var(--vt-line); border-radius: 999px; background: var(--vt-surface);
@@ -1733,7 +1819,7 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-exp { display: flex; align-items: center; gap: .5625rem; min-width: 0; }
 .vt-app .vt-score {
 	flex: none; display: inline-flex; align-items: center; justify-content: center;
-	width: 2rem; height: 1.625rem; border-radius: .5rem; font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-bold);
+	width: 2rem; height: 1.625rem; border-radius: var(--v-r-sm, .5rem); font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-bold);
 	--vt-xc: var(--vt-ok); --vt-xt: var(--vt-ok-text); background: color-mix(in oklab, var(--vt-xc) 15%, transparent); color: var(--vt-xt);
 }
 .vt-app .vt-score-warn { --vt-xc: var(--vt-warn); --vt-xt: var(--vt-warn-text); }
@@ -1775,6 +1861,8 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-talk-top { display: flex; justify-content: space-between; gap: .625rem; }
 .vt-app .vt-talk-name { font-weight: var(--vt-fw-semibold); line-height: 1.3; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vt-app .vt-talk-via { flex: 0 1 auto; min-width: 0; max-width: 55%; align-self: baseline; font-size: var(--vt-fs-micro); color: var(--vt-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* the same words on every such row: they take the width the device's name leaves */
+.vt-app .vt-talk-through { flex: 1 1 0; text-align: end; }
 .vt-app .vt-talk-share { font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); white-space: nowrap; }
 .vt-app .vt-talk-sub b { color: var(--vt-text); font-weight: var(--vt-fw-semibold); }
 .vt-app .vt-talk-bar { height: .3125rem; border-radius: var(--vt-r-xs); background: var(--vt-surface-3); overflow: hidden; }
@@ -1904,13 +1992,13 @@ html[data-darkmode="true"] .vt-app {
 
 .vt-app .vt-drawer-back {
 	position: fixed; inset: 0; z-index: calc(var(--vt-z-drawer) - 1);
-	background: var(--vt-scrim); opacity: 0; transition: opacity .25s ease;
+	background: var(--vt-scrim); backdrop-filter: var(--vt-glass-blur); -webkit-backdrop-filter: var(--vt-glass-blur); opacity: 0; transition: opacity .25s ease;
 }
 .vt-app .vt-drawer {
 	position: fixed; z-index: var(--vt-z-drawer); top: 0; right: 0; bottom: 0;
 	width: min(28.75rem, 100vw);
 	display: flex; flex-direction: column;
-	background: var(--vt-surface); color: var(--vt-text);
+	background: var(--vt-pane); color: var(--vt-text);
 	border-left: 1px solid var(--vt-line);
 	box-shadow: var(--vt-sheet-shadow);
 	transform: translateX(104%);
@@ -1941,6 +2029,27 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-drawer-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .875rem 1.25rem 1.75rem; display: flex; flex-direction: column; gap: 1rem; }
 .vt-app .vt-dactions { display: flex; align-items: center; justify-content: space-between; gap: .625rem; flex-wrap: wrap; }
 .vt-app .vt-dactions:has(> .vt-link:only-child) { justify-content: flex-end; }
+.vt-app .vt-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
+.vt-app .vt-tools .vt-btn { min-height: var(--vt-ctl); height: auto; line-height: 1.3; padding-block: .375rem; white-space: normal; overflow-wrap: anywhere; }
+.vt-app .vt-tools .vt-btn[aria-expanded="true"] { border-color: var(--vt-accent-line); color: var(--vt-accent-text); }
+@container vt (width < 43.75rem) {
+	.vt-app .vt-tools .vt-btn { min-height: max(44px, var(--vt-ctl)); }
+}
+@media (pointer: coarse) {
+	.vt-app .vt-tools .vt-btn { min-height: max(44px, var(--vt-ctl)); }
+}
+.vt-app .vt-port-watch .vt-kvs { container-type: inline-size; }
+@container (width < 16rem) {
+	.vt-app .vt-probe.vt-port-watch .vt-kvs .vt-kv { grid-template-columns: minmax(0, 1fr); gap: .125rem; }
+}
+.vt-app .vt-monitor { display: flex; flex-direction: column; gap: .625rem; }
+.vt-app .vt-probe { min-width: 0; padding: .875rem; border: 1px solid var(--vt-line); border-radius: var(--vt-r); background: var(--vt-surface-2); overflow-wrap: anywhere; }
+.vt-app .vt-probe .vt-hint { margin: .375rem 0 0; line-height: 1.45; }
+.vt-app .vt-probe .vt-kvs .vt-kv { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: .5rem; }
+.vt-app .vt-compare-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem .5rem; align-items: baseline; margin-top: .625rem; font-size: var(--vt-fs-sm); }
+.vt-app .vt-compare-row .vt-bar { grid-column: 1 / -1; }
+.vt-app .vt-dbm { white-space: nowrap; unicode-bidi: isolate; direction: ltr; }
+.vt-app .vt-compare-count { margin: .875rem 0 0; font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); }
 .vt-app .vt-rename-slot:empty { display: none; }
 .vt-app .vt-banner { display: flex; align-items: center; gap: .5rem; padding: .5rem .625rem; border-radius: var(--vt-r-sm); font-size: var(--vt-fs-sm); }
 .vt-app .vt-banner-muted { background: var(--vt-surface-3); color: var(--vt-text-2); }
@@ -1977,6 +2086,8 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-factors li .vt-tn { width: 1.625rem; flex: none; color: var(--vt-text-2); font-weight: var(--vt-fw-semibold); }
 
 .vt-app .vt-dgrid { display: grid; grid-template-columns: 1fr 1fr; gap: .625rem; }
+.vt-app .vt-client-readings .vt-dcard-sub { text-wrap: balance; }
+.vt-app .vt-client-readings { grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 100%), 1fr)); overflow-wrap: anywhere; }
 .vt-app .vt-dcard { display: flex; flex-direction: column; gap: 1px; padding: .75rem; border-radius: var(--vt-r); background: var(--vt-surface-2); border: 1px solid var(--vt-line); min-width: 0; }
 .vt-app .vt-dcard-label { font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); text-transform: uppercase; letter-spacing: .08em; color: var(--vt-text-3); }
 /* a value too wide for its half of the grid (a rate at a large Text size on a narrow phone) breaks, not spills */
@@ -2068,7 +2179,7 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-icon-pick[aria-pressed="true"] { background: var(--vt-accent-fill); border-color: var(--vt-accent-line); color: var(--vt-accent-fill-ink); }
 .vt-app .vt-rename-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .vt-app .vt-rename-actions .vt-hint { flex-basis: 100%; font-size: var(--vt-fs-micro); }
-.vt-app .vt-form-err { color: var(--vt-err); font-size: var(--vt-fs-sm); }
+.vt-app .vt-form-err { color: var(--vt-err-text); font-size: var(--vt-fs-sm); }
 
 /* ------------------------------------------- 11b. firewall overview */
 /* view/vantage/firewall.js: warnings, then tiles for what is open from
@@ -2134,6 +2245,62 @@ html[data-darkmode="true"] .vt-app {
 .vt-app a.vt-fg-note:hover { color: var(--vt-text); text-decoration: none; }
 .vt-app .vt-fg-note > .vt-ico { flex: none; width: 1rem; height: 1rem; margin-top: 1px; color: var(--vt-info); }
 .vt-app .vt-fg-foot { margin: .75rem 0 0; }
+.vt-app .vt-fg-matrix-tile { grid-column: 1 / -1; }
+.vt-app .vt-fg-mx-wrap { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
+.vt-app .vt-fg-mx { width: 100%; border-collapse: separate; border-spacing: .375rem; margin: -.375rem 0 0; }
+.vt-app .vt-fg-mx th {
+	padding: .375rem .5rem; text-align: start; vertical-align: middle;
+	color: var(--vt-text-2); font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold);
+	white-space: nowrap;
+}
+.vt-app .vt-fg-mx th.vt-fg-mx-corner {
+	position: sticky; inset-inline-start: 0; z-index: 2;
+	background: var(--vt-surface); color: var(--vt-text-3);
+	font-size: var(--vt-fs-micro); letter-spacing: .06em; text-transform: uppercase;
+	box-shadow: -.375rem 0 0 var(--vt-surface), 1px 0 0 var(--vt-line);
+}
+.vt-app .vt-fg-mx th.vt-fg-mx-col { text-align: center; }
+.vt-app .vt-fg-mx-col .vt-fg-tag, .vt-app .vt-fg-mx-src .vt-fg-tag { margin-inline-start: .375rem; }
+.vt-app .vt-fg-mx th.vt-fg-mx-src {
+	position: sticky; inset-inline-start: 0; z-index: 1;
+	background: var(--vt-surface); color: var(--vt-text);
+	box-shadow: -.375rem 0 0 var(--vt-surface), 1px 0 0 var(--vt-line);
+}
+.vt-app .vt-fg-mx-src .vt-fg-mx-zname { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.vt-app .vt-fg-mx-td { padding: 0; text-align: center; }
+.vt-app .vt-fg-mx-cell {
+	display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+	min-width: 5.5rem; min-height: var(--vt-ctl); padding: .375rem .5rem;
+	border: 1px solid var(--vt-line); border-radius: var(--vt-r-sm);
+	font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); line-height: 1.2;
+	text-decoration: none; white-space: nowrap;
+	transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.vt-app a.vt-fg-mx-cell:hover { box-shadow: inset 0 0 0 1px currentColor; text-decoration: none; }
+.vt-app a.vt-fg-mx-cell:focus-visible { outline: .125rem solid var(--vt-focus); outline-offset: .125rem; }
+.vt-app .vt-fg-mx-cell.is-accept { background: var(--vt-ok-soft); color: var(--vt-ok-text); border-color: color-mix(in oklab, var(--vt-ok) 35%, var(--vt-line)); }
+.vt-app .vt-fg-mx-cell.is-scoped { background: var(--vt-info-soft); color: var(--vt-info-text); border-color: color-mix(in oklab, var(--vt-info) 35%, var(--vt-line)); }
+.vt-app .vt-fg-mx-cell.is-deny { background: var(--vt-surface-3); color: var(--vt-text-2); border-color: var(--vt-line); }
+.vt-app a.vt-fg-mx-cell.is-deny:hover { background: var(--vt-surface-2); border-color: var(--vt-line-2); color: var(--vt-text); box-shadow: none; }
+.vt-app .vt-fg-mx-cell.is-risk { background: var(--vt-err-soft); color: var(--vt-err-text); border-color: var(--vt-err); box-shadow: inset 0 0 0 1px var(--vt-err); }
+.vt-app .vt-fg-mx-cell.is-none { background: transparent; color: var(--vt-text-2); border-style: dashed; }
+.vt-app .vt-fg-mx-cell.is-same { border-style: dashed; }
+.vt-app .vt-fg-mx-val { display: inline-flex; align-items: center; gap: .25rem; }
+.vt-app .vt-fg-mx-val .vt-ico { width: .875rem; height: .875rem; flex: none; }
+.vt-app .vt-fg-mx-sub { font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-medium); }
+.vt-app .vt-fg-mx-legend {
+	display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem;
+	margin-top: .75rem; color: var(--vt-text-3); font-size: var(--vt-fs-micro);
+}
+.vt-app .vt-fg-mx-key { display: inline-flex; align-items: center; gap: .375rem; }
+.vt-app .vt-fg-mx-swatch { width: .625rem; height: .625rem; border-radius: var(--vt-r-xs); border: 1px solid var(--vt-line); flex: none; }
+.vt-app .vt-fg-mx-swatch.is-accept { background: var(--vt-ok-soft); border-color: color-mix(in oklab, var(--vt-ok) 45%, var(--vt-line)); }
+.vt-app .vt-fg-mx-swatch.is-scoped { background: var(--vt-info-soft); border-color: color-mix(in oklab, var(--vt-info) 45%, var(--vt-line)); }
+.vt-app .vt-fg-mx-swatch.is-deny { background: var(--vt-surface-3); border-color: var(--vt-line-2); }
+.vt-app .vt-fg-mx-swatch.is-risk { background: var(--vt-err-soft); border-color: var(--vt-err); box-shadow: inset 0 0 0 1px var(--vt-err); }
+@container vt (width < 32rem) {
+	.vt-app .vt-fg-mx-src .vt-fg-mx-zname { max-width: 5.5rem; }
+}
 
 /* ------------------------------------------------ 12. small screens, motion */
 
@@ -2157,7 +2324,8 @@ html[data-darkmode="true"] .vt-app {
 	.vt-app .vt-head-text { flex-basis: 10rem; }
 	.vt-app .vt-livepill:not(.vt-live-ok) { order: 1; margin-left: 2.625rem; min-width: 0; max-width: calc(100% - 2.625rem); }
 	.vt-app .vt-livepill .vt-live-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-	.vt-app .vt-chart .vt-tile-extra { flex-basis: 100%; justify-content: space-between; }
+	.vt-app .vt-chart .vt-tile-extra { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; flex-basis: 100%; gap: .375rem; }
+	.vt-app .vt-chart .vt-fold-btn { grid-column: 3; }
 	.vt-app .vt-health { grid-template-columns: 1fr 1fr; gap: .5rem; }
 	.vt-app .vt-chip { padding: .5625rem .625rem; gap: .5rem; }
 	.vt-app .vt-chip-ico { width: 1.375rem; height: 1.375rem; }
@@ -2265,6 +2433,9 @@ html[data-darkmode="true"] .vt-app {
 	/* menu items are touch targets, as the theme's dropdown choices */
 	.vt-app .vt-fmenu-item, .vt-app .vt-select option { min-height: var(--vt-ctl); }
 	.vt-app .vt-wg-more, .vt-app .vt-upnp-more { min-height: var(--vt-ctl); }
+	/* a text link keeps its size; the finger gets the room around it */
+	.vt-app .vt-link { position: relative; }
+	.vt-app .vt-link::after { content: ""; position: absolute; inset: -.75rem -.375rem; }
 	/* what a finger taps and is 44 px or more by its own text and padding
 	   (a stat tile, a top talker, a Wi-Fi network, a client's card, a card
 	   of the path) stays so in a browser whose own text size is under
@@ -2295,4 +2466,12 @@ html[data-darkmode="true"] .vt-app {
 		outline: .125rem solid CanvasText; outline-offset: .125rem;
 	}
 	.vt-app .vt-sort-group.vt-sort-group-on { background: Highlight; color: HighlightText; border-color: Highlight; }
+	.vt-app .vt-fg-mx-cell.is-risk { border-width: .125rem; border-color: Highlight; }
+	.vt-app a.vt-fg-mx-cell:focus-visible { outline: .125rem solid CanvasText; outline-offset: .125rem; }
+	.vt-app .vt-branch-dot { background: CanvasText; }
+	.vt-app .vt-branch-weak { border-color: CanvasText; }
+	.vt-app .vt-seg-tx { background: Highlight; }
+	.vt-app .vt-seg-rx { background: CanvasText; }
+	.vt-app .vt-seg-other { background: repeating-linear-gradient(-45deg, CanvasText 0 .125rem, Canvas .125rem .25rem); }
+	.vt-app .vt-status-info::before { background: Highlight; }
 }

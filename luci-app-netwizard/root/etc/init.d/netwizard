@@ -25,12 +25,11 @@ validate_interface() {
     [ -n "$1" ] && [ -d "/sys/class/net/$1" ] && return 0 || return 1
 }
 
-# 检查锁文件
+# [OPT] 用 find -mmin 判断锁超时，避免 stat 竞态导致误删活锁
 check_lock() {
     if [ -f "$LOCK" ]; then
-        local lock_age=$(($(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || echo 0)))
-        if [ $lock_age -gt $LOCK_TIMEOUT ]; then
-            log "Removing stale lock file (age: ${lock_age}s)"
+        if find "$LOCK" -mmin +$((LOCK_TIMEOUT / 60)) 2>/dev/null | grep -q .; then
+            log "Removing stale lock file"
             rm -f "$LOCK"
             return 1
         fi
@@ -54,18 +53,15 @@ remove_lock() {
 
 check_dependencies() {
     local missing=""
-    
     for cmd in $REQUIRED_COMMANDS; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             missing="$missing $cmd"
         fi
     done
-    
     if [ -n "$missing" ]; then
         log "Required commands not found:$missing"
         return 1
     fi
-    
     return 0
 }
 
@@ -94,7 +90,6 @@ setup_firstboot_redirect() {
 
     if [ "$wizard_done" != "1" ] && [ "$skip_wizard" != "1" ]; then
 
-        # 语言初始化（只在首次执行一次）
         local is_lang_init=$(uci -q get netwizard.default.lang_init)
         if [ "$is_lang_init" != "1" ]; then
             uci -q set luci.main.lang="auto"
@@ -106,7 +101,6 @@ setup_firstboot_redirect() {
             uci -q set netwizard.default.showhide='0'
             uci commit netwizard
         fi
-
 
         cat << 'CGI_EOF' > /www/cgi-bin/luci
 #!/bin/sh
@@ -200,17 +194,64 @@ CGI_EOF
 }
 
 # ============================================================
+# [OPT] 通用辅助函数
+# ============================================================
 
+# 确保物理设备段存在并设置 ipv6 属性（增量修改，不删段）
+ensure_device_ipv6() {
+    local dev="$1" val="$2" idx
+    [ -z "$dev" ] && return 0
+    idx=$(uci show network | grep -E "@device\[[0-9]+\].name='${dev}'" | sed -n 's/.*@device\[\([0-9]*\)\].name.*/\1/p')
+    if [ -n "$idx" ]; then
+        $UCISET network.@device[$idx].ipv6="$val"
+    else
+        $UCIADD network device
+        $UCISET network.@device[-1].name="$dev"
+        $UCISET network.@device[-1].ipv6="$val"
+    fi
+}
+
+# 确保 LAN 接口存在 ip6assign（仅当为空时设，不覆盖用户既有值）
+ensure_lan_ip6assign() {
+    local val="${1:-64}"
+    if [ -z "$(uci -q get network.lan.ip6assign)" ]; then
+        $UCISET network.lan.ip6assign="$val"
+    fi
+}
+
+# 统一判断是否使用 IPv6 relay 模式
+# 参数: <wan_proto> <ipv6_mode>
+# 返回 0=用 relay；1=用标准 server 模式
+should_use_ipv6_relay() {
+    local proto="$1" mode="$2"
+    case "$mode" in
+        relay) return 0 ;;
+        pd)    return 1 ;;
+        auto|"")
+            # auto: siderouter 必然无 PD，用 relay；pppoe/dhcp 默认标准 server
+            [ "$proto" = "siderouter" ] && return 0 || return 1
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# ============================================================
+# [OPT] IPv6 配置（显式参数化 + 增量 device 修改 + 区分 PD/relay）
+# 参数: <mode:0|1|2|3> <wan_interface> <ipv6_mode>
+# ============================================================
 setipv6() {
-    case $1 in
+    local mode="$1" wanif="$2" v6mode="$3"
+    local bINDEX
+
+    bINDEX=$(uci show network | grep -E "@device\[[0-9]+\].name='br-lan'" | sed -n 's/.*@device\[\([0-9]*\)\].name.*/\1/p')
+
+    case "$mode" in
         0)
-           bINDEX=$(uci show network | grep -E "@device\[[0-9]+\].name='br-lan'" | sed -n 's/.*@device\[\([0-9]*\)\].name.*/\1/p')
-           if [ -n "$bINDEX" ]; then 
-               $UCISET network.@device[$bINDEX].ipv6='0'
-           fi
-           nINDEX=$(uci show network | grep -E "@device\[[0-9]+\].name=\'$wan_interface\'" | sed -n 's/.*@device\[\([0-9]*\)\].name.*/\1/p')
-           [ -n "$nINDEX" ] && $UCIDEL network.@device[$nINDEX]
-            uci -q batch <<EOF
+            # ── 禁用 IPv6 ──
+            [ -n "$bINDEX" ] && $UCISET network.@device[$bINDEX].ipv6='0'
+            # [OPT] 物理设备段增量设为 0，不删段（保留 promisc/mtu 等既有配置）
+            [ -n "$wanif" ] && ensure_device_ipv6 "$wanif" '0'
+            uci -q batch <<'EOF'
                 delete network.wan6
                 delete dhcp.lan.ra
                 set network.wan.ipv6='0'
@@ -224,55 +265,60 @@ setipv6() {
                 delete dhcp.wan.ra
                 delete dhcp.wan.ndp
                 delete dhcp.wan.ra_flags
-                add_list dhcp.wan.ra_flags='none'
+                delete dhcp.wan6.ra
+                delete dhcp.wan6.dhcpv6
+                delete dhcp.wan6.ndp
+                delete dhcp.wan6.master
                 set network.lan.delegate='0'
 EOF
             ;;
-        1) #pppoe
-           bINDEX=$(uci show network | grep -E "@device\[[0-9]+\].name='br-lan'" | sed -n 's/.*@device\[\([0-9]*\)\].name.*/\1/p')
-           if [ -n "$bINDEX" ]; then 
-               $UCISET network.@device[$bINDEX].ipv6='1'
-           fi
-           nINDEX=$(uci show network | grep -E "@device\[[0-9]+\].name=\'$wan_interface\'" | sed -n 's/.*@device\[\([0-9]*\)\].name.*/\1/p')
-           [ -n "$nINDEX" ] && $UCIDEL network.@device[$nINDEX]
-           $UCIADD network device
-           $UCISET network.@device[-1].ipv6='1'
-           $UCISET network.@device[-1].name=$wan_interface
-            uci -q batch <<EOF
-                set dhcp.lan.ra='hybrid'
-                set dhcp.lan.dhcpv6='hybrid'
-                del network.lan.delegate
-                set network.wan.ipv6='1'
-                set network.wan.delegate='0'
-                delete dhcp.@dnsmasq[0].filter_aaaa
-                set dhcp.lan.ndp='relay'
-                delete dhcp.lan.ra_flags
-                delete dhcp.lan.ra_slaac
-                delete dhcp.wan.master
-                delete dhcp.wan.ra_flags
-                delete network.wan6.sourcefilter
-                delete network.wan6.delegate
-                set network.wan6.extendprefix='1'
-                set network.lan.ip6ifaceid='eui64'
-                delete network.wan6.reqaddress
-                set network.wan6.reqprefix='auto'
-                set dhcp.wan6.master='1'
-                set dhcp.wan6.ra='relay'
-                set dhcp.wan6.dhcpv6='relay'
-                set dhcp.wan6.ndp='relay'
+
+        1)
+            [ -n "$bINDEX" ] && $UCISET network.@device[$bINDEX].ipv6='1'
+            if should_use_ipv6_relay "pppoe" "$v6mode"; then
+                uci -q batch <<'EOF'
+                    set network.wan.ipv6='1'
+                    set network.wan.delegate='0'
+                    set dhcp.lan.ra='relay'
+                    set dhcp.lan.dhcpv6='relay'
+                    set dhcp.lan.ndp='relay'
+                    delete dhcp.lan.ra_flags
+                    delete dhcp.lan.ra_slaac
+                    delete dhcp.lan.ra_default
+                    delete network.wan6.reqaddress
+                    set network.wan6.reqprefix='no'
+                    set network.wan6.extendprefix='1'
+                    set network.lan.ip6ifaceid='eui64'
+                    set dhcp.wan6.master='1'
+                    set dhcp.wan6.ra='relay'
+                    set dhcp.wan6.dhcpv6='relay'
+                    set dhcp.wan6.ndp='relay'
+                    delete dhcp.@dnsmasq[0].filter_aaaa
 EOF
+            else
+                uci -q batch <<'EOF'
+                    set network.wan.ipv6='1'
+                    set network.wan.delegate='0'
+                    set dhcp.lan.ra='server'
+                    set dhcp.lan.dhcpv6='server'
+                    set dhcp.lan.ndp='relay'
+                    delete dhcp.lan.ra_flags
+                    delete dhcp.lan.ra_slaac
+                    delete dhcp.lan.ra_default
+                    set network.wan6.extendprefix='1'
+                    set network.wan6.reqaddress='try'
+                    set network.wan6.reqprefix='auto'
+                    set network.lan.ip6ifaceid='eui64'
+                    delete dhcp.@dnsmasq[0].filter_aaaa
+EOF
+            fi
+            ensure_lan_ip6assign 64
             ;;
-        2) #siderouter
-           bINDEX=$(uci show network | grep -E "@device\[[0-9]+\].name='br-lan'" | sed -n 's/.*@device\[\([0-9]*\)\].name.*/\1/p')
-           if [ -n "$bINDEX" ]; then 
-               $UCISET network.@device[$bINDEX].ipv6='1'
-           fi
-           nINDEX=$(uci show network | grep -E "@device\[[0-9]+\].name=\'$wan_interface\'" | sed -n 's/.*@device\[\([0-9]*\)\].name.*/\1/p')
-           [ -n "$nINDEX" ] && $UCIDEL network.@device[$nINDEX]
-           $UCIADD network device
-           $UCISET network.@device[-1].ipv6='1'
-           $UCISET network.@device[-1].name=$wan_interface
-            uci -q batch <<EOF
+
+        2)
+            [ -n "$bINDEX" ] && $UCISET network.@device[$bINDEX].ipv6='1'
+            [ -n "$wanif" ] && ensure_device_ipv6 "$wanif" '1'
+            uci -q batch <<'EOF'
                 del dhcp.lan.ra_default
                 del dhcp.lan.ra_slaac
                 set dhcp.lan.ra='relay'
@@ -298,36 +344,50 @@ EOF
                 set firewall.@zone[0].masq6='1'
 EOF
             ;;
-        3)  #dhcp
-           bINDEX=$(uci show network | grep -E "@device\[[0-9]+\].name='br-lan'" | sed -n 's/.*@device\[\([0-9]*\)\].name.*/\1/p')
-           if [ -n "$bINDEX" ]; then 
-               $UCISET network.@device[$bINDEX].ipv6='1'
-           fi
-           nINDEX=$(uci show network | grep -E "@device\[[0-9]+\].name=\'$wan_interface\'" | sed -n 's/.*@device\[\([0-9]*\)\].name.*/\1/p')
-           [ -n "$nINDEX" ] && $UCIDEL network.@device[$nINDEX]
-           $UCIADD network device
-           $UCISET network.@device[-1].ipv6='1'
-           $UCISET network.@device[-1].name=$wan_interface
-            uci -q batch <<EOF
-                set dhcp.lan.ra='hybrid'
-                set dhcp.lan.dhcpv6='hybrid'
-                set dhcp.lan.ndp='relay'
-                set dhcp.lan.ra_management='1'
-                del network.lan.delegate
-                set network.wan.ipv6='1'
-                del network.wan.delegate
-                del network.wan6.delegate
-                delete dhcp.wan.master
-                delete dhcp.wan.ra_flags
-                delete network.wan6.sourcefilter
-                delete network.wan6.delegate
-                set network.wan6.extendprefix='1'
-                set network.lan.ip6ifaceid='eui64'
-                set dhcp.wan6.master='1'
-                set dhcp.wan6.ra='relay'
-                set dhcp.wan6.dhcpv6='relay'
-                set dhcp.wan6.ndp='relay'
+
+        3)
+            [ -n "$bINDEX" ] && $UCISET network.@device[$bINDEX].ipv6='1'
+            [ -n "$wanif" ] && ensure_device_ipv6 "$wanif" '1'
+            if should_use_ipv6_relay "dhcp" "$v6mode"; then
+                uci -q batch <<'EOF'
+                    set network.wan.ipv6='1'
+                    del network.wan.delegate
+                    del network.wan6.delegate
+                    delete dhcp.wan.master
+                    delete dhcp.wan.ra_flags
+                    delete network.wan6.sourcefilter
+                    set network.wan6.extendprefix='1'
+                    set network.lan.ip6ifaceid='eui64'
+                    set dhcp.lan.ra='relay'
+                    set dhcp.lan.dhcpv6='relay'
+                    set dhcp.lan.ndp='relay'
+                    set dhcp.lan.ra_management='1'
+                    del network.lan.delegate
+                    set dhcp.wan6.master='1'
+                    set dhcp.wan6.ra='relay'
+                    set dhcp.wan6.dhcpv6='relay'
+                    set dhcp.wan6.ndp='relay'
 EOF
+            else
+                uci -q batch <<'EOF'
+                    set network.wan.ipv6='1'
+                    del network.wan.delegate
+                    del network.wan6.delegate
+                    delete dhcp.wan.master
+                    delete dhcp.wan.ra_flags
+                    delete network.wan6.sourcefilter
+                    set network.wan6.extendprefix='1'
+                    set network.wan6.reqaddress='try'
+                    set network.wan6.reqprefix='auto'
+                    set network.lan.ip6ifaceid='eui64'
+                    set dhcp.lan.ra='server'
+                    set dhcp.lan.dhcpv6='server'
+                    set dhcp.lan.ndp='relay'
+                    set dhcp.lan.ra_management='1'
+                    del network.lan.delegate
+EOF
+            fi
+            ensure_lan_ip6assign 64
             ;;
     esac
 }
@@ -345,26 +405,28 @@ setsynflood() {
 setforwarding() {
     idx=0
     while uci -q get firewall.@forwarding[$idx] >/dev/null 2>&1; do
-            local src=$(uci -q get firewall.@forwarding[$idx].src)
-            local dest=$(uci -q get firewall.@forwarding[$idx].dest)
-            if [ "$src" = "lan" ] && [ "$dest" = "wan" ]; then
-                $UCIDEL firewall.@forwarding[$idx]
-                break
-            fi
-            idx=$((idx + 1))
+        local src=$(uci -q get firewall.@forwarding[$idx].src)
+        local dest=$(uci -q get firewall.@forwarding[$idx].dest)
+        if [ "$src" = "lan" ] && [ "$dest" = "wan" ]; then
+            $UCIDEL firewall.@forwarding[$idx]
+            break
+        fi
+        idx=$((idx + 1))
     done
-    $UCIADD firewall forwarding
-    $UCISET firewall.@forwarding[-1].src='lan'
-    $UCISET firewall.@forwarding[-1].dest='wan'
+    uci -q batch <<'EOF'
+        add firewall forwarding
+        set firewall.@forwarding[-1].src='lan'
+        set firewall.@forwarding[-1].dest='wan'
+EOF
 }
 
-# 设置HTTPS
+# 设置 HTTPS
 sethttps() {
     local cfg=$1
     local https
-    
+
     config_get https "$cfg" https '0'
-    
+
     if [ -n "$(command -v nginx)" ]; then
         if [ -z "$(uci -q get nginx._redirect2ssl)" ]; then
             $UCISET nginx._redirect2ssl=server
@@ -372,7 +434,7 @@ sethttps() {
             $UCISET nginx._redirect2ssl.return='302 https://$host$request_uri'
             $UCISET nginx._redirect2ssl.access_log='off; # logd openwrt'
         fi
-        
+
         if [ "x${https}" = "x1" ]; then
             $UCIDEL nginx.default_server.listen
             $UCIADDLIST nginx.default_server.listen='80'
@@ -392,16 +454,16 @@ sethttps() {
         /etc/init.d/nginx reload
     else
         /etc/init.d/uhttpd stop 2>/dev/null
-        sed -i "/listen_https/d" /etc/config/uhttpd 2>/dev/null
+        $UCIDEL uhttpd.main.listen_https 2>/dev/null
         $UCISET uhttpd.main.redirect_https='0'
-        
+
         if [ "x${https}" = "x1" ]; then
             certscrt='/etc/ssl/ezopwrt.crt'
             certskey='/etc/ssl/ezopwrt.key'
-            
+
             mkdir -p /etc/ssl/
             chmod 755 /etc/ssl/
-            
+
             rm -f $certskey $certscrt 2>/dev/null
             $UCIADDLIST uhttpd.main.listen_https='0.0.0.0:443'
             $UCIADDLIST uhttpd.main.listen_https='[::]:443'
@@ -409,12 +471,12 @@ sethttps() {
             hostname=$(uci -q get system.@system[0].hostname | awk '{print tolower($0)}' || echo 'openwrt')
             $UCISET network.lan.hostname=${hostname}
             $UCISET dhcp.@dnsmasq[0].domain="${hostname}.lan"
-            
+
             openssl req -new -newkey rsa:2048 -days 3650 -sha256 -nodes -x509 \
                 -keyout $certskey \
                 -out $certscrt \
                 -subj "/C=CN/CN=$hostname.lan" 2>/dev/null
-            
+
             if [ $? -eq 0 ] && [ -f "$certskey" ] && [ -f "$certscrt" ]; then
                 chmod 600 $certskey
                 chmod 644 $certscrt
@@ -429,11 +491,10 @@ sethttps() {
     fi
 }
 
-# 备份配置
 backup_configs() {
     local backup_dir="/tmp/netwizard_backup_$(date +%s)"
     mkdir -p "$backup_dir"
-    for config in network firewall dhcp wireless system uhttpd nginx; do
+    for config in network firewall dhcp wireless system uhttpd nginx advancedplus; do
         if [ -f "/etc/config/$config" ]; then
             cp "/etc/config/$config" "$backup_dir/" 2>/dev/null
         fi
@@ -458,14 +519,16 @@ restore_configs() {
 configure_network() {
     local cfg=$1
     local wan_proto wan_ipaddr wan_netmask wan_gateway wan_dns wan_pppoe_user wan_pppoe_pass
-    local ipv6 wifi_ssid wifi_key old_wifi_ssid old_wifi_key showhide
+    local ipv6 ipv6_mode wifi_ssid wifi_key showhide
     local lan_ipaddr lan_netmask lan_gateway lan_dns lan_dhcp wan_interface lan_proto
     local dns_tables synflood https
     local ifname lannet netname netsum i
-    
+    local OLD_WAN_MTU_FIX="" OLD_WAN_MTU="" OLD_WAN_HOSTNAME="" OLD_WAN_CUSTOM_CHAIN=""
+
     config_get showhide "$cfg" showhide
     config_get wan_proto "$cfg" wan_proto
     config_get ipv6 "$cfg" ipv6 '0'
+    config_get ipv6_mode "$cfg" ipv6_mode 'auto'
     config_get dnsset "$cfg" dnsset '0'
     config_get wan_interface "$cfg" wan_interface
     config_get lan_dhcp "$cfg" lan_dhcp '0'
@@ -486,11 +549,9 @@ configure_network() {
     config_get dhcp_proto "$cfg" dhcp_proto 'dhcp'
     config_get wifi_ssid "$cfg" wifi_ssid
     config_get wifi_key "$cfg" wifi_key
-    config_get old_wifi_ssid "$cfg" old_wifi_ssid
-    config_get old_wifi_key "$cfg" old_wifi_key
 
     local backup_dir=$(backup_configs)
-    
+
     if [ "x$showhide" = "x1" ]; then
     touch /etc/netwizard_hide 2>/dev/null
     $UCISET advancedplus.@basic[0].wizard="1"
@@ -503,32 +564,44 @@ configure_network() {
         rm -rf /etc/netwizard_hide 2>/dev/null
         $UCISET advancedplus.@basic[0].wizard="0"
     fi
-    
+
     if [ -z "$wan_proto" ]; then
         wan_proto=$(uci -q get network.wan.proto)
         [ -z "$wan_proto" ] && wan_proto="siderouter"
     fi
-    
+
     ifname=$(uci -q get network.lan.device)
     [ "x$ifname" = "x" ] && ifname="device" || ifname="ifname"
-    
+
     [ -n "$wan_interface" ] || wan_interface=$(uci -q get network.wan.$ifname)
-    
+
     $UCIDEL network.lan.gateway
     $UCIDEL network.lan.dns
     $UCIDEL firewall.@zone[0].masq
 
+    if [ -n "$(uci -q get network.wan)" ]; then
+        WAN_INDEX=$(uci show firewall | grep -E "@zone\[[0-9]+\].name='wan'" | sed -n 's/.*@zone\[\([0-9]*\)\].name.*/\1/p')
+        if [ -n "$WAN_INDEX" ]; then
+            OLD_WAN_MTU_FIX=$(uci -q get firewall.@zone[$WAN_INDEX].mtu_fix)
+            OLD_WAN_CUSTOM_CHAIN=$(uci -q get firewall.@zone[$WAN_INDEX].custom_chain)
+        fi
+        OLD_WAN_MTU=$(uci -q get network.wan.mtu)
+        OLD_WAN_HOSTNAME=$(uci -q get network.wan.hostname)
+    fi
+
     [ -n "$(uci -q get network.wan)" ] && {
-       $UCIDEL network.wan 
+       $UCIDEL network.wan
        WAN_INDEX=$(uci show firewall | grep -E "@zone\[[0-9]+\].name='wan'" | sed -n 's/.*@zone\[\([0-9]*\)\].name.*/\1/p')
        [ -n "$WAN_INDEX" ] && $UCIDEL firewall.@zone[$WAN_INDEX]
     }
     [ -n "$(uci -q get network.wan6)" ] && $UCIDEL network.wan6
     [ -n "$(uci -q get network.lan6)" ] && $UCIDEL network.lan6
-    
+
     netname=$(ls /sys/class/net/ 2>/dev/null | grep -E '^(eth[0-9]+|en[op][0-9]+s[0-9]+|usb[0-9]+|wlan[0-9]+|wl[0-9]+)' | sort)
-    netsum=$(echo "$netname" | wc -l 2>/dev/null || echo 0)
-    
+
+    netsum=0
+    [ -n "$netname" ] && netsum=$(echo "$netname" | wc -l | tr -d ' ')
+
     if [ "$netsum" -eq 0 ]; then
         restore_configs "$backup_dir"
         log "No network interfaces found"
@@ -548,43 +621,65 @@ configure_network() {
         done
         lannet=$(echo "$lannet" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
     fi
-    
-    if [ -n "$wan_interface" ] && [ "$wan_proto" != "siderouter" ]; then
-        $UCISET network.wan=interface
-        $UCISET network.wan6=interface
-        $UCISET network.wan6.proto='dhcpv6'
-        $UCISET network.wan6.delegate='1'
-        $UCIDEL dhcp.wan.master
-        $UCIDEL dhcp.lan.master
-        $UCISET network.wan.metric='1'
-        $UCISET network.wan.$ifname="${wan_interface}"
-        [ "$wan_proto" == "pppoe" ] && $UCISET network.wan6.$ifname="@wan" || $UCISET network.wan6.$ifname="${wan_interface}"
-        $UCIDEL dhcp.wan.ra_flags
 
-        $UCIADD firewall zone
-        $UCISET firewall.@zone[-1].name='wan'
-        $UCISET firewall.@zone[-1].input='REJECT'
-        $UCISET firewall.@zone[-1].output='ACCEPT'
-        $UCISET firewall.@zone[-1].forward='REJECT'
-        $UCIADDLIST firewall.@zone[-1].network='wan6'
-        $UCIADDLIST firewall.@zone[-1].network='wan'
-        $UCISET firewall.@zone[-1].masq='1'
-        $UCISET firewall.@zone[-1].masq6='1'
-        $UCISET firewall.@zone[0].masq6='0'
+    if [ -n "$wan_interface" ] && [ "$wan_proto" != "siderouter" ]; then
+        local wan6_dev
+        [ "$wan_proto" = "pppoe" ] && wan6_dev="@wan" || wan6_dev="${wan_interface}"
+
+        # [OPT] 合并 uci batch
+        uci -q batch <<EOF
+            set network.wan=interface
+            set network.wan6=interface
+            set network.wan6.proto='dhcpv6'
+            set network.wan6.delegate='1'
+            delete dhcp.wan.master
+            delete dhcp.lan.master
+            set network.wan.metric='1'
+            set network.wan.$ifname='${wan_interface}'
+            set network.wan6.$ifname='${wan6_dev}'
+            delete dhcp.wan.ra_flags
+EOF
+
+        # [OPT] 回填 WAN 接口既有自定义字段
+        [ -n "$OLD_WAN_MTU" ]      && $UCISET network.wan.mtu="$OLD_WAN_MTU"
+        [ -n "$OLD_WAN_HOSTNAME" ] && $UCISET network.wan.hostname="$OLD_WAN_HOSTNAME"
+
+        # [OPT] 合并 batch 创建 WAN 防火墙区域
+        uci -q batch <<'EOF'
+            add firewall zone
+            set firewall.@zone[-1].name='wan'
+            set firewall.@zone[-1].input='REJECT'
+            set firewall.@zone[-1].output='ACCEPT'
+            set firewall.@zone[-1].forward='REJECT'
+            add_list firewall.@zone[-1].network='wan6'
+            add_list firewall.@zone[-1].network='wan'
+            set firewall.@zone[-1].masq='1'
+            set firewall.@zone[-1].masq6='1'
+            set firewall.@zone[0].masq6='0'
+EOF
+
+        # [OPT] 恢复 mtu_fix：优先旧值；PPPoE 场景默认补上 MSS 钳制
+        if [ -n "$OLD_WAN_MTU_FIX" ]; then
+            $UCISET firewall.@zone[-1].mtu_fix="$OLD_WAN_MTU_FIX"
+        elif [ "$wan_proto" = "pppoe" ]; then
+            $UCISET firewall.@zone[-1].mtu_fix='1'
+        fi
+        # [OPT] 其他区域级选项同样回填
+        [ -n "$OLD_WAN_CUSTOM_CHAIN" ] && $UCISET firewall.@zone[-1].custom_chain="$OLD_WAN_CUSTOM_CHAIN"
     fi
 
     $UCIDEL firewall.@zone[0].network
     $UCIADDLIST firewall.@zone[0].network='lan'
     $UCISET firewall.@defaults[0].drop_invalid='1'
-    
+
     case "${wan_proto}" in
         pppoe)
             $UCISET network.wan.proto='pppoe'
             [ -n "${wan_pppoe_user}" ] && $UCISET network.wan.username="${wan_pppoe_user}"
             [ -n "${wan_pppoe_pass}" ] && $UCISET network.wan.password="${wan_pppoe_pass}"
             setforwarding
-            [ "x$ipv6" = "x1" ] && setipv6 1 || setipv6 0
-            
+            [ "x$ipv6" = "x1" ] && setipv6 1 "$wan_interface" "$ipv6_mode" || setipv6 0 "$wan_interface" "$ipv6_mode"
+
             if [ -n "${wan_dns}" ]; then
                 $UCISET network.wan.peerdns='0'
                 for dns in ${wan_dns}; do
@@ -595,7 +690,7 @@ configure_network() {
                 $UCIDEL network.wan.dns
             fi
             ;;
-            
+
         dhcp)
             case "${dhcp_proto}" in
                 static)
@@ -618,7 +713,7 @@ configure_network() {
                         $UCIDEL network.wan.dns
                     fi
                     ;;
-                    
+
                 dhcp)
                     $UCISET network.wan.proto='dhcp'
                     $UCISET network.wan.delegate='0'
@@ -634,12 +729,12 @@ configure_network() {
                     ;;
             esac
             setforwarding
-            [ "x$ipv6" = "x1" ] && setipv6 3 || setipv6 0
+            [ "x$ipv6" = "x1" ] && setipv6 3 "$wan_interface" "$ipv6_mode" || setipv6 0 "$wan_interface" "$ipv6_mode"
             ;;
-            
+
         siderouter)
             $UCIDEL dhcp.lan.ra_slaac
-            
+
             case "${lan_proto}" in
                 static)
                     $UCISET network.lan.proto='static'
@@ -660,7 +755,7 @@ configure_network() {
                         $UCIDEL network.lan.dns
                     fi
                     ;;
-                    
+
                 dhcp)
                     $UCISET network.lan.proto='dhcp'
                     $UCIDEL network.lan.ipaddr
@@ -676,33 +771,33 @@ configure_network() {
                     fi
                     ;;
             esac
-            
+
             if [ $netsum -gt 1 ]; then
                 [ -n "$wan_interface" ] && lannet=$lannet" "${wan_interface##*/}
             fi
-            
+
             $UCISET firewall.@zone[0].masq='1'
-            
+
             [ $(uci show network 2>/dev/null | grep utun | wc -l) -gt 1 ] && $UCIADDLIST firewall.@zone[0].network='utun'
-            
+
             if [ "x$ipv6" = "x1" ]; then
                 $UCISET network.lan6=interface
                 $UCISET network.lan6.proto='dhcpv6'
                 $UCISET network.lan6.delegate='1'
                 $UCISET network.lan6.$ifname="@lan"
-                setipv6 2
+                setipv6 2 "$wan_interface" "$ipv6_mode"
                 $UCIADDLIST firewall.@zone[0].network='lan6'
             else
-                setipv6 0
+                setipv6 0 "$wan_interface" "$ipv6_mode"
             fi
             ;;
     esac
 
     [ "x$ifname" = "xdevice" ] && $UCISET network.@$ifname[0].ports="${lannet}" || $UCISET network.lan.$ifname="${lannet}"
-    if [ -f /etc/config/dockerd ]; then 
+    if [ -f /etc/config/dockerd ]; then
         $UCIDEL firewall.docker
         $UCIDEL firewall.dockerd
-        uci -q batch <<EOF
+        uci -q batch <<'EOF'
             set firewall.docker=zone
             set firewall.docker.name='docker'
             set firewall.docker.input='ACCEPT'
@@ -719,7 +814,7 @@ EOF
         [ -n "${lan_ipaddr}" ] && $UCISET network.lan.ipaddr="${lan_ipaddr}"
         [ -n "${lan_netmask}" ] && $UCISET network.lan.netmask="${lan_netmask}"
     fi
-    
+
     setsynflood
     sethttps "$cfg"
     sed -i "/dhcp_option '6/d" /etc/config/dhcp 2>/dev/null
@@ -735,7 +830,7 @@ EOF
         $UCIDEL dhcp.lan.dynamicdhcp
         $UCISET dhcp.lan.force='1'
         $UCISET dhcp.@dnsmasq[0].authoritative='1'
-        
+
         if [ "x$dnsset" = "x1" ]; then
             if [ "${dns_tables}" = "1" ]; then
                 if [ -n "$lan_ipaddr" ]; then
@@ -746,7 +841,7 @@ EOF
             fi
         fi
     fi
-    
+
     if [ -n "${wifi_ssid}" ] && [ -n "${wifi_key}" ]; then
         idx=0
         max_wifi_ifaces=10
@@ -758,7 +853,7 @@ EOF
             fi
             idx=$((idx + 1))
         done
-        
+
         for radio in radio0 radio1 radio2 radio3; do
             if uci -q get wireless.${radio} >/dev/null 2>&1; then
                 if [ "$(uci -q get wireless.${radio}.band)" = "5g" ]; then
@@ -771,16 +866,14 @@ EOF
                 $UCISET wireless.default_${radio}.key="${wifi_key}"
             fi
         done
-        
+
         $UCISET netwizard.default.old_wifi_ssid="${wifi_ssid}"
         $UCISET netwizard.default.old_wifi_key="${wifi_key}"
         uci commit wireless
     fi
-    
-    # ★ 用户通过表单提交即视为向导完成，写入 wizard_done=1
+
     $UCISET netwizard.default.wizard_done='1'
-    
-    # 提交所有配置
+
     uci -q batch <<'COMMIT_EOF' >/dev/null
         commit advancedplus
         commit uhttpd
@@ -790,11 +883,10 @@ EOF
         commit firewall
         commit network
 COMMIT_EOF
-    
+
     if [ $? -eq 0 ]; then
-        # ★ 提交成功 → 立即恢复官方 luci 网关
         setup_firstboot_redirect
-        
+
         {
             /etc/init.d/network restart 2>/dev/null
             /etc/init.d/system reload 2>/dev/null
@@ -814,9 +906,7 @@ COMMIT_EOF
 }
 
 boot() {
-    # ★ 首次启动：安装 CGI 拦截，让用户访问时自动跳到向导
     setup_firstboot_redirect
-    
     XBOOT=1
     start
 }
@@ -824,7 +914,7 @@ boot() {
 start() {
     check_lock && exit 0
     [ "x$XBOOT" = "x1" ] && exit 0
-    
+
     for dep in uci awk grep sed; do
         if ! command -v $dep >/dev/null 2>&1; then
             log "ERROR: Required command '$dep' not found"

@@ -1,0 +1,37 @@
+/**
+ * luci-theme-shadcn: main stylesheet (100% native modern CSS, zero Tailwind)
+ * Copyright 2025 eamonxg <eamonxiong@gmail.com>
+ * Licensed to the public under the Apache License 2.0.
+ */
+
+@layer reset, tokens, base;
+
+@import "@eamonxg/luci-theme-devkit/css/_media.css";
+@import "@eamonxg/luci-theme-devkit/css/_reset.css";
+@import "@eamonxg/luci-theme-tokens/dist/shadcn/tokens.css" layer(tokens);
+@import "./_base.css" layer(base);
+
+/* Layout, components, and utilities stay unlayered so they outrank unlayered
+   third-party LuCI stylesheets and keep .cbi-progressbar visible at top level
+   of document.styleSheets[].cssRules (luci-app-qmodem-next compatibility). */
+@import "./_layout.css";
+@import "./components/_button.css";
+@import "./components/_input.css";
+@import "./components/_select.css";
+@import "./components/_dropdown.css";
+@import "./components/_tooltip.css";
+@import "./components/_message.css";
+@import "./components/_progress.css";
+@import "./components/_badge.css";
+@import "./components/_card.css";
+@import "./components/_modal.css";
+@import "./components/_table.css";
+@import "./components/_syslog.css";
+@import "./components/_form.css";
+@import "./components/_tabs.css";
+@import "./components/_palette.css";
+@import "./components/_view-transitions.css";
+@import "./components/_router.css";
+@import "./_utilities.css";
+@import "./_shared.css";
+@import "./_reduced-motion.css";

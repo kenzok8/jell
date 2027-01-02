@@ -11,6 +11,7 @@
 var PAGES = {
 	network: [ 'admin', 'network', 'network' ],
 	wireless: [ 'admin', 'network', 'wireless' ],
+	firewall: [ 'admin', 'network', 'firewall' ],
 	processes: [ 'admin', 'status', 'processes' ],
 	mounts: [ 'admin', 'system', 'mounts' ],
 	realtime: [ 'admin', 'status', 'realtime' ],
@@ -20,9 +21,16 @@ var PAGES = {
 var RESTART_S = 86400;
 
 var WEAK_DBM = -75;
+var PORT_COUNTS = [ 'rx_errors', 'tx_errors', 'rx_dropped', 'tx_dropped', 'collisions' ];
 
 function num(v) { v = +v; return isFinite(v) ? v : 0; }
 function finite(v) { return typeof v === 'number' && isFinite(v); }
+function median(values) {
+	if (!values.length) return null;
+	values.sort(function(a, b) { return a - b; });
+	var i = values.length >> 1;
+	return values.length % 2 ? values[i] : (values[i - 1] + values[i]) / 2;
+}
 function own(o, k) { return o != null && Object.prototype.hasOwnProperty.call(o, k); }
 function speedLong(mbps) { return mbps >= 1000 ? _('%s Gbit/s').format(mbps / 1000) : _('%s Mbit/s').format(mbps); }
 function rank(level) { return { err: 3, warn: 2, info: 1, ok: 0 }[level] || 0; }
@@ -38,6 +46,56 @@ return baseclass.extend({
 	PAGES: PAGES,
 	WEAK_DBM: WEAK_DBM,
 	explainUnreliable: explainBad,
+
+	/* Only the open port has a baseline. The lifetime totals on the
+	   tile fill absent counters with zero, so read the original fields.
+	   A change of source or available fields starts one new interval
+	   for the whole group. Never join two sides of a counter reset. */
+	portWatch: function(prev, p, raw, gap) {
+		var gapState = { reset: true, after: raw && raw.at, delta: null, changes: null };
+		if (!p || !raw || raw.lost || !finite(raw.at)) return gapState;
+		var dev = !p.sw && own(raw.devs, p.dev) && raw.devs[p.dev] || {};
+		var stats = dev.statistics || {}, counts = {}, delta = {};
+		var at = raw.at, uptime = raw.info && raw.info.uptime, local = raw.info && raw.info.localtime;
+		var source = JSON.stringify([ p.id, p.kind, dev.ifindex, dev.macaddr, dev.conduit ]);
+		var same = prev && prev.source === source && at > prev.at && at - prev.at <= gap &&
+			!(finite(uptime) && finite(prev.uptime) && uptime < prev.uptime);
+		if (same && !p.sw && finite(local) && local === prev.local) return prev;
+		PORT_COUNTS.forEach(function(k) {
+			var n = stats[k];
+			counts[k] = own(stats, k) && finite(n) && n >= 0 && n <= 9007199254740991 && n % 1 === 0 ? n : null;
+			if (same && ((counts[k] === null) !== (prev.counts[k] === null) || counts[k] < prev.counts[k])) same = false;
+		});
+		if (same && !p.sw) PORT_COUNTS.forEach(function(k) {
+			delta[k] = counts[k] === null ? null : counts[k] - prev.base[k];
+		});
+
+		/* swconfig replies are cached across several full polls. A port
+		   absent from a partial reply has no observation on that tick. */
+		var read = at, link = p.link;
+		if (p.sw) {
+			read = raw.switchRead && raw.switchRead[p.sw.name];
+			/* Ignore reports cached before starting, restarting or resuming. */
+			if (prev && finite(prev.after) && prev.after <= at && read < prev.after) return prev;
+			if (prev && !same && finite(prev.read) && read === prev.read) return gapState;
+			var ports = raw.switchState && raw.switchState[p.sw.name];
+			var row = Array.isArray(ports) && ports.slice(0, 64).filter(function(s) { return s && s.port === p.sw.num; })[0];
+			if (!finite(read) || !row || typeof row.link !== 'boolean') link = null;
+		}
+		var speed = link === false ? 0 : link && p.speed && finite(p.speed.mbps) ? p.speed.mbps : null;
+		var changes = same ? prev.changes : null, change = same ? prev.change : null;
+		if (p.sw && (link == null || (same && read < prev.read))) return gapState;
+		if (same && read > prev.read && link != null && prev.link != null) {
+			changes = changes || 0;
+			if (link !== prev.link || (speed !== null && prev.speed !== null && speed !== prev.speed)) {
+				changes++;
+				change = { from: prev.speed, to: speed };
+			}
+		}
+		return { at: at, local: local, uptime: uptime, source: source, since: same ? prev.since : read,
+			base: same ? prev.base : counts, counts: counts, delta: same && !p.sw ? delta : null,
+			read: read, link: link, speed: speed, changes: changes, change: change, reset: !!(prev && (prev.source || prev.reset) && !same) };
+	},
 
 	/* ------------------------------------------------------------ health */
 
@@ -131,6 +189,23 @@ return baseclass.extend({
 		if (root) out.push({ id: 'storage', level: root.usedPct >= 95 ? 'err' : root.usedPct >= 85 ? 'warn' : 'ok', title: _('Storage'), value: _('%s used').format(fmt.pct(root.usedPct)),
 			reason: _('%s free').format(fmt.bytes(root.free)), detail: _('%s free on the root filesystem (%s used)').format(fmt.bytes(root.free), fmt.pct(root.usedPct)), page: PAGES.mounts });
 
+		/* hardware offloading takes flows past the CPU and its queues. "May":
+		   fw4 falls back to software where the device cannot do it, and a
+		   queue that is set up may be stopped */
+		if (model.offload === 'hw' && model.sqm && model.sqm.active) {
+			var sqs = Array.isArray(model.sqm.queues) ? model.sqm.queues : [];
+			var qDevs = [], qKinds = [];
+			sqs.forEach(function(q) {
+				if (q && q.dev && qDevs.indexOf(q.dev) < 0) qDevs.push(q.dev);
+				if (q && q.qdisc && qKinds.indexOf(q.qdisc) < 0) qKinds.push(q.qdisc);
+			});
+			var sqDetail = qDevs.length
+				? _('Hardware flow offloading, where the device supports it, takes connections past SQM (%s) on %s. Turn it off in the firewall settings to keep traffic shaping active.').format(qKinds.join(', '), qDevs.join(', '))
+				: _('Hardware flow offloading, where the device supports it, takes connections past CAKE traffic shaping. Turn it off in the firewall settings to keep traffic shaping active.');
+			out.push({ id: 'sqm-offload', level: 'warn', title: _('SQM', 'vantage'), value: _('May be bypassed'),
+				reason: _('Hardware offloading is on'), detail: sqDetail, page: PAGES.firewall });
+		}
+
 		/* restarted by a crash (model.crash): only one in the hour before
 		   this boot, and only for its first day up */
 		var crash = live.crash, last = crash && crash.last;
@@ -166,11 +241,18 @@ return baseclass.extend({
 	   clients is idle, not a fault */
 	wifiHealth: function(model, out, quietMacs) {
 		var radios = model.radios || [], nSsid = (model.ssids || []).length;
-		var off = radios.filter(function(r) { return r.disabled; }), down = radios.filter(function(r) { return !r.disabled && !r.up; });
+		var dfs = radios.filter(function(r) { return !r.disabled && r.dfs && r.dfs.active; });
+		var off = radios.filter(function(r) { return r.disabled; }), down = radios.filter(function(r) { return !r.disabled && !r.up && !(r.dfs && r.dfs.active); });
 		var idle = (model.ssids || []).filter(function(s) { return s.up && !s.clients; });
 		if (!radios.length) out.push({ id: 'radios', level: 'info', title: _('Wi-Fi'), value: _('None'), reason: _('No radios reported'), detail: _('This device reports no radios'), page: PAGES.wireless });
 		else if (down.length) out.push({ id: 'radios', level: 'err', title: _('Wi-Fi'), value: fmt.N_(down.length, '%d radio down', '%d radios down').format(down.length), reason: _('%s is not up').format(down[0].bandLabel),
 			detail: _('%s (%s) is enabled but not up').format(down[0].id, down[0].bandLabel), page: PAGES.wireless });
+		/* a radio listening for radar during DFS CAC is not faulty: calm info state */
+		else if (dfs.length) out.push({ id: 'radios', level: 'info', title: _('Wi-Fi'), value: _('DFS check'),
+			reason: dfs[0].dfs.left > 0 ? _('%s · %s left').format(dfs[0].bandLabel, fmt.duration(dfs[0].dfs.left)) : _('%s checking channel').format(dfs[0].bandLabel),
+			detail: dfs[0].dfs.left > 0 ? _('%s (%s) is checking its DFS channel for radar (%s left)').format(dfs[0].id, dfs[0].bandLabel, fmt.duration(dfs[0].dfs.left))
+				: _('%s (%s) is checking its DFS channel for radar').format(dfs[0].id, dfs[0].bandLabel),
+			page: PAGES.wireless });
 		/* a radio switched off in the configuration is a choice, not a
 		   fault: shown, never tinted or counted as needing attention */
 		else if (off.length) out.push({ id: 'radios', level: 'info', title: _('Wi-Fi'), value: fmt.N_(off.length, '%d radio off', '%d radios off').format(off.length), reason: _('%s is disabled').format(off[0].bandLabel),
@@ -224,6 +306,33 @@ return baseclass.extend({
 
 	/* -------------------------------------------------------- experience */
 
+	/* One vote per other active client. Compare medians over the part
+	   of the last minute each shared with this association. A paired AP
+	   identifies a BSS, never assume its whole band is one radio. */
+	compareSignal: function(mac, signals, history) {
+		var runs = signals && signals.runs, me = runs && runs[mac];
+		if (!me || me.skip || me.reason) return { reason: me && me.reason || 'ambiguous', median: null };
+		var since = Math.max(me.since, me.at - 60000), peers = [], excluded = 0;
+		function reading(k, start) {
+			var h = history[k] || [], values = [];
+			for (var i = h.length - 1; i >= 0 && h[i][0] >= start; i--)
+				if (h[i][0] <= me.at && h[i][1] > 0 && h[i][1] <= 120) values.push(-h[i][1]);
+			return median(values);
+		}
+		var mine = reading(mac, since);
+		if (mine == null) return { reason: 'missing', median: null };
+		Object.keys(runs).forEach(function(k) {
+			var r = runs[k];
+			if (k === mac || r.skip || r.group !== me.group || r.band !== me.band) return;
+			var v = r.reason || r.at !== me.at ? null : reading(k, Math.max(r.since, since));
+			if (v == null) excluded++;
+			else peers.push(v);
+		});
+		return { mine: mine, remote: me.remote, span: me.at - since, peers: peers.length, excluded: excluded,
+			reason: peers.length < 2 ? 'few' : null, median: peers.length < 2 ? null : median(peers),
+			weak: peers.filter(function(v) { return v < WEAK_DBM; }).length };
+	},
+
 	/* Per-client experience 0..100 from signal, link rate, delivery
 	   failures and the generation gap to the radio. The explanation is
 	   the factor that cost the most. -> { score, grade, level, reason, short, factors } */
@@ -244,7 +353,16 @@ return baseclass.extend({
 		if (best > 0 && best < 20000 && active && s != null && s >= -70)
 			factors.push({ cost: 20, text: _('Low link rate %s despite good signal; interference or an old device').format(fmt.phyRate(best)), short: _('Low link rate for its signal') });
 
-		if (sent >= 200) {
+		var td = c.txDelta, dSent = td ? num(td.packets) + num(td.failed) : 0;
+		if (dSent >= 20) {
+			var dFail = num(td.failed) / dSent * 100;
+			var dRetry = num(td.retries) / Math.max(1, num(td.packets)) * 100;
+			if (dFail >= 10) factors.push({ cost: 25, text: _('%s of recent frames to the device fail; interference likely').format(fmt.pct(dFail)), short: _('%s of recent frames fail').format(fmt.pct(dFail)) });
+			else if (dFail >= 4) factors.push({ cost: 10, text: _('%s of recent frames to the device fail').format(fmt.pct(dFail)), short: _('%s of recent frames fail').format(fmt.pct(dFail)) });
+			else if (dRetry >= 30) factors.push({ cost: 20, text: _('High recent Wi-Fi retries (%s); interference or poor link').format(fmt.pct(dRetry)), short: _('%s recent retries').format(fmt.pct(dRetry)) });
+			else if (dRetry >= 15) factors.push({ cost: 10, text: _('Elevated recent Wi-Fi retries (%s)').format(fmt.pct(dRetry)), short: _('%s recent retries').format(fmt.pct(dRetry)) });
+		}
+		else if (sent >= 200) {
 			var fail = num(c.txFailed) / sent * 100;
 			if (fail >= 10) factors.push({ cost: 25, text: _('%s of frames to the device fail; interference likely').format(fmt.pct(fail)), short: _('%s of frames fail').format(fmt.pct(fail)) });
 			else if (fail >= 4) factors.push({ cost: 10, text: _('%s of frames to the device fail').format(fmt.pct(fail)), short: _('%s of frames fail').format(fmt.pct(fail)) });
@@ -278,9 +396,11 @@ return baseclass.extend({
 	   as the Clients list has them (#204); not a mesh peer (c.peer),
 	   which carries its node's traffic, not its own.
 	   hosts + hostRates: the wired hosts that have a rate of their own
-	   (the view's pick: a port to themselves, here or on a paired access
-	   point), ranked with the stations and marked wired. A port counts as a radio does, from this side of
-	   the link: its tx went to the device, so down is tx in every row */
+	   (the view's pick, listRate: a port to themselves, here or on a
+	   paired access point, or the traffic add-on's count), ranked with
+	   the stations and marked wired. A port counts as a radio does, from
+	   this side of the link: its tx went to the device, so down is tx in
+	   every row */
 	topTalkers: function(clients, rates, n, hosts, hostRates) {
 		var list = [], sum = 0, seen = Object.create(null);
 		function add(c, r, wired) {
@@ -371,7 +491,9 @@ return baseclass.extend({
 			var v = own(rates, r.id) ? num(rates[r.id].rx) + num(rates[r.id].tx) : 0;
 			var notes = [];
 			if (r.disabled) notes.push({ level: 'info', text: _('Radio is disabled') });
+			else if (r.dfs && r.dfs.active) notes.push({ level: 'info', text: r.dfs.left > 0 ? _('Checking DFS channel for radar (%s left)').format(fmt.duration(r.dfs.left)) : _('Checking DFS channel for radar') });
 			else if (!r.up) notes.push({ level: 'err', text: _('Radio is enabled but not up') });
+			if (r.dfs && r.dfs.radarFallback && r.channel) notes.push({ level: 'info', text: _('Operating on channel %d (configured channel %d, likely radar fallback)').format(r.channel, r.dfs.configuredChannel) });
 			if (top === r.id && sum > 0 && (radios.length > 1)) notes.push({ level: 'info', text: _('Busiest radio: %s of Wi-Fi traffic').format(fmt.pct(v / sum * 100)) });
 			if (r.legacy) notes.push({ level: 'info', text: r.legacy === 1 ? _('1 older device (Wi-Fi 4 or earlier) slows airtime') : _('%d older devices (Wi-Fi 4 or earlier) slow airtime').format(r.legacy) });
 			out[r.id] = { busiest: top === r.id && sum > 0, share: sum > 0 ? v / sum : 0, notes: notes };

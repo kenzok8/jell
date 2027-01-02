@@ -46,6 +46,7 @@ var SVGNS = 'http://www.w3.org/2000/svg';
 var ICONS = {
 	globe: [ 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18Z', 'M3.4 9.2h17.2M3.4 14.8h17.2', 'M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9c-2.4-2.5-3.6-5.5-3.6-9s1.2-6.5 3.6-9Z' ],
 	zones: [ 'M4 5.5h6.5v6.5H4zM13.5 5.5H20v6.5h-6.5zM8.75 15.5h6.5V22h-6.5z', 'M7.25 12v1.75h9.5V12M12 13.75v1.75' ],
+	matrix: [ 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z' ],
 	off: [ 'M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17Z', 'M6 6l12 12' ],
 	warn: [ 'M10.3 4.6 3 17.5A2 2 0 0 0 4.7 20.5h14.6A2 2 0 0 0 21 17.5L13.7 4.6a2 2 0 0 0-3.4 0Z', 'M12 9.5v4.5', 'M12 17h.01' ],
 	err: [ 'M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17Z', 'M9 9l6 6M15 9l-6 6' ],
@@ -210,7 +211,9 @@ return view.extend({
 				E('div', { 'class': 'vt-fg-grid' }, [
 					(fw.routed && !fw.complex.length) ? this.renderOpen(fw) : '',
 					this.renderZones(fw, upstream),
-					(fw.off.length || fw.ignored.length) ? this.renderOff(fw) : ''
+					(fw.off.length || fw.ignored.length) ? this.renderOff(fw) : '',
+					/* last: it takes a row of its own */
+					(fw.matrix && fw.matrix.rows.length >= 2) ? this.renderMatrix(fw, upstream) : ''
 				])
 			])
 		]);
@@ -412,6 +415,154 @@ return view.extend({
 		}));
 		if (!rows.length) rows = [ E('p', { 'class': 'vt-empty-inline' }, [ _('No zones are configured.') ]) ];
 		return this.tile('zones', _('Zones'), page('zones'), _('General Settings'), [ E('div', { 'class': 'vt-fg-zones' }, rows) ]);
+	},
+
+	renderMatrix: function(fw, upstream) {
+		var mx = fw.matrix, uncertain = fw.complex.length > 0;
+		var verdictWord = function(v) {
+			return v === 'ACCEPT' ? _('Accept', 'vantage') : v === 'DROP' ? _('Drop', 'vantage') : _('Reject', 'vantage');
+		};
+		var zoneLabel = function(name, fam) {
+			return fam ? _('%s (IPv%d)').format(name, fam) : name;
+		};
+		var scopedLabel = function(c) {
+			var parts = [];
+			if (c.partialFamily) parts.push(_('IPv%d only').format(c.partialFamily));
+			if (c.rules) parts.push(tr.N_(c.rules, '%d rule', '%d rules', 'vantage').format(c.rules));
+			if (c.redirects) parts.push(tr.N_(c.redirects, '%d forward', '%d forwards', 'vantage').format(c.redirects));
+			return parts.join(', ');
+		};
+		var describeCell = function(src, destLabel, c, isRouter, risky) {
+			if (c.verdict === 'NONE')
+				return _('%s to %s: different address families').format(src, destLabel);
+			if (c.unsure)
+				return _('%s to %s: cannot tell, as zones share a device').format(src, destLabel);
+			var base;
+			if (c.verdict === 'ACCEPT') {
+				base = isRouter ? _('%s to %s: accepted by zone Input policy').format(src, destLabel)
+					: c.via === 'forwarding' ? _('%s to %s: accepted by zone forwarding').format(src, destLabel)
+					: c.same ? _('%s to %s: accepted within the same zone').format(src, destLabel)
+					: _('%s to %s: accepted by default Forward policy').format(src, destLabel);
+			}
+			else if (c.verdict === 'SCOPED') {
+				if (c.partialFamily) {
+					var extra = [];
+					if (c.rules) extra.push(tr.N_(c.rules, '%d rule', '%d rules', 'vantage').format(c.rules));
+					if (c.redirects) extra.push(tr.N_(c.redirects, '%d forward', '%d forwards', 'vantage').format(c.redirects));
+					base = c.base === 'DROP'
+						? _('%s to %s: IPv%d accepted by zone forwarding, other family dropped by default').format(src, destLabel, c.partialFamily)
+						: _('%s to %s: IPv%d accepted by zone forwarding, other family rejected by default').format(src, destLabel, c.partialFamily);
+					if (extra.length) base += ' · ' + extra.join(', ');
+				}
+				else {
+					base = c.base === 'DROP'
+						? _('%s to %s: %s (otherwise dropped)').format(src, destLabel, scopedLabel(c))
+						: _('%s to %s: %s (otherwise rejected)').format(src, destLabel, scopedLabel(c));
+				}
+			}
+			else if (c.verdict === 'DROP') {
+				base = isRouter ? _('%s to %s: dropped by zone Input policy').format(src, destLabel)
+					: c.same ? _('%s to %s: dropped within the same zone').format(src, destLabel)
+					: _('%s to %s: dropped by default Forward policy').format(src, destLabel);
+			}
+			else {
+				base = isRouter ? _('%s to %s: rejected by zone Input policy').format(src, destLabel)
+					: c.same ? _('%s to %s: rejected within the same zone').format(src, destLabel)
+					: _('%s to %s: rejected by default Forward policy').format(src, destLabel);
+			}
+			if (c.deny) base += ' · ' + tr.N_(c.deny, '%d block rule', '%d block rules', 'vantage').format(c.deny);
+			if (c.standard && c.verdict !== 'ACCEPT')
+				base += ' · ' + tr.N_(c.standard, '%d standard rule', '%d standard rules', 'vantage').format(c.standard);
+			if (risky) base += ' · ' + _('Needs attention');
+			return base;
+		};
+		var renderCell = function(src, destLabel, c, isRouter, isUpstream) {
+			/* never show confirmed red exposure when fw.complex puts the
+			   overview in uncertain mode, or on upstream-only LAN zones */
+			var risky = c.risky && !c.unsure && !uncertain && !isUpstream;
+			var cls = 'vt-fg-mx-cell';
+			if (c.same) cls += ' is-same';
+			if (c.verdict === 'NONE' || c.unsure) cls += ' is-none';
+			else if (risky) cls += ' is-risk';
+			else if (c.verdict === 'ACCEPT') cls += ' is-accept';
+			else if (c.verdict === 'SCOPED') cls += ' is-scoped';
+			else cls += ' is-deny';
+			var tip = describeCell(src, destLabel, c, isRouter, risky);
+			if (c.verdict === 'NONE') {
+				return E('td', { 'class': 'vt-fg-mx-td' }, [
+					E('span', { 'class': cls, 'role': 'img', 'title': tip, 'aria-label': tip }, [ '—' ])
+				]);
+			}
+			var label = c.unsure ? '?' : c.verdict === 'SCOPED' ? scopedLabel(c) : verdictWord(c.verdict);
+			var sub = c.unsure ? '' : c.deny ? tr.N_(c.deny, '%d block', '%d blocks', 'vantage').format(c.deny)
+				: (c.standard && c.verdict !== 'ACCEPT') ? tr.N_(c.standard, '%d standard rule', '%d standard rules', 'vantage').format(c.standard) : '';
+			return E('td', { 'class': 'vt-fg-mx-td' }, [
+				E('a', { 'class': cls, 'href': page(c.unsure ? 'zones' : c.tab), 'title': tip, 'aria-label': tip }, [
+					E('span', { 'class': 'vt-fg-mx-val' }, (risky ? [ icon('warn') ] : []).concat([ label ])),
+					sub ? E('span', { 'class': 'vt-fg-mx-sub' }, [ sub ]) : ''
+				])
+			]);
+		};
+		var routerLabel = _('This router', 'vantage');
+		var headCells = [
+			E('th', { 'class': 'vt-fg-mx-corner', 'scope': 'col' }, [ _('From / To') ]),
+			E('th', { 'class': 'vt-fg-mx-col is-router', 'scope': 'col' }, [ routerLabel ])
+		].concat(mx.zones.map(function(z) {
+			var isNet = z.internet && upstream.indexOf(z.name) < 0;
+			var name = zoneLabel(z.name, z.family);
+			return E('th', { 'class': 'vt-fg-mx-col' + (isNet ? ' is-internet' : ''), 'scope': 'col' }, [
+				E('span', { 'class': 'vt-fg-mx-zname' }, [ name ]),
+				isNet ? E('span', { 'class': 'vt-fg-tag' }, [ _('internet') ]) : ''
+			]);
+		}));
+		var bodyRows = mx.rows.map(function(entry) {
+			var isUpstream = upstream.indexOf(entry.src) >= 0;
+			var isNet = entry.internet && !isUpstream;
+			var srcLabel = zoneLabel(entry.src, entry.family);
+			return E('tr', { 'class': 'vt-fg-mx-row' }, [
+				E('th', { 'class': 'vt-fg-mx-src' + (isNet ? ' is-internet' : ''), 'scope': 'row' }, [
+					E('span', { 'class': 'vt-fg-mx-zname', 'title': srcLabel }, [ srcLabel ]),
+					isNet ? E('span', { 'class': 'vt-fg-tag' }, [ _('internet') ]) : ''
+				]),
+				renderCell(srcLabel, routerLabel, entry.router, true, isUpstream)
+			].concat(entry.cells.map(function(c) {
+				return renderCell(srcLabel, zoneLabel(c.dest, c.destFamily), c, false, isUpstream);
+			})));
+		});
+		var legend = E('div', { 'class': 'vt-fg-mx-legend', 'role': 'list', 'aria-label': _('Zone matrix legend') }, [
+			E('span', { 'class': 'vt-fg-mx-key', 'role': 'listitem' }, [ E('span', { 'class': 'vt-fg-mx-swatch is-accept', 'aria-hidden': 'true' }), _('Accept', 'vantage') ]),
+			E('span', { 'class': 'vt-fg-mx-key', 'role': 'listitem' }, [ E('span', { 'class': 'vt-fg-mx-swatch is-scoped', 'aria-hidden': 'true' }), _('Specific rules') ]),
+			E('span', { 'class': 'vt-fg-mx-key', 'role': 'listitem' }, [ E('span', { 'class': 'vt-fg-mx-swatch is-deny', 'aria-hidden': 'true' }), _('Blocked', 'vantage') ]),
+			E('span', { 'class': 'vt-fg-mx-key', 'role': 'listitem' }, [ E('span', { 'class': 'vt-fg-mx-swatch is-risk', 'aria-hidden': 'true' }), _('Needs attention') ])
+		]);
+		var notes = [];
+		if (uncertain)
+			notes.push(E('p', { 'class': 'vt-fg-note' }, [ icon('info'),
+				E('span', {}, [ _('Shown from the configured zones and rules; actual traffic depends on the setup notes above.') ]) ]));
+		if (mx.rows.some(function(r) { return r.router.unsure || r.cells.some(function(c) { return c.unsure; }); }))
+			notes.push(E('p', { 'class': 'vt-fg-note' }, [ icon('info'),
+				E('span', {}, [ _('Cells with “?” depend on the order of zones that share a device: %s.').format(mx.sharing.join(', ')) ]) ]));
+		if (fw.outside.length)
+			notes.push(E('p', { 'class': 'vt-fg-note' }, [ icon('info'),
+				E('span', {}, [ _('Unzoned traffic (%s) is not a row here and uses the default policies.').format(fw.outside.map(function(o) {
+					return o.family ? _('%s (IPv%d)').format(o.name, o.family) : o.name;
+				}).join(', ')) ]) ]));
+		if (mx.unresolvedRedirects)
+			notes.push(E('p', { 'class': 'vt-fg-note' }, [ icon('info'),
+				E('span', {}, [ tr.N_(mx.unresolvedRedirects, '%d port forward has no resolved destination zone and is omitted from the grid.', '%d port forwards have no resolved destination zone and are omitted from the grid.', 'vantage').format(mx.unresolvedRedirects) ]) ]));
+		return E('section', { 'class': 'vt-tile vt-fg-tile vt-fg-matrix-tile', 'aria-label': _('Zone matrix') }, [
+			E('header', { 'class': 'vt-tile-head' }, [
+				E('h3', { 'class': 'vt-tile-title' }, [ icon('matrix'), E('span', {}, [ _('Zone matrix') ]) ]),
+				E('a', { 'class': 'vt-link', 'href': page('rules') }, [ _('Traffic Rules', 'vantage'), icon('chevron') ])
+			]),
+			E('div', { 'class': 'vt-fg-mx-wrap' }, [
+				E('table', { 'class': 'vt-fg-mx', 'aria-label': _('Zone-to-zone traffic policy matrix') }, [
+					E('thead', {}, [ E('tr', {}, headCells) ]),
+					E('tbody', {}, bodyRows)
+				])
+			]),
+			legend
+		].concat(notes));
 	},
 
 	renderOff: function(fw) {

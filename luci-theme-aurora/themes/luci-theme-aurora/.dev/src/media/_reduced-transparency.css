@@ -1,0 +1,15 @@
+@media (prefers-reduced-transparency: reduce) {
+  *,
+  *::before,
+  *::after {
+    backdrop-filter: none !important;
+  }
+
+  :root {
+    --mega-menu-bg: var(--surface-overlay);
+  }
+
+  body[data-bg] {
+    --main-bg-alpha: 100%;
+  }
+}

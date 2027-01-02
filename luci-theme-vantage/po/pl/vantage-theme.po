@@ -17,6 +17,30 @@ msgstr "Rodzina „%h”, tabela „%h”"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
+msgid "%d chain"
+msgid_plural "%d chains"
+msgstr[0] "%d łańcuch"
+msgstr[1] "%d łańcuchy"
+msgstr[2] "%d łańcuchów"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgctxt "vantage-theme"
+msgid "%d change"
+msgid_plural "%d changes"
+msgstr[0] "%d zmiana"
+msgstr[1] "%d zmiany"
+msgstr[2] "%d zmian"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "%d matching rule"
+msgid_plural "%d matching rules"
+msgstr[0] "%d pasująca reguła"
+msgstr[1] "%d pasujące reguły"
+msgstr[2] "%d pasujących reguł"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
 msgid "%d more chain at this hook"
 msgid_plural "%d more chains at this hook"
 msgstr[0] "%d kolejny łańcuch w tym punkcie zaczepienia"
@@ -111,6 +135,11 @@ msgstr "Akcje"
 msgctxt "vantage-theme"
 msgid "Active"
 msgstr "Aktywny"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "Active traffic in chain: %.1000mPackets, %.1024mBytes"
+msgstr "Ruch w łańcuchu: %.1000mPakietów, %.1024mBajtów"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
@@ -240,6 +269,10 @@ msgid "Chains no rule jumps to directly"
 msgstr "Łańcuchy, do których żadna reguła nie skacze bezpośrednio"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Changed configurations"
+msgstr "Zmienione konfiguracje"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Channel"
 msgstr "Kanał"
 
@@ -250,6 +283,11 @@ msgstr "Sprawdź aktualizacje"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Checking…"
 msgstr "Sprawdzanie…"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "Clear filter"
+msgstr "Wyczyść filtr"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Client rates"
@@ -383,6 +421,11 @@ msgstr "Porzuć: polityka %s"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
+msgid "Drops & rejects"
+msgstr "Porzucanie i odrzucanie"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
 msgid "Drops unmatched"
 msgstr "Porzuca niedopasowane"
 
@@ -436,6 +479,20 @@ msgstr "Pliki"
 msgctxt "vantage-theme"
 msgid "Filter"
 msgstr "Filtr"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "Filter firewall rules"
+msgstr "Filtruj reguły zapory sieciowej"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "Filter rules by comment, chain, port, address…"
+msgstr "Filtruj reguły wg komentarza, łańcucha, portu, adresu…"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Firewall rules or zone policies"
+msgstr "Reguły zapory sieciowej lub zasady stref"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
@@ -661,6 +718,10 @@ msgid "Logging"
 msgstr "Logowanie"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Login accounts (rpcd)"
+msgstr "Konta logowania (rpcd)"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Login background"
 msgstr "Tło logowania"
 
@@ -696,6 +757,11 @@ msgstr "Maskowanie (Masquerade)"
 msgctxt "vantage-theme"
 msgid "Match Tags"
 msgstr "Dopasowanie tagów"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "Matched only"
+msgstr "Tylko z trafieniami"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Memory"
@@ -743,6 +809,10 @@ msgid "Network device table \"%h\""
 msgstr "Tabela urządzeń sieciowych „%h”"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Network or LAN settings"
+msgstr "Ustawienia sieci lub LAN"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Network path background"
 msgstr "Tło ścieżki sieciowej"
 
@@ -751,9 +821,19 @@ msgctxt "vantage-theme"
 msgid "Next rule"
 msgstr "Następna reguła"
 
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "No firewall rules match this filter"
+msgstr "Żadna reguła zapory sieciowej nie pasuje do tego filtra"
+
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "No matching pages"
 msgstr "Brak pasujących stron"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "No matching rules"
+msgstr "Brak pasujących reguł"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
@@ -805,6 +885,10 @@ msgstr "Wył."
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "On"
 msgstr "Wł."
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "On this page"
+msgstr "Na tej stronie"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Once a day this browser reads the project's package list on GitHub Pages, which shows GitHub this computer's IP address and the address this page was opened at. For this browser only."
@@ -990,6 +1074,10 @@ msgid "SRV"
 msgstr "SRV"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "SSH (Dropbear) access"
+msgstr "Dostęp SSH (Dropbear)"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Saved in this browser only."
 msgstr "Zapisane tylko w tej przeglądarce."
 
@@ -1005,6 +1093,11 @@ msgstr "Szukaj stron"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Search pages and devices"
 msgstr "Szukaj stron i urządzeń"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgctxt "vantage-theme"
+msgid "Section"
+msgstr "Sekcja"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "See the latest release"
@@ -1105,6 +1198,11 @@ msgstr "System"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
+msgid "Tab"
+msgstr "Karta"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgctxt "vantage-theme"
 msgid "Tags"
 msgstr "Tagi"
 
@@ -1116,6 +1214,10 @@ msgstr "Rozmiar tekstu"
 msgctxt "vantage-theme"
 msgid "Theme"
 msgstr "Motyw"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "These changes affect: %s. Applying them could interrupt access to LuCI or SSH — prefer Save & Apply with auto-rollback over Apply unchecked."
+msgstr "Te zmiany dotyczą: %s. Ich zastosowanie może przerwać dostęp do LuCI lub SSH — zamiast „Zastosuj bez sprawdzania” lepiej użyj „Zapisz i zastosuj” z automatycznym przywracaniem."
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
@@ -1234,8 +1336,16 @@ msgid "Warning"
 msgstr "Ostrzeżenie"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Web server (uHTTPd) settings"
+msgstr "Ustawienia serwera WWW (uHTTPd)"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "What's new"
 msgstr "Co nowego"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Wi-Fi settings"
+msgstr "Ustawienia Wi-Fi"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Wireless"

@@ -58,16 +58,16 @@ return view.extend({
 
         var physicalIfaces = 0;
         var physicalInterfaces = [];
-        
+
         for (var i = 0; i < devices.length; i++) {
             var iface = devices[i].getName();
-            if (!iface.match(/_ifb$/) && !iface.match(/^ifb/) && 
+            if (!iface.match(/_ifb$/) && !iface.match(/^ifb/) &&
                 !iface.match(/^veth/) && !iface.match(/^tun/) &&
                 !iface.match(/^tap/) && !iface.match(/^gre/) &&
                 !iface.match(/^gretap/) && !iface.match(/^lo$/) &&
                 !iface.match(/^br-/) &&
                 (iface.match(/^(eth|en|usb)/) || iface.match(/^wlan|^wl/))) {
-                
+
                 physicalIfaces++;
                 physicalInterfaces.push(iface);
             }
@@ -94,11 +94,11 @@ return view.extend({
         if (!wan_face) {
             wan_face = uci.get('network', 'wan', 'device') || 'eth1';
         }
-        
+
         if (!wanproto) {
             wanproto = uci.get('network', 'wan', 'proto') || 'siderouter';
         }
-        
+
         this.devices = devices;
         this.has_wifi = has_wifi;
         this.physicalIfaces = physicalIfaces;
@@ -108,12 +108,12 @@ return view.extend({
         this.LanHTTPS = LanHTTPS;
         this.wan_face = wan_face;
         this.wanproto = wanproto;
-        
+
         this.addStyles();
 
         var params = new URLSearchParams(window.location.search);
         var selectedMode = params.get('selectedMode');
-        
+
         var wizardDone = uci.get('netwizard', 'default', 'wizard_done');
         var skipWizardFlag = uci.get('netwizard', 'default', 'skip_wizard');
         var passwordSet = uci.get('netwizard', 'default', 'password_set');
@@ -123,7 +123,7 @@ return view.extend({
         console.log('[netwizard] render: wizard_done=' + wizardDone +
                     ' skip_wizard=' + skipWizardFlag +
                     ' password_set=' + passwordSet);
-		    
+
         if (isFirstBoot && !selectedMode && !skipParam) {
             if (passwordSet !== '1') {
                 return this.renderPasswordStep();
@@ -136,20 +136,19 @@ return view.extend({
         } else {
             return this.renderModeSelection();
         }
-
     },
 
     addStylesnobnt: function() {
         if (document.getElementById('netwizard-mode-styles-nobnt')) {
             return;
         }
-        
+
         var stylen = E('style', { 'id': 'netwizard-mode-styles-nobnt' }, `
           #view .cbi-page-actions {
                 display: none;
             }
         `);
-        
+
         document.head.appendChild(stylen);
     },
 
@@ -157,7 +156,7 @@ return view.extend({
         if (document.getElementById('netwizard-mode-styles')) {
             return;
         }
-        
+
         var style = E('style', { 'id': 'netwizard-mode-styles' }, `
             .mode-selection-container {
                 margin-top: 2rem;
@@ -336,14 +335,14 @@ return view.extend({
                 }
             }
         `);
-        
+
         document.head.appendChild(style);
     },
 
     getModeIcon: function(mode) {
         var svgCode;
         var color = this.getModeColor(mode);
-        
+
         switch(mode) {
             case 'pppoe':
                 svgCode = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="48" height="48"><path fill="${color}" d="M493.4 24.6l-104-24c-11.3-2.6-22.9 3.3-27.5 13.9l-48 112c-4.2 9.8-1.4 21.3 6.9 28l60.6 49.6c-36 76.7-98.9 140.5-177.2 177.2l-49.6-60.6c-6.8-8.3-18.2-11.1-28-6.9l-112 48C3.9 366.5-2 378.1.6 389.4l24 104C27.1 504.2 36.7 512 48 512c256.1 0 464-207.5 464-464 0-11.2-7.7-20.9-18.6-23.4z"/></svg>`;
@@ -359,7 +358,7 @@ return view.extend({
 </svg>`;
                 break;
         }
-        
+
         var svgUrl = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgCode)));
         return '<img src="' + svgUrl + '" alt="' + mode + ' icon" class="mode-icon">';
     },
@@ -390,10 +389,9 @@ return view.extend({
             default: return '#36c';
         }
     },
-    
+
     renderPasswordStep: function() {
         var self = this;
-
 
         setTimeout(function() {
             var actions = document.querySelectorAll('.cbi-page-actions');
@@ -404,7 +402,7 @@ return view.extend({
                 actions[i].style.overflow = 'hidden';
             }
         }, 100);
-	
+
         if (window.MutationObserver) {
             var mo = new MutationObserver(function() {
                 var actions = document.querySelectorAll('.cbi-page-actions');
@@ -414,8 +412,8 @@ return view.extend({
             });
             mo.observe(document.body, { childList: true, subtree: true });
         }
-	
-       var overlay = E('div', {
+
+        var overlay = E('div', {
             'id': 'nw-pwd-overlay',
             'style': 'position:fixed !important; top:0 !important; left:0 !important; ' +
                      'right:0 !important; bottom:0 !important; ' +
@@ -429,13 +427,11 @@ return view.extend({
                      'border:none !important; pointer-events:auto !important;'
         });
 
-        // 遮罩自身吞掉点击事件（防止穿透到下方页面）
         overlay.addEventListener('click', function(ev) {
             ev.stopPropagation();
             ev.preventDefault();
         });
 
-        // ---- 内容卡片：位于遮罩之上 ----
         var container = E('div', {
             'style': 'max-width:560px; width:calc(100% - 40px); margin:0 auto; ' +
                      'padding:25px 20px; background:#fff; border-radius:12px; ' +
@@ -457,7 +453,6 @@ return view.extend({
                      'margin:0 0 20px 0; line-height:1.5;'
         }, _('This password is used to log in to the router management interface and SSH. It is recommended to set it immediately.')));
 
-        // ---- 密码输入区 ----
         var pwdInput = E('input', {
             'type': 'password',
             'placeholder': _('Please enter a new password (at least 6 characters)'),
@@ -476,7 +471,6 @@ return view.extend({
             'style': 'color:#ef4444; font-size:13px; margin-bottom:12px; min-height:18px; text-align:left;'
         });
 
-        // 焦点样式
         [pwdInput, pwdConfirm].forEach(function(inp) {
             inp.addEventListener('focus', function() {
                 this.style.borderColor = '#3b82f6';
@@ -488,7 +482,6 @@ return view.extend({
             });
         });
 
-        // ---- 主按钮（与模式选择页 cbi-button 风格一致）----
         var submitBtn = E('button', {
             'class': 'cbi-button cbi-button-apply',
             'type': 'button',
@@ -496,7 +489,6 @@ return view.extend({
                      'border-radius:8px; cursor:pointer;'
         }, '✓ ' + _('Set password and continue'));
 
-        // ---- 底部区域：虚线分隔 + checkbox（与模式选择页完全一致）----
         var skipCheckbox = E('input', {
             'type': 'checkbox',
             'id': 'nw-skip-password-cb',
@@ -522,13 +514,12 @@ return view.extend({
             skipHint
         ]);
 
-        // checkbox 变化时切换按钮语义
         skipCheckbox.addEventListener('change', function() {
             if (this.checked) {
                 submitBtn.textContent = '⏭ ' + _('Skip password setup and continue');
-                submitBtn.style.background = '##ff3838';
+                // [OPT] 修复 ##ff3838 拼写错误
+                submitBtn.style.background = '#ff3838';
                 submitBtn.style.borderColor = '#94a3b8';
-                // 隐藏密码输入
                 pwdInput.style.display = 'none';
                 pwdConfirm.style.display = 'none';
                 msgDiv.textContent = '';
@@ -541,7 +532,6 @@ return view.extend({
             }
         });
 
-        // 提交按钮
         submitBtn.addEventListener('click', function() {
             if (skipCheckbox.checked) {
                 if (confirm(_('Are you sure you want to skip it?'))) {
@@ -585,34 +575,25 @@ return view.extend({
         container.appendChild(submitBtn);
         container.appendChild(actionArea);
 
-        
         overlay.appendChild(container);
-	        setTimeout(function() {
-            // 清理旧遮罩（防止重复渲染）
+        setTimeout(function() {
             var old = document.getElementById('nw-pwd-overlay');
             if (old && old !== overlay && old.parentNode) {
                 old.parentNode.removeChild(old);
             }
-            // 挂到 body
             if (!overlay.parentNode) {
                 document.body.appendChild(overlay);
             }
-            // 锁住 body 滚动
             document.body.style.overflow = 'hidden';
         }, 0);
 
-        // 返回一个不可见的占位符（让 LuCI 正常渲染，不再显示任何东西）
         return E('div', {
             'id': 'nw-pwd-placeholder',
             'style': 'display:none;'
         });
-        return overlay;
     },
-    // ============================================================
-    // ★ 设置管理员密码 —— 通过 luci.setPassword RPC（ubus 已验证可用）
-    // ============================================================
-    setAdminPassword: function(password, onError) {
 
+    setAdminPassword: function(password, onError) {
         return callSetPassword('root', password)
             .then(function(res) {
                 console.log('[netwizard] setPassword ok:', res);
@@ -649,9 +630,6 @@ return view.extend({
             });
     },
 
-     // ============================================================
-    // ★ 跳过密码步骤
-    // ============================================================
     skipPasswordStep: function() {
         var cmd =
             'uci -q set netwizard.default.password_set=1; ' +
@@ -662,7 +640,6 @@ return view.extend({
 
         return callExecRPC('/bin/sh', ['-c', cmd])
             .then(function(res) {
-
                 var stdout = (res && res.stdout) ? res.stdout.trim() : '';
                 var code = (res && typeof res.code === 'number') ? res.code : 0;
 
@@ -678,7 +655,7 @@ return view.extend({
                 alert(_('error: ') + (err && err.message ? err.message : String(err)));
             });
     },
-    
+
     renderModeSelection: function() {
         var container = E('div', { 'class': 'mode-selection-container' }, [
             E('h2', { 'style': 'margin-top: 4%;margin-bottom: 15px;text-align: center;padding: 1rem;font-size: 1.8rem;font-weight: 600;' },
@@ -686,23 +663,23 @@ return view.extend({
             E('p', { 'style': 'margin-bottom: 1rem;text-align: center;font-size: 1.1rem;' },
                 _('Choose the connection mode that matches your network environment'))
         ]);
-        
+
         var modeGrid = E('div', { 'class': 'mode-grid' });
-        
+
         var modes = [
             { id: 'pppoe' },
             { id: 'dhcp' },
             { id: 'siderouter' }
         ];
-        
+
         var self = this;
         modes.forEach(function(mode) {
-            var iconDiv = E('div', { 
+            var iconDiv = E('div', {
                 'class': 'mode-icon-container'
             });
-            
+
             iconDiv.innerHTML = self.getModeIcon(mode.id);
-            
+
             var card = E('div', {
                 'class': 'mode-card',
                 'data-mode': mode.id
@@ -710,7 +687,7 @@ return view.extend({
                 iconDiv,
                 E('div', { 'class': 'mode-title' }, self.getModeTitle(mode.id)),
             ]);
-            
+
             card.addEventListener('click', function() {
                 self.selectMode(mode.id);
             });
@@ -719,9 +696,6 @@ return view.extend({
         });
         container.appendChild(modeGrid);
 
-        // ============================================================
-        // ★ "跳过设置向导" checkbox —— 可勾可取消，固定显示
-        // ============================================================
         var currentSkip = (uci.get('netwizard', 'default', 'skip_wizard') === '1');
         var self = this;
 
@@ -740,21 +714,18 @@ return view.extend({
             'style': 'font-size:13px; color:#64748b; margin-top:6px;'
         }, _('After checking, the setup wizard will not be forced to appear the next time it starts'));
 
-        // 实时保存状态到 UCI（用 RPC 一次性 set + commit）
         skipCheckbox.addEventListener('change', function() {
             var val = this.checked ? '1' : '0';
             var cmd =
                 'uci -q get netwizard.default >/dev/null 2>&1 || uci -q set netwizard.default=netwizard; ' +
                 'uci -q set netwizard.default.skip_wizard=' + val + '; ' ;
 
-            // 勾选跳过时，顺带标记密码步骤也已完成，避免下次又看到密码页
             if (this.checked) {
                 cmd += 'uci -q set netwizard.default.password_set=1; ';
             }
             cmd += 'uci -q commit netwizard; exit 0';
             callExecRPC('/bin/sh', ['-c', cmd])
                 .then(function() {
-                    // 也同步到 UCI 内存（避免本页后续读值错乱）
                     uci.set('netwizard', 'default', 'skip_wizard', val);
                 })
                 .catch(function(err) {
@@ -777,22 +748,20 @@ return view.extend({
         return container;
     },
 
-
-  selectMode: function(mode) {
+    selectMode: function(mode) {
         uci.set('netwizard', 'default', 'wan_proto', mode);
         uci.save();
         var currentUrl = window.location.pathname;
         var newUrl = currentUrl + '?selectedMode=' + mode + '&tab=wansetup';
         window.location.href = newUrl;
     },
-    
 
     renderConfigForm: function(selectedMode) {
         var wanproto = selectedMode || this.wanproto;
-        
+
         var m = new form.Map('netwizard', _('Quick Network Setup Wizard'),
             _('Quick network setup wizard. If you need more settings, please enter network - interface to set.'));
-        
+
         var s = m.section(form.NamedSection, 'default');
         s.addremove = false;
         s.anonymous = true;
@@ -808,7 +777,7 @@ return view.extend({
         var modeIcon = this.getModeIcon(wanproto);
         var modeDescription = this.getModeDescription(wanproto);
         var modeColor = this.getModeColor(wanproto);
-        
+
         var o = s.taboption('modesetup', form.DummyValue, 'current_mode', _('Current Network Mode'));
         o.rawhtml = true;
         o.default = '<div style="display: flex;align-items: center;flex-direction: column;">' +
@@ -818,8 +787,7 @@ return view.extend({
                     '<div class="quick-nav-buttons">' +
                     '<button onclick="switchToTab(\'wansetup\')" class="quick-nav-btn cbi-button cbi-button-apply" style="background: ' + modeColor + ';">' +
                     '⚙️ ' + _('Go to WAN Settings') + '</button>' +
-
-		    '<a href="' + window.location.pathname + '?skip_wizard=1" class="quick-nav-btn cbi-button cbi-button-reset">' +
+                    '<a href="' + window.location.pathname + '?skip_wizard=1" class="quick-nav-btn cbi-button cbi-button-reset">' +
                     '↻ ' + _('Change Mode') + '</a>' +
                     '</div>' +
                     '</div>';
@@ -832,13 +800,13 @@ return view.extend({
                                  '<h4 style="margin: 0 0 5px 0; color: #fff;">' + modeTitle + '</h4>' +
                                  '<p style="margin: 0; font-size: 14px; color: #fff;">' + modeDescription + '</p>' +
                                  '<div style="margin: 10px;">' +
-		    '<a href="' + window.location.pathname + '?skip_wizard=1" class="quick-nav-btn cbi-button cbi-button-reset">' +
-                    '↻ ' + _('Change Mode') + '</a>' +
+                                 '<a href="' + window.location.pathname + '?skip_wizard=1" class="quick-nav-btn cbi-button cbi-button-reset">' +
+                                 '↻ ' + _('Change Mode') + '</a>' +
                                  '</div>' +
                                  '</div>' +
                                  '</div>';
 
-        o = s.taboption('modesetup', form.ListValue, 'wan_proto', _('Protocol'), 
+        o = s.taboption('modesetup', form.ListValue, 'wan_proto', _('Protocol'),
             _('Three different ways to access the Internet, please choose according to your own situation.'));
         o.default = wanproto;
         o.value('dhcp', _('DHCP Client'));
@@ -846,14 +814,14 @@ return view.extend({
         o.value('siderouter', _('Side Router'));
         o.rmempty = false;
         o.readonly = true;
-    
+
         o = s.taboption('wansetup', form.Flag, 'setlan', _('Add LAN port configuration'));
         o.depends('wan_proto', 'pppoe');
         o.depends('wan_proto', 'dhcp');
         o.default = 0;
         o.rmempty = false;
-	
-        o = s.taboption('wansetup', form.ListValue, 'lan_proto', _('LAN IP Address Mode'), 
+
+        o = s.taboption('wansetup', form.ListValue, 'lan_proto', _('LAN IP Address Mode'),
             _('Warning: Setting up automatic IP address retrieval requires checking the IP address on the higher-level router'));
         o.default = 'static';
         o.value('static', _('Static IP address (Specify non conflicting IP addresses)'));
@@ -861,7 +829,7 @@ return view.extend({
         o.depends('wan_proto', 'siderouter');
         o.rmempty = false;
 
-        o = s.taboption('wansetup', form.Value, 'lan_ipaddr', _('LAN IPv4 Address'), 
+        o = s.taboption('wansetup', form.Value, 'lan_ipaddr', _('LAN IPv4 Address'),
             _('You must specify the IP address of this machine, which is the IP address of the web access route'));
         o.default = this.lan_ip;
         o.datatype = 'ip4addr';
@@ -881,20 +849,20 @@ return view.extend({
         o.depends({'wan_proto': 'dhcp','setlan': '1'});
         o.rmempty = false;
 
-        o = s.taboption('wansetup', form.Value, 'lan_gateway', _('LAN IPv4 Gateway'), 
+        o = s.taboption('wansetup', form.Value, 'lan_gateway', _('LAN IPv4 Gateway'),
             _('Please enter the main routing IP address. The bypass gateway is not the same as the login IP of this bypass WEB and is in the same network segment'));
         o.depends({'wan_proto': 'siderouter', 'lan_proto': 'static'});
         o.datatype = 'ip4addr';
         o.rmempty = false;
 
-        o = s.taboption('wansetup', form.ListValue, 'dhcp_proto', _('WAN interface IP address mode'), 
+        o = s.taboption('wansetup', form.ListValue, 'dhcp_proto', _('WAN interface IP address mode'),
             _('Choose how to get IP address for WAN interface'));
         o.default = 'dhcp';
         o.value('static', _('Static IP address (Specify non conflicting IP addresses)'));
         o.value('dhcp', _('DHCP client (existing router assigns IP)'));
         o.depends('wan_proto', 'dhcp');
         o.rmempty = false;
-	
+
         o = s.taboption('wansetup', form.DynamicList, 'lan_dns', _('Use Custom SideRouter DNS'));
         o.value('223.5.5.5', _('Ali DNS: 223.5.5.5'));
         o.value('180.76.76.76', _('Baidu DNS: 180.76.76.76'));
@@ -905,9 +873,9 @@ return view.extend({
         o.datatype = 'ip4addr';
         o.default = '223.5.5.5';
         o.rmempty = false;
-	
-        o = s.taboption('wansetup', widgets.DeviceSelect, 'wan_interface', 
-            _('Device'), 
+
+        o = s.taboption('wansetup', widgets.DeviceSelect, 'wan_interface',
+            _('Device'),
             _('Allocate the physical interface of WAN port'));
         o.depends({'wan_proto': 'pppoe','setlan': '1'});
         o.depends({'wan_proto': 'dhcp','setlan': '1'});
@@ -915,7 +883,7 @@ return view.extend({
         o.ucioption = 'wan_interface';
         o.nobridges = false;
         o.rmempty = false;
-        
+
         o = s.taboption('wansetup', form.Value, 'wan_pppoe_user', _('PAP/CHAP Username'));
         o.depends('wan_proto', 'pppoe');
         o.rmempty = false;
@@ -959,7 +927,17 @@ return view.extend({
         o.default = '0';
         o.rmempty = false;
 
-        o = s.taboption('wansetup', form.Flag, 'lan_dhcp', _('Disable DHCP Server'), 
+        // [OPT] 新增 IPv6 模式选择（auto / pd / relay）
+        o = s.taboption('wansetup', form.ListValue, 'ipv6_mode', _('IPv6 Mode'),
+            _('Auto: standard mode, uses PD if the ISP provides it. Relay: when upstream only hands out IA_NA (no prefix delegation), e.g. ONT/router without PD.'));
+        o.default = 'auto';
+        o.value('auto', _('Auto (standard, use PD if available)'));
+        o.value('pd', _('Prefix Delegation (recommended for PPPoE with PD)'));
+        o.value('relay', _('Relay (upstream has no PD)'));
+        o.depends('ipv6', '1');
+        o.rmempty = false;
+
+        o = s.taboption('wansetup', form.Flag, 'lan_dhcp', _('Disable DHCP Server'),
             _('Selecting means that the DHCP server is not enabled. In a network, only one DHCP server is needed to allocate and manage client IPs. If it is a siderouter route, it is recommended to turn off the primary routing DHCP server.'));
         o.default = '0';
         o.rmempty = false;
@@ -984,7 +962,7 @@ return view.extend({
             _('Enable automatic redirection of HTTP requests to HTTPS port.'));
         o.default = '0';
         o.rmempty = false;
-        
+
         if (this.has_wifi) {
             var wifi_ssid = s.taboption('wifisetup', form.Value, 'wifi_ssid', _('<abbr title="Extended Service Set Identifier">ESSID</abbr>'));
             wifi_ssid.datatype = 'maxlength(32)';
@@ -993,36 +971,35 @@ return view.extend({
             wifi_key.datatype = 'wpakey';
             wifi_key.password = true;
         }
-	
-        o = s.taboption('othersetup', form.Flag, 'skip_wizard', 
+
+        o = s.taboption('othersetup', form.Flag, 'skip_wizard',
             _('Skip setup wizard'),
             _('After checking, the setup wizard will not be forced to appear the next time it starts'));
         o.default = '0';
         o.rmempty = false;
-	
+
         o = s.taboption('othersetup', form.Flag, 'synflood', _('Enable SYN-flood Defense'),
             _('Enable Firewall SYN-flood defense [Suggest opening]'));
         o.default = '1';
         o.rmempty = false;
-	
+
         o = s.taboption('othersetup', form.Flag, 'updatacheck', _('Enable detection update prompts'));
         o.default = '0';
         o.rmempty = false;
-	
+
         var originalSave = m.save;
         var currentLanIP = this.lan_ip;
         var currentHTTPS = this.LanHTTPS;
         var self = this;
 
+        // [OPT] 收窄选择器，避免误匹配 WAN 字段
         function getNewLanIP() {
             var selectors = [
                 'input[id="widget.cbid.netwizard.default.lan_ipaddr"]',
                 'input[name="widget.cbid.netwizard.default.lan_ipaddr"]',
-                'input[data-option="lan_ipaddr"]',
-                'input[placeholder*="IP"]',
-                '.cbi-input-text[type="text"]'
+                'input[data-option="lan_ipaddr"]'
             ];
-            
+
             for (var i = 0; i < selectors.length; i++) {
                 var inputs = document.querySelectorAll(selectors[i]);
                 for (var j = 0; j < inputs.length; j++) {
@@ -1045,8 +1022,9 @@ return view.extend({
                     }
                 }
             }
-            
-            return null;
+
+            // 回退到 UCI 内存
+            return uci.get('netwizard', 'default', 'lan_ipaddr') || null;
         }
 
         function getLanproto() {
@@ -1056,7 +1034,7 @@ return view.extend({
                         'select[id="widget.cbid.netwizard.default.lan_proto"]',
                         'select[name="widget.cbid.netwizard.default.lan_proto"]'
                     ];
-                    
+
                     for (var i = 0; i < selectors.length; i++) {
                         var selects = document.querySelectorAll(selectors[i]);
                         for (var j = 0; j < selects.length; j++) {
@@ -1073,9 +1051,9 @@ return view.extend({
                         resolve(lanProtoConfig === 'dhcp');
                         return;
                     }
-                    
+
                     resolve(false);
-                    
+
                 } catch (error) {
                     resolve(false);
                 }
@@ -1086,7 +1064,7 @@ return view.extend({
             var selectors = [
                 'input[data-widget-id="widget.cbid.netwizard.default.https"]'
             ];
-            
+
             for (var i = 0; i < selectors.length; i++) {
                 var inputs = document.querySelectorAll(selectors[i]);
                 for (var j = 0; j < inputs.length; j++) {
@@ -1117,7 +1095,7 @@ return view.extend({
                 align-items: center;
                 font-family: Arial, sans-serif;
             `;
-            
+
             var messageBox = document.createElement('div');
             messageBox.style.cssText = `
                 background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
@@ -1128,7 +1106,7 @@ return view.extend({
                 max-width: 600px;
                 box-shadow: rgba(255, 255, 255, 0.2) 0px 20px 40px;
             `;
-            
+
             var warningIcon = document.createElement('div');
             warningIcon.innerHTML = '⚠️';
             warningIcon.style.cssText = `
@@ -1136,7 +1114,7 @@ return view.extend({
                 margin-bottom: 10px;
                 animation: pulse 2s infinite;
             `;
-            
+
             var style = document.createElement('style');
             style.textContent = `
                 @keyframes pulse {
@@ -1167,7 +1145,7 @@ return view.extend({
                                '<div style="font-size: 14px; color: rgba(255,255,255,0.8); margin-top: 15px;">' +
                                _('Configuration has been saved successfully. You can manually access the router management interface.') +
                                '</div>';
-            
+
             message.style.cssText = `
                 color: rgba(255,255,255,0.9);
                 line-height: 1.5rem;
@@ -1192,21 +1170,21 @@ return view.extend({
                 font-size: 16px;
                 font-weight: bold;
                 cursor: pointer;
-		padding: 0 30px;
+                padding: 0 30px;
                 transition: all 0.3s ease;
                 box-shadow: 0 5px 15px rgba(76, 175, 80, 0.4);
             `;
-            
+
             closeButton.onmouseover = function() {
                 this.style.transform = 'translateY(-2px)';
                 this.style.boxShadow = '0 8px 20px rgba(76, 175, 80, 0.6)';
             };
-            
+
             closeButton.onmouseout = function() {
                 this.style.transform = 'translateY(0)';
                 this.style.boxShadow = '0 5px 15px rgba(76, 175, 80, 0.4)';
             };
-            
+
             closeButton.onclick = function() {
                 document.body.removeChild(overlay);
             };
@@ -1226,7 +1204,7 @@ return view.extend({
                 showDHCPWarningMessage();
                 return;
             }
-            
+
             var overlay = document.createElement('div');
             overlay.id = 'netwizard-redirect-overlay';
             overlay.style.cssText = `
@@ -1242,7 +1220,7 @@ return view.extend({
                 align-items: center;
                 font-family: Arial, sans-serif;
             `;
-            
+
             var messageBox = document.createElement('div');
             messageBox.style.cssText = `
                 background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
@@ -1253,7 +1231,7 @@ return view.extend({
                 box-shadow: 0 20px 40px rgba(0,0,0,0.3);
                 color: white;
             `;
-            
+
             var icon = document.createElement('div');
             icon.innerHTML = '✓';
             icon.style.cssText = `
@@ -1277,7 +1255,7 @@ return view.extend({
                 margin: 0 0 20px 0;
                 color: white;
             `;
-            
+
             var protocolText = useHTTPS === '1' ? 'HTTPS' : 'HTTP';
             var message = document.createElement('div');
 
@@ -1298,7 +1276,7 @@ return view.extend({
                 margin: 20px 0;
                 font-size: 16px;
             `;
-            
+
             var buttonContainer = document.createElement('div');
             buttonContainer.style.cssText = `
                 display: flex;
@@ -1322,17 +1300,17 @@ return view.extend({
                 transition: all 0.3s ease;
                 box-shadow: 0 5px 15px rgba(76, 175, 80, 0.4);
             `;
-            
+
             redirectButton.onmouseover = function() {
                 this.style.transform = 'translateY(-2px)';
                 this.style.boxShadow = '0 8px 20px rgba(76, 175, 80, 0.6)';
             };
-            
+
             redirectButton.onmouseout = function() {
                 this.style.transform = 'translateY(0)';
                 this.style.boxShadow = '0 5px 15px rgba(76, 175, 80, 0.4)';
             };
-            
+
             redirectButton.onclick = function() {
                 redirectToNewIP(newIP, useHTTPS);
             };
@@ -1364,7 +1342,7 @@ return view.extend({
                     redirectToNewIP(newIP, useHTTPS);
                 }
             }, 1000);
-            
+
             overlay._countdownInterval = countdownInterval;
         }
 
@@ -1380,7 +1358,7 @@ return view.extend({
 
         function redirectToNewIP(newIP, useHTTPS) {
             hideRedirectMessage();
-            
+
             var protocol = useHTTPS === '1' ? 'https:' : 'http:';
             var currentPort = window.location.port ? ':' + window.location.port : '';
             var newURL = protocol + '//' + newIP + currentPort + '/';
@@ -1417,9 +1395,9 @@ return view.extend({
                 try {
                     window.location.href = newURL;
                 } catch (e) {
-                    alert(_('Failed to redirect to') + ' ' + newIP + 
+                    alert(_('Failed to redirect to') + ' ' + newIP +
                           _('\nPlease manually access:\n') + newURL);
-                    
+
                     var jumpMsg = document.getElementById('netwizard-jump-msg');
                     if (jumpMsg) {
                         document.body.removeChild(jumpMsg);
@@ -1432,7 +1410,7 @@ return view.extend({
             var newLanIP = getNewLanIP();
             var useHTTPS = getNewhttps();
             var self = this;
-            
+
             var savingMsg = document.createElement('div');
             savingMsg.id = 'netwizard-saving-msg';
             savingMsg.style.cssText = `
@@ -1449,63 +1427,58 @@ return view.extend({
             `;
             savingMsg.textContent = _('Saving configuration...');
             document.body.appendChild(savingMsg);
-            
+
             var startTime = Date.now();
-            
+
             function cleanup() {
                 if (savingMsg && savingMsg.parentNode) {
                     document.body.removeChild(savingMsg);
                 }
             }
-            
+
             function applywait(wtime) {
                 return new Promise(function(resolve) {
                     setTimeout(resolve, wtime);
                 });
             }
-            
-return getLanproto()
-    .then(async function(isDHCP) {
-        savingMsg.textContent = _('Saving configuration...');
-        
-        // ★ (1) 写入 wizard_done=1（与 init.d 保持同一标记）
-        //     即使 init.d 脚本因故未执行，前端也保证标记已落盘
-        uci.set('netwizard', 'default', 'wizard_done', '1');
-        
-        // ★ (2) 通过 rpcd 提交 UCI，同时会触发 /etc/init.d/netwizard 的 configure_network
-        //     注意：originalSave 内部会调用 uci.save()/commit，把上面的 wizard_done 一起写盘
-        var result = await originalSave.call(m);
-        
-        // ★ (3) 触发 /etc/init.d/netwizard restart
-        //     让 configure_network 执行 → 网络配置生效 → setup_firstboot_redirect 恢复网关
-        //     用 try/catch 包裹：configure_network 里会重启网络，可能导致 rpc 中断
-        try {
-            await callExecRPC('/etc/init.d/netwizard', ['restart']);
-        } catch (e) {
-            // 网络重启造成的 RPC 中断属正常现象，忽略即可
-            // 此时 configure_network 已经在后台执行
-        }
-        
-        savingMsg.textContent = _('Applying configuration...'); 
-        await applywait(2000);
-        
-        var totalTime = Date.now() - startTime;
-        cleanup();
-        
-        return { 
-            result: result, 
-            newLanIP: newLanIP || currentLanIP,
-            isDHCP: isDHCP,
-            useHTTPS: useHTTPS
-        };
-    })
 
+            return getLanproto()
+                .then(async function(isDHCP) {
+                    savingMsg.textContent = _('Saving configuration...');
+
+                    uci.set('netwizard', 'default', 'wizard_done', '1');
+
+                    var result = await originalSave.call(m);
+
+                    // [OPT] 为 RPC restart 加超时保护：网络重启时 rpcd 可能短暂不可达
+                    try {
+                        await Promise.race([
+                            callExecRPC('/etc/init.d/netwizard', ['restart']),
+                            new Promise(function(r) { setTimeout(r, 6000); })
+                        ]);
+                    } catch (e) {
+                        // 网络重启造成的 RPC 中断属正常现象，忽略
+                    }
+
+                    savingMsg.textContent = _('Applying configuration...');
+                    await applywait(2000);
+
+                    var totalTime = Date.now() - startTime;
+                    cleanup();
+
+                    return {
+                        result: result,
+                        newLanIP: newLanIP || currentLanIP,
+                        isDHCP: isDHCP,
+                        useHTTPS: useHTTPS
+                    };
+                })
                 .then(function(data) {
                     var result = data.result;
                     var actualNewLanIP = data.newLanIP;
                     var isDHCP = data.isDHCP;
                     var useHTTPS = data.useHTTPS;
-                    
+
                     var ipChanged = actualNewLanIP && currentLanIP !== actualNewLanIP;
                     var HTTPSChanged = currentHTTPS !== useHTTPS;
                     var isHTTP = useHTTPS === '0';
@@ -1532,7 +1505,7 @@ return getLanproto()
                         `;
                         successMsg.textContent = _('Configuration saved successfully!');
                         document.body.appendChild(successMsg);
-                        
+
                         setTimeout(function() {
                             if (successMsg && successMsg.parentNode) {
                                 document.body.removeChild(successMsg);
@@ -1541,9 +1514,9 @@ return getLanproto()
 
                         return result;
                     }
-                    
+
                     showRedirectMessage(actualNewLanIP, useHTTPS, isDHCP);
-                    
+
                     return result;
                 })
                 .catch(function(err) {
@@ -1551,7 +1524,7 @@ return getLanproto()
                     if (msg && msg.parentNode) {
                         document.body.removeChild(msg);
                     }
-                    
+
                     var errorMsg = document.createElement('div');
                     errorMsg.id = 'netwizard-error-msg';
                     errorMsg.style.cssText = `
@@ -1568,14 +1541,14 @@ return getLanproto()
                     `;
                     errorMsg.textContent = _('Failed to save configuration');
                     document.body.appendChild(errorMsg);
-                    
+
                     setTimeout(function() {
                         var msg = document.getElementById('netwizard-error-msg');
                         if (msg && msg.parentNode) {
                             document.body.removeChild(msg);
                         }
                     }, 5000);
-                    
+
                     throw err;
                 });
         };
@@ -1614,9 +1587,9 @@ return getLanproto()
                 });
             }
         `;
-        
+
         document.head.appendChild(script);
-        
+
         return m.render();
     }
 });

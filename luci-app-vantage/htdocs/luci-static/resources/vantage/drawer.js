@@ -39,6 +39,10 @@ var lineBad = kit.lineBad;
 var explainUnreliable = kit.explainUnreliable;
 var shortUnreliable = kit.shortUnreliable;
 
+function signalValue(value) {
+	return E('span', { 'class': 'vt-tn vt-dbm' }, [ fmt.dbm(value) ]);
+}
+
 var METHODS = {
 	/* ----------------------------------------------------------- drawer */
 
@@ -210,10 +214,15 @@ var METHODS = {
 		var focusable = function() { return body.querySelectorAll ? Array.prototype.slice.call(body.querySelectorAll('button, a[href], input, select')) : []; };
 		var had = focusable(), at = had.indexOf(document.activeElement);
 		var mac = at >= 0 && had[at].getAttribute ? had[at].getAttribute('data-mac') : null;
+		var tool = at >= 0 && had[at].getAttribute ? had[at].getAttribute('data-tool') : null;
 		dom.content(el.drawerTitle, content.title);
 		dom.content(body, content.body);
 		var now = focusable(), row = mac ? now.filter(function(n) { return n.getAttribute('data-mac') === mac; })[0] : null;
 		if (mac) { if (row) row.focus(); }
+		else if (tool) {
+			var next = now.filter(function(n) { return n.getAttribute('data-tool') === tool; })[0];
+			if (next) next.focus({ preventScroll: true });
+		}
 		else if (at >= 0 && now.length === had.length) now[at].focus();
 	},
 
@@ -302,6 +311,58 @@ var METHODS = {
 		];
 	},
 
+	signalComparison: function(c, d) {
+		var self = this, st = this.st, group = st.signals;
+		var toggle = E('div', { 'class': 'vt-tools' }, [ E('button', { 'type': 'button', 'class': 'vt-btn',
+			'data-tool': 'compare', 'aria-expanded': d.compare ? 'true' : 'false', 'click': function() {
+				if (self.ui.drawer !== d) return;
+				d.compare = !d.compare;
+				self.paintDrawer();
+				if (d.compare) kit.revealReading(self.el.drawerBody.querySelector('.vt-comparison'));
+			} }, [ icon('users'), E('span', {}, [ _('Compare signal', 'vantage') ]) ]) ]);
+		if (!d.compare) return toggle;
+		var now = Date.now(), age = now - st.lastAt;
+		var waiting = !group || st.interrupted || age < 0 || age > kit.gapMs();
+		var reporting = 0, current = !c.ap;
+		if (!waiting && group.total) this.m.accessPoints.forEach(function(a) {
+			if (!model.apCurrent(a, st.apSamples[a.id], now)) return;
+			reporting++;
+			if (c.ap && a.id === c.ap.id) current = true;
+		});
+		var x = waiting ? { reason: 'waiting' } : !current ? { reason: 'partial' } : insight.compareSignal(c.mac, group, st.clientHist);
+		var threshold = insight.WEAK_DBM, lines = [];
+		function hint(text) { return E('p', { 'class': 'vt-hint' }, [ text ]); }
+		function row(label, value) {
+			/* Same -95 to -30 dBm scale as the client's signal history. */
+			var fill = E('span', { 'class': 'vt-bar-fill' + (value < threshold ? ' vt-bg-warn' : '') });
+			kit.setW(fill, (value + 95) / 65 * 100);
+			return E('div', { 'class': 'vt-compare-row' }, [
+				E('span', {}, [ label ]), E('strong', { 'class': 'vt-tn' }, [ fmt.dbm(value) ]),
+				E('div', { 'class': 'vt-bar', 'aria-hidden': 'true' }, [ fill ])
+			]);
+		}
+		if (x.reason) {
+			lines.push(hint(x.reason === 'few' ? _('At least two other active clients with signal readings are needed.') :
+				x.reason === 'ambiguous' ? _('Could not identify a single wireless link for this client.') :
+				x.reason === 'partial' ? _('The wireless report is incomplete or stale.') :
+				x.reason === 'inactive' ? _('Use this device to generate traffic, then check again.') :
+				x.reason === 'missing' ? _('Signal not reported') : _('Waiting for the next reading')));
+			if (x.reason === 'few') lines.push(hint(_('Other clients measured · %d').format(x.peers)));
+		}
+		else {
+			lines.push(row(_('This client', 'vantage'), x.mine), row(_('Median of other clients', 'vantage'), x.median));
+			lines.push(E('p', { 'class': 'vt-compare-count' }, [].concat(sensFmt(_('%d of %d other active clients below %s'),
+				[ x.weak, x.peers, signalValue(threshold) ]))));
+			if (x.mine < threshold) lines.push(hint(x.weak ? _('Several clients have weak signal. Check coverage here.') :
+				_('Only this client has weak signal in the measured group. Try a walk test.')));
+			lines.push(hint(x.span ? _('Median signal over %s').format(fmt.duration(x.span / 1000)) : _('Latest reading', 'vantage')));
+		}
+		if (x.excluded) lines.push(hint(_('Idle or unavailable · %d').format(x.excluded)));
+		if (!waiting && group.total) lines.push(hint(_('%d of %d access points reporting').format(reporting, group.total)));
+		return E('div', { 'class': 'vt-monitor' }, [ toggle,
+			this.section(c.ap ? _('Same access point and wireless interface') : _('Same radio'), lines, 'vt-probe vt-comparison') ]);
+	},
+
 	drawerClient: function(mac) {
 		var self = this, st = this.st, c = null, gone = null;
 		this.m.clients.forEach(function(x) { if (x.mac === mac) c = x; });
@@ -341,6 +402,7 @@ var METHODS = {
 		/* a paired access point's station is in no warning here (isWeak) */
 		if (c.ap) quietRow = '';
 		var radio = this.m.radios.filter(function(x) { return x.id === c.radio; })[0];
+		var conns = this.hostConns(c.mac);
 
 		var title = this.drawerWho(c);
 
@@ -351,6 +413,10 @@ var METHODS = {
 		var sigSpark = sparkline(sigSeries.map(function(p) { return [ p[0], Math.max(0, 95 - p[1]) ]; }), [ 1 ], 65, 'vt-spark-' + (c.band || 'x'),
 			{ thresh: 95 + insight.WEAK_DBM, threshLabel: fmt.dbm(insight.WEAK_DBM) });
 		var sigVals = sigSeries.map(function(p) { return -p[1]; });
+		var summary = c.gone ? [] : [ c.level.word ];
+		if (!c.gone && sigVals.length > 1)
+			summary = summary.concat(' · ', sensFmt(_('range %s … %s'), [
+				signalValue(Math.min.apply(null, sigVals)), signalValue(Math.max.apply(null, sigVals)) ]));
 
 		var body = [
 			c.gone ? E('div', { 'class': 'vt-banner vt-banner-muted' }, [ icon('info'), E('span', {}, [ _('Disconnected %s; shown from the last sample.').format(fmt.ago(Date.now() - c.goneAt)) ]) ]) : ''
@@ -369,11 +435,11 @@ var METHODS = {
 					})) : ''
 				])
 			]),
-			E('div', { 'class': 'vt-dgrid' }, [
+			E('div', { 'class': 'vt-dgrid vt-client-readings' }, [
 				E('div', { 'class': 'vt-dcard' }, [
 					E('div', { 'class': 'vt-dcard-label' }, [ _('Signal') ]),
 					E('div', { 'class': 'vt-dcard-value' }, [ c.gone ? fmt.DASH : fmt.dbm(c.signal) ]),
-					E('div', { 'class': 'vt-dcard-sub' }, [ c.gone ? '' : c.level.word + (sigVals.length > 1 ? ' · ' + _('range %s … %s').format(fmt.dbm(Math.min.apply(null, sigVals)), fmt.dbm(Math.max.apply(null, sigVals))) : '') ]),
+					E('div', { 'class': 'vt-dcard-sub' }, summary),
 					sigSpark
 				]),
 				E('div', { 'class': 'vt-dcard' }, [
@@ -383,6 +449,7 @@ var METHODS = {
 					sparkline(hist, [ 2, 3 ], 0, 'vt-spark-' + (c.band || 'x'), { min: 1000, scale: bitsLabel, ceil: rateCeil })
 				])
 			]),
+			!c.gone && !c.peer && d && d.kind === 'client' && d.id === mac && !this.pairedAp(c) ? this.signalComparison(c, d) : '',
 			c.ap ? this.section(_('Link', 'vantage'), [ E('dl', { 'class': 'vt-kvs' }, [
 				kv(_('To device'), c.tx ? c.tx.label : fmt.DASH),
 				kv(_('From device'), c.rx ? c.rx.label : fmt.DASH),
@@ -402,7 +469,7 @@ var METHODS = {
 				/* a channel that is not known is a dash, as on the tiles, and
 				   a width that is not known is left out: neither is made up */
 				c.ap ? kv(_('Access point'), [ sens(c.ap.name), c.ap.addr ? E('small', { 'class': 'vt-sens' }, [ c.ap.addr ]) : '', alsoLine(c.ap) ]) :
-					kv(_('Radio', 'vantage'), !radio ? c.radio : radio.channel && radio.width ? _('%s · channel %d · %d MHz').format(radio.id, radio.channel, radio.width)
+					kv(_('Radio', 'vantage'), !radio ? (c.radios ? c.radios.join(', ') : c.radio) : radio.channel && radio.width ? _('%s · channel %d · %d MHz').format(radio.id, radio.channel, radio.width)
 						: radio.id + ' · ' + (radio.channel ? _('channel %d').format(radio.channel) : fmt.DASH))
 			].concat(c.ap && c.ap.bssid ? [ kv(_('BSSID'), [ sens(fmt.mac(c.ap.bssid)), c.ap.channel ? E('small', {}, [ _('channel %d').format(c.ap.channel) ]) : '' ]) ] : [],
 				c.ap && c.ap.width ? [ kv(_('Channel width'), _('%s MHz').format(c.ap.width)) ] : [],
@@ -411,13 +478,21 @@ var METHODS = {
 				c.vlanIf ? [ kv(_('Interface'), c.vlanIf) ] : [], [
 				kv(_('Connected for'), c.gone ? fmt.DASH : fmt.duration(c.connected)),
 				kv(_('Last activity', 'vantage'), c.inactive == null || c.gone ? fmt.DASH : fmt.ago(c.inactive)),
+				!c.gone && conns != null ? kv(_('Active connections'), this.connsText(conns)) : '',
 				kv(_('Seen since'), c.firstSeen ? (c.isNew ? _('%s (new this session)').format(new Date(c.firstSeen).toLocaleTimeString()) : _('before this page opened')) : fmt.DASH)
 			])) ]),
 			this.recentMovesSection(c, false),
 			c.ap ? '' : this.section(_('Traffic'), [ E('dl', { 'class': 'vt-kvs' }, [
 				kv(_('Downloaded', 'vantage'), fmt.bytes(c.txBytes)),
 				kv(_('Uploaded', 'vantage'), fmt.bytes(c.rxBytes)),
-				kv(_('Frames to device'), c.txPackets ? _('%s sent · %s retried · %s failed').format(fmt.count(c.txPackets), fmt.pct(c.txRetries / Math.max(1, c.txPackets) * 100, 1), fmt.pct(c.txFailed / Math.max(1, c.txPackets + c.txFailed) * 100, 1)) : fmt.DASH)
+				kv(_('Frames to device'), c.txPackets ? [
+					_('%s sent · %s retried · %s failed').format(fmt.count(c.txPackets), fmt.pct(c.txRetries / Math.max(1, c.txPackets) * 100, 1), fmt.pct(c.txFailed / Math.max(1, c.txPackets + c.txFailed) * 100, 1)),
+					c.txDelta && (c.txDelta.packets + c.txDelta.failed) >= 20 ? E('small', {}, [
+						_('recent: %s retried · %s failed').format(
+							fmt.pct(c.txDelta.retries / Math.max(1, c.txDelta.packets) * 100, 1),
+							fmt.pct(c.txDelta.failed / Math.max(1, c.txDelta.packets + c.txDelta.failed) * 100, 1))
+					]) : ''
+				] : fmt.DASH)
 			]) ]),
 			this.section(_('Identity', 'vantage'), [ E('dl', { 'class': 'vt-kvs' }, [
 				kv(_('MAC address'), this.copyLine(c.macLabel), true),
@@ -434,6 +509,7 @@ var METHODS = {
 		var self = this, r = this.listRate(c), shared = c.shared ? this.st.devRates[c.port] : null;
 		var theirs = this.theirs(c), ours = c.shared && !!r && !theirs;
 		var counting = this.st.traffic;
+		var conns = this.hostConns(c.mac);
 		var title = this.drawerWho(c);
 		var rename = this.el.renameBtn = this.canWrite ? E('button', { 'type': 'button', 'class': 'vt-btn vt-btn-ghost', 'click': function() { self.startRename(c); } }, [ icon('pencil'), E('span', {}, [ c.alias ? _('Rename', 'vantage') : _('Name this device') ]) ]) : '';
 		var speed = c.speed ? model.speedLabel(c.speed) : fmt.DASH;
@@ -470,6 +546,7 @@ var METHODS = {
 					shared ? E('small', {}, [ _('the port in total: %s').format('↓ ' + fmt.bits(shared.tx) + ' · ↑ ' + fmt.bits(shared.rx)) ]) : ''
 				]) : r ?'↓ ' + fmt.bits(r.tx) + ' · ↑ ' + fmt.bits(r.rx) : _('measuring')),
 				kv(_('Network'), [ c.network || c.bridge || fmt.DASH, c.vlan != null ? E('small', {}, [ _('VLAN %d').format(c.vlan) ]) : '' ]),
+				conns != null ? kv(_('Active connections'), this.connsText(conns)) : '',
 				kv(_('Last heard'), c.seen == null ? _('static entry') : fmt.ago(c.seen * 1000))
 			].concat(c.behind ? [ kv(_('Access point'), [ sens(c.behind.name), E('small', {}, [ _('its port %s').format(c.behind.port) ]), alsoLine(c.behind) ]) ] : [])) ]),
 			this.recentMovesSection(c, true),
@@ -545,6 +622,17 @@ var METHODS = {
 				]);
 			})) : E('p', { 'class': 'vt-dmove-empty vt-muted' }, [ _('No moves recorded in the last 30 minutes.') ])
 		], 'vt-dmoves');
+	},
+
+	hostConns: function(mac) {
+		var t = this.st && this.st.traffic && this.st.traffic.conns;
+		if (!t || !mac || !Object.prototype.hasOwnProperty.call(t, mac)) return null;
+		return t[mac];
+	},
+
+	/* a read that was cut short saw only some of them */
+	connsText: function(n) {
+		return this.st.traffic.partial ? [ _('at least %s').format(fmt.count(n)), E('small', {}, [ _('From part of the connection table: reading all of it took too long') ]) ] : fmt.count(n);
 	},
 
 	sourceText: function(c) {
@@ -702,6 +790,38 @@ var METHODS = {
 		if (!r) return { title: [ E('span', { 'class': 'vt-drawer-name' }, [ _('Unknown radio') ]) ], body: [ E('p', { 'class': 'vt-empty-inline' }, [ _('This radio is not reported any more.') ]) ] };
 		var rr = this.st.radioRates[r.id], ins = this.st.radioInsights[r.id] || { notes: [] };
 		var clients = this.m.clients.filter(function(c) { return c.radio === r.id && !c.peer; });
+		var cac = !!(r.dfs && r.dfs.active);
+		var statusVal = r.disabled ? _('Disabled')
+			: cac ? (r.dfs.left > 0 ? _('DFS check · %s').format(fmt.duration(r.dfs.left)) : _('DFS check'))
+			: r.up ? _('Up', 'vantage') : _('Down', 'vantage');
+		var airtimeSection = '';
+		var ad = r.airtimeDetail;
+		if (ad && (ad.tx != null || ad.rx != null || ad.other != null)) {
+			var parts = [];
+			if (ad.tx != null) parts.push({ key: 'tx', label: _('Transmit', 'vantage'), pct: ad.tx });
+			if (ad.rx != null) parts.push({ key: 'rx', label: _('Receive', 'vantage'), pct: ad.rx });
+			if (ad.other != null) parts.push({ key: 'other', label: _('Other', 'vantage'), pct: ad.other });
+			parts.push({ key: 'free', label: _('Free', 'vantage'), pct: ad.free });
+			var seg = E('div', { 'class': 'vt-seg', 'role': 'img', 'aria-label': _('Channel airtime %s busy').format(fmt.pct(ad.busy)) }, parts.map(function(p) {
+				var el = E('span', { 'class': 'vt-seg-part vt-seg-' + p.key });
+				el.style.width = p.pct.toFixed(1) + '%';
+				return el;
+			}));
+			var leg = E('div', { 'class': 'vt-legend' }, parts.map(function(p) {
+				return E('span', { 'class': 'vt-legend-item' }, [
+					E('span', { 'class': 'vt-key vt-seg-' + p.key }),
+					E('span', {}, [ p.label ]),
+					E('b', { 'class': 'vt-tn' }, [ fmt.pct(p.pct) ])
+				]);
+			}));
+			airtimeSection = this.section(_('Channel airtime'), [
+				E('div', { 'class': 'vt-airtime' }, [
+					seg, leg,
+					ad.rx != null ? E('span', { 'class': 'vt-hint' }, [ _('With some drivers, Receive includes other networks on this channel') ]) : '',
+					ad.extBusy != null ? E('span', { 'class': 'vt-hint vt-tn' }, [ _('Extension channel busy: %s').format(fmt.pct(ad.extBusy)) ]) : ''
+				])
+			]);
+		}
 		return {
 			title: [ E('span', { 'class': 'vt-drawer-ico' }, [ icon('radio') ]), E('div', { 'class': 'vt-drawer-titles' }, [
 				E('div', { 'class': 'vt-drawer-name' }, [ r.bandLabel + ' · ' + (r.gen || r.id) ]),
@@ -714,14 +834,16 @@ var METHODS = {
 					E('div', { 'class': 'vt-dcard' }, [ E('div', { 'class': 'vt-dcard-label' }, [ _('Traffic') ]), E('div', { 'class': 'vt-dcard-value' }, [ rr ? fmt.bits(rr.tx + rr.rx) : fmt.DASH ]), E('div', { 'class': 'vt-dcard-sub vt-tn' }, [ rr ? '↓ ' + fmt.bits(rr.tx) + ' · ↑ ' + fmt.bits(rr.rx) : '' ]), sparkline(this.st.hist.net[r.id] || [], [ 2, 1 ], 0, 'vt-spark-' + (r.band || 'x'), { min: 1000, scale: bitsLabel, ceil: rateCeil }) ])
 				]),
 				ins.notes.length ? E('ul', { 'class': 'vt-notes' }, ins.notes.map(function(n) { return E('li', { 'class': 'vt-note vt-note-' + n.level }, [ icon(n.level === 'warn' ? 'warn' : 'info', 'vt-ico-sm'), E('span', {}, [ n.text ]) ]); })) : '',
+				airtimeSection,
 				this.section(_('Radio', 'vantage'), [ E('dl', { 'class': 'vt-kvs' }, [
-					kv(_('Status'), r.disabled ? _('Disabled') : r.up ? _('Up', 'vantage') : _('Down', 'vantage')),
+					kv(_('Status'), statusVal),
 					kv(_('Mode'), [ r.htmode || fmt.DASH, r.hwmodes ? E('small', {}, [ r.hwmodes ]) : '' ]),
 					kv(_('Centre frequency'), r.spectrum ? _('%d MHz (%d–%d MHz)').format(r.spectrum.centre, r.spectrum.lo, r.spectrum.hi) : fmt.DASH),
 					kv(_('Tx power'), r.txpower != null ? _('%s dBm').format(r.txpower) + (r.txpowerCfg != null && r.txpowerCfg !== r.txpower ? ' ' + _('(configured %d dBm, limited by regulatory rules)').format(r.txpowerCfg) : '') : fmt.DASH),
 					/* a placeholder from the driver says why there is none */
 					r.noise != null ? kv(_('Noise floor'), fmt.dbm(r.noise))
 						: r.noiseRaw != null ? kv(_('Noise floor'), E('span', { 'class': 'vt-muted' }, [ _('not reported (driver placeholder %s)').format(fmt.dbm(r.noiseRaw)) ])) : '',
+					!airtimeSection && r.airtime != null ? kv(_('Airtime'), fmt.pct(r.airtime)) : '',
 					kv(_('Country'), r.country || fmt.DASH)
 				]) ]),
 				this.section(_('Clients on this radio'), clients.length ? [ E('div', { 'class': 'vt-dlist' }, clients.map(function(c) {
@@ -732,6 +854,55 @@ var METHODS = {
 				})) ] : [ E('p', { 'class': 'vt-empty-inline' }, [ _('No clients connected') ]) ])
 			]
 		};
+	},
+
+	/* Only ingest and an explicit start take a reading. Repainting a
+	   drawer (e.g. on a name lookup) cannot advance an observation. */
+	sampleDrawer: function() {
+		var d = this.ui && this.ui.drawer;
+		if (!d) return;
+		if (d.watch) {
+			var p = this.m.ports.filter(function(port) { return port.id === d.id; })[0];
+			d.watch = insight.portWatch(d.watch, p, this.lastRaw, kit.gapMs());
+		}
+	},
+
+	watchPort: function(p, d) {
+		var self = this, w = d.watch;
+		function toggle(start) {
+			if (self.ui.drawer !== d) return;
+			d.watch = start ? { after: Date.now() } : null;
+			var age = self.lastRaw && Date.now() - self.lastRaw.at;
+			/* An swconfig result can predate this dashboard poll by many seconds. */
+			if (start && !p.sw && !self.st.interrupted && age >= 0 && age <= kit.gapMs()) self.sampleDrawer();
+			self.paintDrawer();
+			if (start) kit.revealReading(self.el.drawerBody.querySelector('.vt-port-watch'));
+		}
+		var control = E('button', { 'type': 'button', 'class': 'vt-btn', 'data-tool': 'watch',
+			'aria-expanded': w ? 'true' : 'false', 'click': function() { toggle(!w); } },
+			[ icon('pulse'), E('span', {}, [ w ? _('Stop watching', 'vantage') : _('Watch port', 'vantage') ]) ]);
+		var actions = E('div', { 'class': 'vt-tools' }, [ control, w ? E('button', {
+			'type': 'button', 'class': 'vt-btn vt-btn-ghost', 'data-tool': 'restart',
+			'click': function() { toggle(true); }
+		}, [ _('Restart watch', 'vantage') ]) : '' ]);
+		if (!w) return actions;
+		function plus(n) { return n == null ? fmt.DASH : '+' + fmt.count(n); }
+		function speeds(n) { return n === 0 ? _('No link') : n == null ? _('link up') : model.speedLabel({ mbps: n }); }
+		var c = w.delta || {}, change = w.change;
+		var ready = w.delta || w.changes != null;
+		var note = p.sw ? _('This switch reports link changes only.') : _('Brief link changes between polls may be missed. A dash means unavailable.');
+		if (!ready) note = w.reset && w.at != null ? _('New baseline after a reset or gap') : _('Waiting for the next reading');
+		return E('div', { 'class': 'vt-monitor' }, [ actions, this.section(
+			ready ? _('Changes over %s').format(fmt.duration((w.read - w.since) / 1000)) : _('Port watch', 'vantage'), [
+				E('dl', { 'class': 'vt-kvs vt-tn', 'aria-busy': ready ? 'false' : 'true' }, [
+					p.sw ? '' : kv(_('Errors', 'vantage'), _('%s in · %s out').format(plus(c.rx_errors), plus(c.tx_errors))),
+					p.sw ? '' : kv(_('Dropped', 'vantage'), _('%s in · %s out').format(plus(c.rx_dropped), plus(c.tx_dropped))),
+					p.sw ? '' : kv(_('Collisions', 'vantage'), plus(c.collisions)),
+					kv(_('Link changes', 'vantage'), w.changes == null ? fmt.DASH : fmt.count(w.changes)),
+					change ? kv(_('Last change', 'vantage'), speeds(change.from) + ' → ' + speeds(change.to)) : ''
+				]),
+				E('p', { 'class': 'vt-hint' }, [ note ])
+			], 'vt-probe vt-port-watch') ]);
 	},
 
 	/* A port (#196): what its cell of the Ports tile says, in full, the
@@ -809,6 +980,7 @@ var METHODS = {
 					p && p.sw ? '' : kv(_('Traffic'), r ? (line ? '↓ ' + fmt.bits(r.rx) + ' · ↑ ' + fmt.bits(r.tx) : '↓ ' + fmt.bits(r.tx) + ' · ↑ ' + fmt.bits(r.rx)) : fmt.DASH),
 					line ? kv(_('Uplink', 'vantage'), p ? p.lines.join(', ') : up.iface) : ''
 				]) ]),
+				p && open && open.kind === 'port' && open.id === id ? this.watchPort(p, open) : '',
 				counted.length ? this.section(_('Counters since boot'), counted.map(function(t) { return E('p', { 'class': 'vt-dline vt-tn' }, [ t ]); })) : '',
 				dev ? this.section(_('Devices on this port'), hosts.length ? [ E('div', { 'class': 'vt-dlist' }, hosts.slice(0, hosts.length - more).map(function(h) {
 					return E('button', { 'type': 'button', 'class': 'vt-dlist-row', 'data-mac': h.mac, 'click': function() { self.openDrawer('client', h.mac); } }, [ avatar(h, true), E('span', { 'class': 'vt-dlist-name vt-sens' }, [ h.name ]) ]);

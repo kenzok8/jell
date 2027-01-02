@@ -1,0 +1,142 @@
+input:disabled {
+  cursor: not-allowed;
+  opacity: var(--app-opacity-disabled);
+}
+
+input[type="text"],
+input[type="password"],
+.cbi-input-text,
+.cbi-input {
+  position: relative;
+  width: calc(var(--spacing) * 52.5);
+  max-width: 100%;
+  padding: var(--_au-s15) var(--_au-s3);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: calc(1.25 / 0.875);
+  color: var(--text);
+  background-color: var(--control-bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--shadow-sm);
+  transition:
+    border-color 150ms var(--_au-ease-io),
+    box-shadow 150ms var(--_au-ease-io);
+
+  &::placeholder {
+    color: var(--text-muted);
+  }
+
+  &:focus {
+    outline: none;
+    border-color: var(--brand);
+    box-shadow:
+      0 0 0 2px var(--focus-ring),
+      var(--shadow-sm);
+  }
+
+  .table.cbi-section-table & {
+    width: 100%;
+  }
+}
+
+.cbi-input-text {
+  min-width: calc(var(--spacing) * 20);
+
+  @media (--max-md) {
+    min-width: var(--_au-s14);
+  }
+}
+
+#localtime {
+  min-width: calc(var(--spacing) * 70);
+}
+
+input[type="radio"],
+input[type="checkbox"] {
+  position: relative;
+  display: inline-block;
+  width: var(--_au-s4);
+  height: var(--_au-s4);
+  margin-right: var(--_au-s3);
+  vertical-align: middle;
+  appearance: none;
+  cursor: pointer;
+
+  &:disabled {
+    cursor: not-allowed;
+  }
+
+  &::before {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: var(--_au-s4);
+    height: var(--_au-s4);
+    content: "";
+    background-color: var(--control-bg);
+    border: 1px solid var(--hairline);
+    transition:
+      background-color 150ms var(--_au-ease-io),
+      border-color 150ms var(--_au-ease-io),
+      box-shadow 150ms var(--_au-ease-io);
+  }
+
+  &::after {
+    position: absolute;
+    top: var(--_au-s05);
+    left: var(--_au-s05);
+    width: var(--_au-s3);
+    height: var(--_au-s3);
+    content: "";
+    background-color: var(--on-brand);
+    opacity: 0;
+    transition: opacity 150ms var(--_au-ease-io);
+  }
+
+  &:checked::before {
+    background-color: var(--brand);
+    border-color: var(--brand);
+  }
+
+  &:checked::after {
+    opacity: 1;
+  }
+
+  &:hover::before {
+    border-color: var(--hairline);
+  }
+
+  &:focus::before {
+    outline: none;
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px var(--focus-ring);
+  }
+}
+
+input[type="radio"] {
+  &::before {
+    border-radius: var(--_au-pill);
+  }
+
+  &::after {
+    mask: var(--_au-ico-radio) center / cover no-repeat;
+  }
+}
+
+input[type="checkbox"] {
+  &::before {
+    border-radius: var(--radius);
+  }
+
+  &::after {
+    mask: var(--_au-ico-check) center / cover no-repeat;
+  }
+}
+
+.cbi-checkbox {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}

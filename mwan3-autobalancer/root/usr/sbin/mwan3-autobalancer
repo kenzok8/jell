@@ -3,7 +3,7 @@
 
 // mwan3-autobalancer [run|once|restore]
 //   run      daemon (by-default): in interval sec check weight
-//   once     one ste, print summary, do not change weights
+//   once     one step, print summary, do not change weights
 //   restore  return weights by mwan3 config and exit
 
 import * as uloop from 'uloop';
@@ -12,9 +12,10 @@ import { plan, restore_plan } from 'mwan3_autobalancer.plan';
 import * as io from 'mwan3_autobalancer.io';
 
 const cmd = ARGV[0] ?? 'run';
-const cfg = io.load_config();
+let cfg = io.load_config();
 const states = {};
-let last_note = null, last_summary = null;
+let last_note = null, last_summary = null, last_info = [];
+let last_apply = null, apply_count = 0;
 
 function note(msg) {
 	if (msg != last_note) {
@@ -23,8 +24,9 @@ function note(msg) {
 	}
 }
 
-function snapshot() {
-	let inp = io.collect(cfg);
+function snapshot(c) {
+	c = c ?? cfg;
+	let inp = io.collect(c);
 	if (inp.error) {
 		note(inp.error);
 		return null;
@@ -33,15 +35,16 @@ function snapshot() {
 	return inp;
 }
 
-function do_restore() {
-	let inp = snapshot();
+function do_restore(c) {
+	c = c ?? cfg;
+	let inp = snapshot(c);
 	if (!inp)
 		return false;
 	let batch = restore_plan(inp);
 	if (batch == null)
 		return true;
 	let ok = io.nft_apply(batch);
-	warn(ok ? 'return default weghts\n' : 'failed to return default weghts\n');
+	warn(ok ? 'restored default weights\n' : 'failed to restore default weights\n');
 	return ok;
 }
 
@@ -54,7 +57,7 @@ function tick() {
 	if (cmd == 'once') {
 		for (let l in r.lines)
 			print(l + '\n');
-		print(`решение: ${r.summary}${r.batch ? ' (woild appy)' : ''}\n`);
+		print(`decision: ${r.summary}${r.batch ? ' (would apply)' : ''}\n`);
 		return;
 	}
 
@@ -62,10 +65,18 @@ function tick() {
 		last_summary = r.summary;
 		warn(`${cfg.observe ? 'observe: ' : ''}decision ${r.summary}\n`);
 	}
-	if (r.batch == null || cfg.observe)
-		return;
-	if (!io.nft_apply(r.batch))
-		note('nft refused batch, repeat it next time');
+	last_info = r.info ?? [];
+	if (r.batch != null && !cfg.observe) {
+		if (!io.chain_unchanged(inp.chain, inp.doc))
+			note('chain changed during pass, retry next time');
+		else if (!io.nft_apply(r.batch))
+			note('nft refused batch, repeat it next time');
+		else {
+			last_apply = time();
+			apply_count++;
+		}
+	}
+	io.save_state(states);
 }
 
 function run() {
@@ -73,7 +84,11 @@ function run() {
 		warn('disabled in /etc/config/mwan3_autobalancer\n');
 		exit(0);
 	}
-	warn(`run: policy ${cfg.policy}, ${cfg.observe ? 'observe (not changed)' : 'work mode'}, step ${cfg.interval} с\n`);
+	warn(`run: policy ${cfg.policy}, ${cfg.observe ? 'observe (not changed)' : 'work mode'}, step ${cfg.interval} s\n`);
+
+	let saved = io.load_state();
+	for (let name, st in saved)
+		states[name] = st;
 
 	uloop.init();
 	let timer = null;
@@ -82,20 +97,41 @@ function run() {
 		timer.set(cfg.interval * 1000);
 	});
 
-	// hotplug wakeup deamon after rebuld mwan3 chains
+	// hotplug wakeup daemon after rebuild of mwan3 chains
 	let conn = connect();
+	// rpcd adds ubus_rpc_session to every ubus method call; declare it,
+	// otherwise ucode rejects the call with UBUS_STATUS_INVALID_ARGUMENT.
+	let rpc_args = { ubus_rpc_session: 'string' };
 	conn.publish('mwan3_autobalancer', {
-		poke:   { call: req => { timer.set(3000); return 0; }, args: {} },
-		status: { call: req => ({ observe: cfg.observe, policy: cfg.policy, summary: last_summary }), args: {} }
+		poke:   { call: req => { timer.set(3000); return 0; }, args: rpc_args },
+		status: { call: req => ({
+			observe: cfg.observe, policy: cfg.policy, interval: cfg.interval,
+			total: cfg.total, hyst: cfg.hyst, summary: last_summary,
+			error: last_note, last_apply, apply_count, rules: last_info
+		}), args: rpc_args }
 	});
 
+	const reload = () => {
+		let old = cfg;
+		cfg = io.load_config();
+		last_note = null;
+		last_summary = null;
+		last_info = [];
+		warn(`reload: policy ${cfg.policy}, ${cfg.observe ? 'observe (not changed)' : 'work mode'}, step ${cfg.interval} s\n`);
+		if (!old.observe && (cfg.observe || old.policy != cfg.policy))
+			do_restore(old);
+		timer.set(cfg.interval * 1000);
+	};
+
 	const stop = () => {
+		io.save_state(states);
 		if (!cfg.observe)
 			do_restore();
 		uloop.end();
 	};
 	uloop.signal('SIGTERM', stop);
 	uloop.signal('SIGINT', stop);
+	uloop.signal('SIGHUP', reload);
 	uloop.run();
 }
 

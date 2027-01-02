@@ -1,0 +1,42 @@
+body[data-bg] {
+  & .page-bg {
+    --page-bg: var(--main-bg);
+    --page-bg-lqip: var(--main-bg-lqip);
+  }
+
+  & #maincontent {
+    position: relative;
+    background: color-mix(in srgb, var(--bg) 55%, transparent);
+  }
+
+  & header,
+  & .sidebar-panel-inner {
+    background: color-mix(
+      in srgb,
+      var(--bg) var(--main-bg-alpha, 67%),
+      transparent
+    );
+    backdrop-filter: blur(var(--main-bg-blur, 20px)) saturate(150%);
+  }
+
+  & .page-bg::before {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    content: "";
+    background: color-mix(
+      in srgb,
+      var(--bg) var(--main-bg-scrim, 20%),
+      transparent
+    );
+  }
+
+  & #maincontent .cbi-section {
+    background: color-mix(
+      in srgb,
+      var(--surface) var(--main-bg-alpha, 67%),
+      transparent
+    );
+  }
+}

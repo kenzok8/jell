@@ -1,0 +1,8 @@
+{% if (!blank_page): %}
+</div>
+</div>
+</div>
+<script>window.ShadcnSidebar=null,L.require("sidebar-shadcn").then(function(n){window.ShadcnSidebar=n}),L.require("menu-shadcn"),window.navigation&&L.require("router-shadcn");</script>
+{% endif %}
+</body>
+</html>

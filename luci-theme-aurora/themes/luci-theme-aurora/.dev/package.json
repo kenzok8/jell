@@ -1,0 +1,23 @@
+{
+  "name": "luci-theme-aurora-dev",
+  "private": true,
+  "description": "Development workspace for luci-theme-aurora",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "setup:router": "luci-theme-setup",
+    "build": "pnpm run clean && vite build",
+    "clean": "luci-theme-clean",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "devDependencies": {
+    "@eamonxg/luci-theme-devkit": "workspace:*",
+    "@eamonxg/luci-theme-tokens": "workspace:*",
+    "@types/node": "^24.0.0",
+    "prettier": "^3.6.2",
+    "vite": "^7.1.1"
+  }
+}

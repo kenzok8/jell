@@ -1,0 +1,14 @@
+@media (--motion-reduce) {
+  *,
+  ::before,
+  ::after {
+    transition-delay: 0s !important;
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
+    animation-delay: 0s !important;
+  }
+
+  .spinning::before {
+    animation-duration: 1s !important;
+  }
+}

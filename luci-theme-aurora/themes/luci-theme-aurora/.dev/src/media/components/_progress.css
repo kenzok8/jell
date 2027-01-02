@@ -1,0 +1,46 @@
+.cbi-progressbar {
+  position: relative;
+  width: 100%;
+  height: var(--_au-s35);
+  overflow: hidden;
+  cursor: help;
+  background-color: var(--surface-sunken);
+  border-radius: var(--_au-pill);
+
+  @media (--max-md) {
+    height: var(--_au-s4);
+  }
+
+  &::before {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    font-size: 0.75rem;
+    line-height: calc(1 / 0.75);
+    color: var(--text);
+    white-space: nowrap;
+    content: attr(title);
+    border-radius: var(--radius-2xl);
+    translate: -50% -50%;
+
+    @media (--max-md) {
+      line-height: 1.5;
+    }
+  }
+
+  [data-page="admin-system-package-manager"] &::before {
+    @media (--max-sm) {
+      font-size: 10px;
+    }
+  }
+
+  & > div {
+    height: 100%;
+    background-image: linear-gradient(
+      to right,
+      var(--progress-start),
+      var(--progress-end)
+    );
+    transition: width 250ms var(--_au-ease-io);
+  }
+}

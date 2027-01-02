@@ -31,6 +31,15 @@ function reducedMotion() {
 	return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
 
+/* Bring the new readings into view once, never on a poll. */
+function revealReading(panel) {
+	if (!panel || !panel.scrollIntoView || !window.requestAnimationFrame) return;
+	window.requestAnimationFrame(function() {
+		if (!panel.isConnected || panel.hidden) return;
+		panel.scrollIntoView({ block: 'nearest', behavior: lowPower() || reducedMotion() ? 'auto' : 'smooth' });
+	});
+}
+
 /* is the page rendered by the Vantage theme (L.env.media '/luci-static/vantage')? */
 /* the media path of the Vantage theme ('/luci-static/vantage'). Not a
    literal after `return`, and no slash-star in it: LuCI's jsmin takes
@@ -833,6 +842,7 @@ return baseclass.extend({
 	PATH_FORMS: PATH_FORMS,
 	unitPx: unitPx,
 	reducedMotion: reducedMotion,
+	revealReading: revealReading,
 	vantageTheme: vantageTheme,
 	svgRoot: svgRoot,
 	svgPath: svgPath,

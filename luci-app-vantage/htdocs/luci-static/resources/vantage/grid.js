@@ -156,7 +156,7 @@ var METHODS = {
 		/* Wide layouts ignore the saved fold. Only skip rendering when
 		   the container query actually hid the plot. */
 		this.chartFolded = !!(this.folds && this.folds.chart && this.el.plot && window.getComputedStyle(this.el.plot).display === 'none');
-		if (this.chartFolded && this.ui && this.ui.hover) this.chartHide();
+		if ((this.chartFolded || this.hiddenChart || this.editing) && this.ui && this.ui.hover) this.chartHide();
 		if (chartBack || (this.chartDue && !this.chartFolded && on.chart)) this.paintChart();
 		/* arranging: each tile's content starts below its handle bar */
 		if (this.editing) {

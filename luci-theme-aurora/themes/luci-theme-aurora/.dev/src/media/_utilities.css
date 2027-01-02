@@ -1,0 +1,124 @@
+.hidden {
+  display: none !important;
+}
+
+.left {
+  @media (--md) {
+    text-align: left !important;
+  }
+
+  &:not(td) {
+    text-align: left !important;
+  }
+}
+
+.right {
+  @media (--md) {
+    text-align: right !important;
+  }
+
+  &:not(td) {
+    text-align: right !important;
+  }
+}
+
+.top {
+  @media (--md) {
+    vertical-align: top !important;
+  }
+
+  &:not(td) {
+    vertical-align: top !important;
+  }
+}
+
+.bottom {
+  @media (--md) {
+    vertical-align: bottom !important;
+  }
+
+  &:not(td) {
+    vertical-align: bottom !important;
+  }
+}
+
+.center {
+  @media (--md) {
+    text-align: center !important;
+  }
+
+  &:not(td) {
+    text-align: center !important;
+  }
+}
+
+.middle {
+  @media (--md) {
+    vertical-align: middle !important;
+  }
+
+  &:not(td) {
+    vertical-align: middle !important;
+  }
+}
+
+.nowrap:not(span) {
+  @media (--md) {
+    white-space: nowrap;
+  }
+
+  &:not(td) {
+    white-space: nowrap;
+  }
+}
+
+.fade-in,
+.fade-out {
+  transition: opacity 250ms ease-in-out;
+}
+
+.fade-in {
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.fade-out {
+  pointer-events: none;
+  opacity: 0;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: opacity 1ms !important;
+  }
+}
+
+.spinning {
+  position: relative;
+  display: inline-block;
+  padding-left: var(--_au-s8) !important;
+
+  &::before {
+    position: absolute;
+    top: 50%;
+    left: 6px;
+    width: var(--_au-s5);
+    height: var(--_au-s5);
+    content: "";
+    background-color: currentColor;
+    mask: var(--_au-ico-spinning) center / cover no-repeat;
+    translate: 0 -50%;
+    animation: spin 1s linear infinite;
+  }
+
+  #view > &:first-child {
+    display: grid;
+    place-items: center;
+    width: fit-content;
+    min-height: calc(var(--spacing) * 48);
+    margin-inline: auto;
+
+    @media (--max-md) {
+      min-height: calc(100dvh - 4rem);
+    }
+  }
+}

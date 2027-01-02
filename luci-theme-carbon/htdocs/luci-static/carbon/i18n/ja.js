@@ -111,6 +111,7 @@
 	"Give connected devices custom names and icons by MAC address. Saved on this router without modifying DHCP static leases, and kept across theme and firmware upgrades.": "接続されたデバイスに MAC アドレスごとのカスタム名とアイコンを設定します。DHCP 静的リースを変更せずにルーターへ保存され、テーマやファームウェア更新後も維持されます。",
 	"Hidden network": "非公開ネットワーク",
 	"Hide detailed status": "詳細なステータスを隠す",
+	"Hide public IP and MAC addresses": "グローバル IP と MAC アドレスを隠す",
 	"High": "高負荷",
 	"Home Wi-Fi": "ホーム Wi-Fi",
 	"Icon": "アイコン",

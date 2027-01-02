@@ -1,0 +1,117 @@
+button,
+input[type="button"],
+input[type="submit"],
+input[type="reset"],
+.btn,
+.cbi-button {
+  display: inline-flex;
+  gap: var(--_au-s15);
+  align-items: center;
+  justify-content: center;
+  padding: var(--_au-s15) var(--_au-s3);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: calc(1.25 / 0.875);
+  cursor: pointer;
+  border-style: solid;
+  border-width: 1px;
+  border-radius: var(--radius-xl);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition:
+    background-color 150ms var(--_au-ease-io),
+    border-color 150ms var(--_au-ease-io),
+    transform 150ms var(--_au-ease-io),
+    scale 150ms var(--_au-ease-io);
+
+  @media (--max-md) {
+    font-size: 1rem;
+    font-weight: 500;
+    line-height: 1.5;
+  }
+
+  &[disabled] {
+    cursor: not-allowed;
+    opacity: var(--app-opacity-disabled);
+  }
+
+  .td & {
+    display: inline-flex;
+    flex: none;
+    width: auto;
+    white-space: nowrap;
+
+    @media (--max-md) {
+      min-height: calc(var(--spacing) * 9);
+      font-size: 0.875rem;
+      line-height: calc(1.25 / 0.875);
+    }
+  }
+}
+
+.btn,
+.cbi-button,
+.cbi-button-default,
+.cbi-button-download,
+.cbi-button-find,
+.cbi-button-link,
+.cbi-button-up,
+.cbi-button-down {
+  color: var(--text);
+  background-color: var(--surface-sunken);
+  border-color: var(--hairline);
+
+  &:hover {
+    background-color: var(--hover-faint);
+  }
+}
+
+.drag-handle {
+  color: var(--text-muted);
+  background-color: var(--surface-sunken);
+  border-color: var(--hairline);
+
+  &:hover {
+    background-color: var(--hover-faint);
+  }
+}
+
+.btn.primary,
+.cbi-button-action,
+.cbi-button-apply,
+.cbi-button-reload,
+.cbi-button-add,
+.cbi-button-edit {
+  color: var(--on-brand);
+  background-color: var(--brand);
+  border-color: var(--brand);
+
+  &:hover {
+    background-color: var(--brand-hover);
+  }
+}
+
+.cbi-button-positive,
+.cbi-button-fieldadd,
+.cbi-button-save {
+  color: var(--brand);
+  background-color: var(--brand-subtle);
+  border-color: transparent;
+
+  &:hover {
+    background-color: var(--brand-subtle-hover);
+  }
+}
+
+.cbi-button-negative,
+.cbi-section-remove .cbi-button,
+.cbi-button-reset,
+.cbi-button-remove {
+  color: var(--danger);
+  background-color: var(--danger-surface);
+  border-color: transparent;
+
+  &:hover {
+    background-color: var(--danger-surface-hover);
+  }
+}

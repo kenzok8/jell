@@ -111,6 +111,7 @@
 	"Give connected devices custom names and icons by MAC address. Saved on this router without modifying DHCP static leases, and kept across theme and firmware upgrades.": "Bağlı cihazlara MAC adresine göre özel adlar ve simgeler atayın. Statik DHCP kiralarını değiştirmeden bu yönlendiricide saklanır ve tema veya yazılım güncellemelerinde korunur.",
 	"Hidden network": "Gizli ağ",
 	"Hide detailed status": "Ayrıntılı durumu gizle",
+	"Hide public IP and MAC addresses": "Genel IP ve MAC adreslerini gizle",
 	"High": "Yüksek",
 	"Home Wi-Fi": "Ev Wi-Fi",
 	"Icon": "Simge",

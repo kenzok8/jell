@@ -11,7 +11,8 @@
 // nothing (standard input is not read):
 //
 //   hosts   { v, at, took, every, slow, low, acct, entries, partial,
-//           offloaded, hw, zeroed, dropped, hosts: [ { mac, rx, tx } ] }
+//           offloaded, hw, zeroed, dropped,
+//           hosts: [ { mac, rx, tx, conns } ] }
 //
 //     hosts      at most MAX_HOSTS, by MAC: the bytes this router received
 //                from each host (rx) and sent to it (tx), as its
@@ -19,8 +20,10 @@
 //                counting that host. They only grow, so every viewer takes
 //                its own rate from two answers, whoever else asks. A host
 //                nothing was counted for in IDLE_MS is dropped and counts
-//                from 0 when it comes back. Never a remote address, port
-//                or destination: a MAC and two numbers.
+//                from 0 when it comes back. conns: the entries the last
+//                read saw for it, fewer than it has where that read was
+//                partial. Never a remote address, port or destination: a
+//                MAC and three numbers.
 //     at         when the read began, ms on the monotonic clock: the same
 //                in every answer until the next read
 //     took       ms that read took: the saved state, the neighbours, the
@@ -313,7 +316,7 @@ function add(mac, rx, tx, now, st) {
 function feed(f, neigh, now, stop, st) {
 	let empty = !length(flows);
 	// "src=A" -> its host's MAC, '' (no host), false (no src field): once each
-	let memo = {}, e = [], n = 0, counted = 0, noacct = 0, off = 0, hw = 0, zeroed = 0, partial = false;
+	let memo = {}, conns = {}, e = [], n = 0, counted = 0, noacct = 0, off = 0, hw = 0, zeroed = 0, partial = false;
 	let who = (a) => {
 		let v = false;
 		if (substr(a, 0, 4) == 'src=') {
@@ -378,6 +381,7 @@ function feed(f, neigh, now, stop, st) {
 		// opened to (a port forward, another of this router's networks)
 		// sent the reply. As this router counts them: rx from, tx to
 		if (lo) {
+			conns[lo] = (conns[lo] ?? 0) + 1;
 			let t = totals[lo];
 			if (!t)
 				add(lo, dob, drb, now, st);
@@ -388,6 +392,7 @@ function feed(f, neigh, now, stop, st) {
 			}
 		}
 		if (lr && lr != lo) {
+			conns[lr] = (conns[lr] ?? 0) + 1;
 			let t = totals[lr];
 			if (!t)
 				add(lr, drb, dob, now, st);
@@ -406,6 +411,7 @@ function feed(f, neigh, now, stop, st) {
 	st.hw = hw;
 	st.zeroed = zeroed;
 	st.partial = partial;
+	st.conns = conns;
 
 	// An entry the read did not see may have ended, or the read missed
 	// it: a read stops short, and the kernel lists the table by position,
@@ -565,7 +571,7 @@ function fresh(l, now) {
 }
 
 function read(t0) {
-	let st = { entries: 0, counted: 0, noacct: 0, partial: false, offloaded: 0, hw: 0, zeroed: 0, dropped: 0, over: {} };
+	let st = { entries: 0, counted: 0, noacct: 0, partial: false, offloaded: 0, hw: 0, zeroed: 0, dropped: 0, over: {}, conns: {} };
 	let acct = acct_on(), f = (acct !== false) ? open(TABLE, 'r') : null;
 
 	if (f) {
@@ -595,7 +601,7 @@ function read(t0) {
 
 	let out = [];
 	for (let k in sort(keys(totals)))
-		push(out, { mac: k, rx: totals[k][0], tx: totals[k][1] });
+		push(out, { mac: k, rx: totals[k][0], tx: totals[k][1], conns: st.conns[k] ?? 0 });
 
 	return { acct, st, hosts: out, saved: save_state(t0) };
 }

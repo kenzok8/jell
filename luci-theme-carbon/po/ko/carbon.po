@@ -462,6 +462,10 @@ msgid "Hide detailed status"
 msgstr "자세한 상태 숨기기"
 
 #: htdocs/luci-static/carbon/carbon.js
+msgid "Hide public IP and MAC addresses"
+msgstr "공인 IP 및 MAC 주소 숨기기"
+
+#: htdocs/luci-static/carbon/carbon.js
 msgid "High"
 msgstr "높음"
 

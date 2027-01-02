@@ -462,6 +462,10 @@ msgid "Hide detailed status"
 msgstr "詳細なステータスを隠す"
 
 #: htdocs/luci-static/carbon/carbon.js
+msgid "Hide public IP and MAC addresses"
+msgstr "グローバル IP と MAC アドレスを隠す"
+
+#: htdocs/luci-static/carbon/carbon.js
 msgid "High"
 msgstr "高負荷"
 

@@ -1,0 +1,47 @@
+/**
+ * luci-theme-shadcn: rules shared by both build entries
+ * Copyright 2025 eamonxg <eamonxiong@gmail.com>
+ * Licensed to the public under the Apache License 2.0.
+ */
+
+html {
+  color-scheme: light;
+}
+
+html[data-darkmode="true"] {
+  color-scheme: dark;
+}
+
+.card-header img,
+.login-input-icon img,
+.login-pw-toggle img,
+img.shadcn-icon {
+  filter: brightness(0) saturate(100%);
+}
+
+html[data-darkmode="true"] .card-header img,
+html[data-darkmode="true"] .login-input-icon img,
+html[data-darkmode="true"] .login-pw-toggle img,
+html[data-darkmode="true"] img.shadcn-icon {
+  filter: brightness(0) saturate(100%) invert(1);
+}
+
+.card-header img,
+img.shadcn-icon {
+  opacity: 0.65;
+}
+
+#sidebar img.shadcn-icon {
+  opacity: 0.65;
+}
+
+html[data-darkmode="true"] #sidebar img.shadcn-icon {
+  opacity: 0.7;
+}
+
+.card-header button:hover img,
+#sidebar .sidebar-nav-item.active img,
+#sidebar .sidebar-accordion-item.active img,
+#sidebar .sidebar-nav-parent:hover img {
+  opacity: 1;
+}

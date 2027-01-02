@@ -111,6 +111,7 @@
 	"Give connected devices custom names and icons by MAC address. Saved on this router without modifying DHCP static leases, and kept across theme and firmware upgrades.": "Đặt tên và biểu tượng tùy chỉnh cho thiết bị đã kết nối theo địa chỉ MAC. Lưu trên router này mà không sửa DHCP tĩnh và được giữ lại khi nâng cấp giao diện hoặc firmware.",
 	"Hidden network": "Mạng ẩn",
 	"Hide detailed status": "Ẩn trạng thái chi tiết",
+	"Hide public IP and MAC addresses": "Ẩn địa chỉ IP công cộng và MAC",
 	"High": "Cao",
 	"Home Wi-Fi": "Wi-Fi gia đình",
 	"Icon": "Biểu tượng",

@@ -462,6 +462,10 @@ msgid "Hide detailed status"
 msgstr "收起详细状态"
 
 #: htdocs/luci-static/carbon/carbon.js
+msgid "Hide public IP and MAC addresses"
+msgstr "隐藏公网 IP 和 MAC 地址"
+
+#: htdocs/luci-static/carbon/carbon.js
 msgid "High"
 msgstr "高负载"
 

@@ -177,6 +177,98 @@ var METHODS = {
 		}).join('\n') + tail;
 	},
 
+	/* per-branch fold state: in memory for this page, never changing the saved layout */
+	isBranchFolded: function(id) {
+		return !!(this.foldedBranches && this.foldedBranches[id]);
+	},
+
+	branchSummary: function(b) {
+		var m = this.m || {}, clients = m.clients || [];
+		if (b.ap) {
+			var a = this.aps().filter(function(x) { return x.id === b.apId; })[0];
+			var apSta = clients.filter(function(c) { return c.ap && c.ap.id === b.apId; });
+			return {
+				clients: a ? a.clients : apSta.length,
+				wired: a ? a.wired : 0,
+				weak: this.weakOf(apSta),
+				items: b.ssids.length,
+				hasWired: !!(a && a.wired),
+				label: a ? a.name : b.apId,
+				rate: a ? a.rate : null
+			};
+		}
+		var r = (m.radios || []).filter(function(x) { return x.id === b.id; })[0];
+		/* by network, as the rows count them: a client on several links is on no one radio */
+		var sta = clients.filter(function(c) { return !c.ap && !c.peer && b.ssids.some(function(s) { return s.id === c.ssidId; }); });
+		return {
+			clients: sta.length,
+			wired: 0,
+			weak: this.weakOf(sta),
+			items: b.ssids.length,
+			hasWired: false,
+			label: r ? wifi.bandLabel(r.band) : b.id,
+			rate: (this.st && this.st.radioRates && this.st.radioRates[b.id]) || null
+		};
+	},
+
+	paintBranchCtrl: function(b, sum) {
+		if (!b || !b.ctrl) return;
+		var folded = this.isBranchFolded(b.id), wn = sum.weak.length;
+		b.folded = folded;
+		b.wrap.classList.toggle('vt-branch-folded', folded);
+		b.ssids.forEach(function(sn) { if (sn.el.hidden !== folded) sn.el.hidden = folded; });
+		b.foldBtn.setAttribute('aria-expanded', String(!folded));
+		var foldText = !folded ? _('Hide', 'vantage')
+			: sum.hasWired ? fmt.N_(sum.items, 'Show %d item', 'Show %d items').format(sum.items)
+			: fmt.N_(sum.items, 'Show %d SSID', 'Show %d SSIDs').format(sum.items);
+		txt(b.foldLabel, foldText);
+		txt(b.foldSr, ' (' + sum.label + ')');
+		setTitle(b.foldBtn, foldText + ' (' + sum.label + ')');
+		/* radio cards carry band, channel and traffic; keep client count visible when folded */
+		var showCount = folded && !b.ap;
+		if (b.sumClients.hidden !== !showCount) b.sumClients.hidden = !showCount;
+		if (showCount) txt(b.sumClients, sum.clients === 1 ? _('1 client') : _('%d clients').format(sum.clients));
+		if (b.weakBtn.hidden !== !wn) b.weakBtn.hidden = !wn;
+		if (wn) {
+			txt(b.weakText, _('%d weak').format(wn));
+			txt(b.weakSr, ' (' + sum.label + ')');
+			var weakAria = fmt.N_(wn, 'Show %d weak client on %s', 'Show %d weak clients on %s').format(wn, sum.label);
+			setTitle(b.weakBtn, weakAria);
+		}
+	},
+
+	toggleBranch: function(id) {
+		this.foldedBranches = this.foldedBranches || Object.create(null);
+		if (this.foldedBranches[id]) delete this.foldedBranches[id];
+		else this.foldedBranches[id] = true;
+		var b = this.hero && this.hero.radios ? this.hero.radios.filter(function(x) { return x.id === id; })[0] : null;
+		if (b && b.ctrl) this.paintBranchCtrl(b, this.branchSummary(b));
+		this.scheduleWires();
+		/* asked for, so the tile takes its new height at once */
+		if (this.held) delete this.held.hero;
+		if (typeof this.scheduleLayout === 'function') this.scheduleLayout();
+	},
+
+	focusWeakClient: function(macs) {
+		var tbody = this.el && this.el.tbody;
+		if (!tbody || typeof tbody.querySelectorAll !== 'function') return false;
+		var list = Array.prototype.slice.call(tbody.querySelectorAll('tr.vt-row'));
+		var target = list.filter(function(tr) { return macs.indexOf(tr.getAttribute('data-mac')) >= 0; })[0];
+		if (!target) return false;
+		if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+		return true;
+	},
+
+	/* Two keyboard actions to an affected client: activate this control,
+	   then Enter on the focused weak client row in the Clients list. The
+	   weak filter is this device's own clients; an access point's are
+	   listed under its name. */
+	jumpBranchWeak: function(b) {
+		var sum = this.branchSummary(b);
+		if (typeof this.showClients === 'function') this.showClients(b.ap ? 'ap:' + b.apId : 'weak');
+		this.focusWeakClient(sum.weak.map(function(c) { return c.mac; }));
+	},
+
 	/* the paired access points, a branch each (also one at the gateway's
 	   address: what it reports never makes it the gateway) */
 	aps: function() {
@@ -480,6 +572,27 @@ var METHODS = {
 				]));
 			return sn;
 		}
+		/* per-branch fold and weak-link jump controls inside the branch column,
+		   leaving direct children of .vt-branch untouched for layout and selectors */
+		function attachBranchCtrl(b, col) {
+			if (!b.ssids.length) return;
+			b.foldLabel = E('span', { 'class': 'vt-branch-fold-text' });
+			b.foldSr = E('span', { 'class': 'vt-sr' });
+			b.foldBtn = E('button', { 'type': 'button', 'class': 'vt-branch-fold', 'aria-expanded': 'true',
+				'click': function() { self.toggleBranch(b.id); } }, [ icon('chevron', 'vt-ico-sm'), b.foldLabel, b.foldSr ]);
+			b.sumClients = E('span', { 'class': 'vt-branch-sum vt-tn', 'hidden': 'hidden' });
+			b.weakText = E('span', { 'class': 'vt-tn' });
+			b.weakSr = E('span', { 'class': 'vt-sr' });
+			b.weakBtn = E('button', { 'type': 'button', 'class': 'vt-branch-weak', 'hidden': 'hidden',
+				'click': function() { self.jumpBranchWeak(b); } }, [ E('span', { 'class': 'vt-branch-dot', 'aria-hidden': 'true' }), b.weakText, b.weakSr ]);
+			if (b.ap) {
+				b.foldBtn.setAttribute('data-vt-tip', 'sens');
+				b.weakBtn.setAttribute('data-vt-tip', 'sens');
+			}
+			b.ctrl = E('div', { 'class': 'vt-branch-ctrl' }, [ b.foldBtn, b.sumClients, b.weakBtn ]);
+			col.insertBefore(b.ctrl, col.firstChild);
+			h.watch.push(b.ctrl);
+		}
 		var own = this.ownPorts(), owned = Object.keys(own).map(function(k) { return own[k]; });
 		if (m.wired) {
 			this.pathNets().forEach(function(n) {
@@ -505,7 +618,7 @@ var METHODS = {
 					var sn = { id: s.id, data: s, tone: null, ico: null, name: E('span', { 'class': 'vt-sens' }), dots: span('vt-dots'), count: span('vt-tn'), sig: null, rows: mesh ? span('vt-leaf-rows') : null };
 					sn.title = E('span', { 'class': 'vt-node-title vt-ssid-name' }, [ sn.name ]);
 					sn.el = E('button', { 'type': 'button', 'class': 'vt-node vt-node-ssid', 'data-vt-tip': 'sens',
-						'click': function() { self.filterSsid(sn.data.ssid, sn.data.band, sn.id); } }, [
+						'click': function() { self.filterSsid(sn.data.ssid, sn.data.mlo ? null : sn.data.band, sn.id); } }, [
 						E('span', { 'class': 'vt-node-body' }, [ sn.title, E('span', { 'class': 'vt-node-sub' }, [ sn.dots, sn.count ]) ].concat(sn.rows ? [ sn.rows ] : [])),
 						kindIcon('wifi')
 					]);
@@ -513,6 +626,7 @@ var METHODS = {
 					col.appendChild(sn.el);
 				});
 				if (!b.ssids.length) col.appendChild(E('span', { 'class': 'vt-empty-inline' }, [ _('No SSIDs') ]));
+				else attachBranchCtrl(b, col);
 				b.wrap = E('div', { 'class': 'vt-branch' }, [ b.el, col ]);
 				h.radios.push(b);
 			});
@@ -571,6 +685,7 @@ var METHODS = {
 				acol.appendChild(wn.el);
 			}
 			if (!ab.ssids.length && a.state === 'ok') acol.appendChild(E('span', { 'class': 'vt-empty-inline' }, [ _('No SSIDs') ]));
+			else if (ab.ssids.length) attachBranchCtrl(ab, acol);
 			/* plugged into another: under it and further in, three steps at most */
 			ab.wrap = E('div', { 'class': 'vt-branch vt-branch-peer' + (a.parent ? ' vt-branch-d' + Math.min(a.depth, 3) : '') }, [ ab.el, acol ]);
 			h.radios.push(ab);
@@ -722,17 +837,18 @@ var METHODS = {
 		h.radios.forEach(function(b) {
 			if (b.wired) { self.updateWiredBranch(b); return; }
 			if (b.ap) { self.updateApBranch(b); return; }
-			var r = radios[b.id], rr = st.radioRates[b.id];
+			var r = radios[b.id], rr = st.radioRates[b.id], cac = !!(r && r.dfs && r.dfs.active);
 			if (!r) return;
-			setClass(b.el, 'vt-node vt-node-radio' + (r.up ? '' : ' vt-node-off'));
+			var dfsLabel = cac ? (r.dfs.left > 0 ? _('DFS check · %s').format(fmt.duration(r.dfs.left)) : _('DFS check')) : null;
+			setClass(b.el, 'vt-node vt-node-radio' + (r.up || cac ? '' : ' vt-node-off'));
 			setClass(b.badge, 'vt-band vt-band-' + (r.band || 'x'));
 			txt(b.badge, wifi.bandLabel(r.band));
 			txt(b.gen, r.gen || '');
 			txt(b.title, r.channel ? (r.width ? _('Ch %d · %d MHz').format(r.channel, r.width) : _('Ch %d').format(r.channel)) : _('Channel —'));
-			txt(b.sub, r.disabled ? _('Disabled') : !r.up ? _('Down', 'vantage') : rr ? fmt.rates(rr.tx, rr.rx) : fmt.DASH);
+			txt(b.sub, r.disabled ? _('Disabled') : dfsLabel ? dfsLabel : !r.up ? _('Down', 'vantage') : rr ? fmt.rates(rr.tx, rr.rx) : fmt.DASH);
 			b.active = !!(rr && rr.rx + rr.tx > 50e3);
 			b.rate = rr ? rr.rx + rr.tx : 0;
-			if (h.compact) self.paintLine(b, rr || null, r.disabled ? _('Disabled') : !r.up ? _('Down', 'vantage') : null);
+			if (h.compact) self.paintLine(b, rr || null, r.disabled ? _('Disabled') : dfsLabel ? dfsLabel : !r.up ? _('Down', 'vantage') : null);
 			b.ssids.forEach(function(sn) {
 				var s = ssids[sn.id];
 				if (!s) return;
@@ -766,6 +882,7 @@ var METHODS = {
 				sn.active = !!(sr && sr.rx + sr.tx > 50e3);
 				if (h.compact) self.paintLine(sn, sr || null, null, self.weakOf(m.clients.filter(function(c) { return c.ssidId === s.id; })));
 			});
+			if (b.ctrl) self.paintBranchCtrl(b, self.branchSummary(b));
 		});
 	},
 
@@ -883,6 +1000,7 @@ var METHODS = {
 		});
 		b.active = !!(ok && r && r.rx + r.tx > 50e3);
 		b.rate = ok && r ? r.rx + r.tx : 0;
+		if (b.ctrl) this.paintBranchCtrl(b, this.branchSummary(b));
 		if (!b.dn) return;
 		/* compact: all it has in one count, its state beside its name;
 		   a node's rate is what its rows would have added up to */
@@ -1073,7 +1191,7 @@ var METHODS = {
 				else if (!(self.m && self.m.uplink && self.m.uplink.isWan) && !self.aps().some(function(a) { return a.id === b.apId && a.port; })) { w.from = h.gw; w.elbow = true; w.alt = h.ap; }
 			}
 			out.push(w);
-			b.ssids.forEach(function(sn) { out.push({ key: 's:' + b.id + ':' + sn.id, from: b.el, to: sn.el, active: sn.active, speed: 1 }); });
+			if (!b.folded) b.ssids.forEach(function(sn) { out.push({ key: 's:' + b.id + ':' + sn.id, from: b.el, to: sn.el, active: sn.active, speed: 1 }); });
 		});
 		return out;
 	},

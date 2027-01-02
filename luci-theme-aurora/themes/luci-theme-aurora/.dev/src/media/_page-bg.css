@@ -1,0 +1,27 @@
+.page-bg {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image: var(--page-bg-lqip, var(--page-bg));
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: cover;
+  transform: translateZ(0);
+
+  &::after {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    content: "";
+    background-image: var(--page-bg);
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: cover;
+    opacity: 0;
+    transition: opacity 0.5s ease;
+  }
+
+  &.full-loaded::after {
+    opacity: 1;
+  }
+}

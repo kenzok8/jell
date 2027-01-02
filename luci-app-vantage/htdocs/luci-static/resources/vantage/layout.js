@@ -14,7 +14,7 @@
 var TILES = [ 'hero', 'chart', 'radios', 'clients', 'sys', 'talk', 'ssids', 'wg', 'ports', 'upnp' ];
 
 /* tiles that only exist with Wi-Fi (Clients lists wired hosts too, and
-   Top talkers ranks those with a port to themselves) */
+   Top talkers ranks those whose traffic is counted) */
 var WIFI = { radios: true, ssids: true };
 
 /* the tile that only exists with a WireGuard tunnel, with Wi-Fi or

@@ -111,6 +111,7 @@
 	"Give connected devices custom names and icons by MAC address. Saved on this router without modifying DHCP static leases, and kept across theme and firmware upgrades.": "Weisen Sie verbundenen Geräten anhand ihrer MAC-Adresse eigene Namen und Symbole zu. Auf diesem Router gespeichert, ohne statische DHCP-Leases zu ändern; bleibt bei Theme- und Firmware-Upgrades erhalten.",
 	"Hidden network": "Verstecktes Netzwerk",
 	"Hide detailed status": "Detaillierten Status ausblenden",
+	"Hide public IP and MAC addresses": "Öffentliche IP- und MAC-Adressen ausblenden",
 	"High": "Hoch",
 	"Home Wi-Fi": "Heim-WLAN",
 	"Icon": "Symbol",

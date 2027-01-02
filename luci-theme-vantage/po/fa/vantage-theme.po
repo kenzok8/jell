@@ -19,6 +19,27 @@ msgstr "جدول «%h» «%h»"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
+msgid "%d chain"
+msgid_plural "%d chains"
+msgstr[0] "%d زنجیره"
+msgstr[1] "%d زنجیره"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgctxt "vantage-theme"
+msgid "%d change"
+msgid_plural "%d changes"
+msgstr[0] "%d تغییر"
+msgstr[1] "%d تغییر"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "%d matching rule"
+msgid_plural "%d matching rules"
+msgstr[0] "%d قاعده‌ی همخوان"
+msgstr[1] "%d قاعده‌ی همخوان"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
 msgid "%d more chain at this hook"
 msgid_plural "%d more chains at this hook"
 msgstr[0] "%d زنجیره‌ی دیگر در این قلاب"
@@ -110,6 +131,11 @@ msgstr "اقدامات"
 msgctxt "vantage-theme"
 msgid "Active"
 msgstr "فعال"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "Active traffic in chain: %.1000mPackets, %.1024mBytes"
+msgstr "ترافیک زنجیره: %.1000mPackets, %.1024mBytes"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
@@ -239,6 +265,10 @@ msgid "Chains no rule jumps to directly"
 msgstr "زنجیره‌هایی که هیچ قاعده‌ای مستقیم به آن‌ها نمی‌پرد"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Changed configurations"
+msgstr "پیکربندی‌های تغییرکرده"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Channel"
 msgstr "کانال"
 
@@ -249,6 +279,11 @@ msgstr "بررسی به‌روزرسانی"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Checking…"
 msgstr "در حال بررسی…"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "Clear filter"
+msgstr "پاک کردن فیلتر"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Client rates"
@@ -382,6 +417,11 @@ msgstr "دورانداختن: سیاست %s"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
+msgid "Drops & rejects"
+msgstr "دورانداختن و رد"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
 msgid "Drops unmatched"
 msgstr "ناهمخوان‌ها را دور می‌اندازد"
 
@@ -435,6 +475,20 @@ msgstr "پرونده‌ها"
 msgctxt "vantage-theme"
 msgid "Filter"
 msgstr "پالایه"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "Filter firewall rules"
+msgstr "فیلتر کردن قاعده‌های دیوار آتش"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "Filter rules by comment, chain, port, address…"
+msgstr "فیلتر قاعده‌ها بر اساس توضیح، زنجیره، پورت، نشانی…"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Firewall rules or zone policies"
+msgstr "قاعده‌های دیوار آتش یا سیاست‌های ناحیه"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
@@ -660,6 +714,10 @@ msgid "Logging"
 msgstr "ثبت گزارش"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Login accounts (rpcd)"
+msgstr "حساب‌های ورود (rpcd)"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Login background"
 msgstr "پس‌زمینه‌ی صفحه‌ی ورود"
 
@@ -695,6 +753,11 @@ msgstr "پوشاندن نشانی (Masquerade)"
 msgctxt "vantage-theme"
 msgid "Match Tags"
 msgstr "تطبیق برچسب‌ها"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "Matched only"
+msgstr "فقط دارای برخورد"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Memory"
@@ -742,6 +805,10 @@ msgid "Network device table \"%h\""
 msgstr "جدول دستگاه شبکه «%h»"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Network or LAN settings"
+msgstr "تنظیمات شبکه یا LAN"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Network path background"
 msgstr "پس‌زمینه‌ی مسیر شبکه"
 
@@ -750,9 +817,19 @@ msgctxt "vantage-theme"
 msgid "Next rule"
 msgstr "قاعده‌ی بعدی"
 
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "No firewall rules match this filter"
+msgstr "هیچ قاعده‌ی دیوار آتش با این فیلتر همخوان نیست"
+
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "No matching pages"
 msgstr "صفحه‌ی همخوانی نیست"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
+msgctxt "vantage-theme"
+msgid "No matching rules"
+msgstr "قاعده‌ی همخوانی نیست"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
@@ -804,6 +881,10 @@ msgstr "خاموش"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "On"
 msgstr "روشن"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "On this page"
+msgstr "در این صفحه"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Once a day this browser reads the project's package list on GitHub Pages, which shows GitHub this computer's IP address and the address this page was opened at. For this browser only."
@@ -989,6 +1070,10 @@ msgid "SRV"
 msgstr "SRV"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "SSH (Dropbear) access"
+msgstr "دسترسی SSH (Dropbear)"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Saved in this browser only."
 msgstr "فقط در این مرورگر ذخیره شد."
 
@@ -1004,6 +1089,11 @@ msgstr "جست‌وجوی صفحه‌ها"
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Search pages and devices"
 msgstr "جستجوی صفحه‌ها و دستگاه‌ها"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgctxt "vantage-theme"
+msgid "Section"
+msgstr "بخش"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "See the latest release"
@@ -1103,6 +1193,11 @@ msgstr "سامانه"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgctxt "vantage-theme"
+msgid "Tab"
+msgstr "زبانه"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgctxt "vantage-theme"
 msgid "Tags"
 msgstr "برچسب‌ها"
 
@@ -1114,6 +1209,10 @@ msgstr "اندازه‌ی متن"
 msgctxt "vantage-theme"
 msgid "Theme"
 msgstr "پوسته"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "These changes affect: %s. Applying them could interrupt access to LuCI or SSH — prefer Save & Apply with auto-rollback over Apply unchecked."
+msgstr "این تغییرها بر این موارد اثر می‌گذارند: %s. اعمالشان ممکن است دسترسی به LuCI یا SSH را قطع کند؛ به‌جای «Apply unchecked» از «ذخیره و اعمال» با بازگردانی خودکار استفاده کنید."
 
 #: luci-theme-vantage/htdocs/luci-static/resources/vantage-theme/nftflow.js
 msgctxt "vantage-theme"
@@ -1232,8 +1331,16 @@ msgid "Warning"
 msgstr "هشدار"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Web server (uHTTPd) settings"
+msgstr "تنظیمات وب‌سرور (uHTTPd)"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "What's new"
 msgstr "چه چیز تازه‌ای هست"
+
+#: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+msgid "Wi-Fi settings"
+msgstr "تنظیمات Wi-Fi"
 
 #: luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 msgid "Wireless"

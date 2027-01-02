@@ -176,22 +176,32 @@ return baseclass.extend({
 		this.ids = Object.create(null);
 		Object.keys(m.chains).forEach((k, i) => { this.ids[k] = 'v-nft-c' + i; });
 		this.cards = Object.create(null);
+		this.cardMeta = Object.create(null);
+		this.sections = [];
+		this.filter = { query: '', matchedOnly: false, dropsOnly: false };
 
 		const tabs = E('ul', { 'class': 'cbi-tabmenu v-nft-tabs', 'role': 'group', 'aria-label': _('View', 'vantage-theme') });
 		const panel = E('div', { 'class': 'v-nft-panel' }, [
 			E('h3', {}, [ _('Packet path', 'vantage-theme') ]),
-			this.chart(),
-			E('h3', {}, [ _('Chains', 'vantage-theme') ]),
-			E('div', { 'class': 'v-nft-chains' }, this.cardsOf(m.bases))
+			this.chart()
 		]);
-		m.others.forEach((t) => {
-			panel.appendChild(E('h3', {}, [ tableTitle(t) ]));
-			panel.appendChild(E('div', { 'class': 'v-nft-chains' }, this.cardsOf(t.chains)));
-		});
-		if (m.unused.length) {
-			panel.appendChild(E('h3', {}, [ m.namedMaps ? _('Chains no rule jumps to directly', 'vantage-theme') : _('Chains no rule jumps to', 'vantage-theme') ]));
-			panel.appendChild(E('div', { 'class': 'v-nft-chains' }, this.cardsOf(m.unused, true)));
-		}
+		const addSection = (title, keys, regular) => {
+			const h = E('h3', {}, [ title ]);
+			const list = E('div', { 'class': 'v-nft-chains' }, this.cardsOf(keys, regular));
+			panel.appendChild(h);
+			panel.appendChild(list);
+			this.sections.push({ heading: h, list, keys, regular: !!regular });
+		};
+		panel.appendChild(this.filterBar());
+		addSection(_('Chains', 'vantage-theme'), m.bases, false);
+		m.others.forEach((t) => addSection(tableTitle(t), t.chains, false));
+		if (m.unused.length)
+			addSection(m.namedMaps ? _('Chains no rule jumps to directly', 'vantage-theme') : _('Chains no rule jumps to', 'vantage-theme'), m.unused, true);
+		this.noMatchEl = E('div', { 'class': 'v-nft-nomatch', 'hidden': '' }, [
+			E('span', {}, [ _('No firewall rules match this filter', 'vantage-theme') ]),
+			E('button', { 'type': 'button', 'class': 'v-nft-pill', 'click': () => this.clearFilter() }, [ _('Clear filter', 'vantage-theme') ])
+		]);
+		panel.appendChild(this.noMatchEl);
 
 		const box = E('div', { 'class': 'v-nft' }, [ tabs, panel ]);
 		const set = (mode) => {
@@ -214,6 +224,114 @@ return baseclass.extend({
 		root.insertBefore(box, root.firstChild);
 		set(storageGet(MODE_KEY) === 'table' ? 'table' : 'flow');
 		if (window.ResizeObserver) new ResizeObserver(() => this.fit()).observe(this.el);
+	},
+
+	filterActive() {
+		const f = this.filter;
+		return !!(f && (f.query.trim() || f.matchedOnly || f.dropsOnly));
+	},
+
+	filterBar() {
+		const input = E('input', {
+			'type': 'search', 'class': 'v-nft-search', 'autocomplete': 'off', 'spellcheck': 'false',
+			'placeholder': _('Filter rules by comment, chain, port, address…', 'vantage-theme'),
+			'aria-label': _('Filter firewall rules', 'vantage-theme'),
+			'input': (ev) => {
+				this.filter.query = ev.target.value;
+				this.applyFilter();
+			}
+		});
+		const clearBtn = E('button', {
+			'type': 'button', 'class': 'v-nft-clear', 'hidden': '',
+			'aria-label': _('Clear filter', 'vantage-theme'),
+			'title': _('Clear filter', 'vantage-theme'),
+			'click': () => { this.clearFilter(); if (input.focus) input.focus(); }
+		}, [ '×' ]);
+		const matchedBtn = this.m.hasCounters ? E('button', {
+			'type': 'button', 'class': 'v-nft-pill', 'aria-pressed': 'false',
+			'click': () => {
+				this.filter.matchedOnly = !this.filter.matchedOnly;
+				matchedBtn.setAttribute('aria-pressed', String(this.filter.matchedOnly));
+				this.applyFilter();
+			}
+		}, [ _('Matched only', 'vantage-theme') ]) : null;
+		const dropsBtn = E('button', {
+			'type': 'button', 'class': 'v-nft-pill', 'aria-pressed': 'false',
+			'click': () => {
+				this.filter.dropsOnly = !this.filter.dropsOnly;
+				dropsBtn.setAttribute('aria-pressed', String(this.filter.dropsOnly));
+				this.applyFilter();
+			}
+		}, [ _('Drops & rejects', 'vantage-theme') ]);
+		const status = E('span', { 'class': 'v-nft-status', 'role': 'status', 'aria-live': 'polite', 'hidden': '' });
+		this.filterUi = { input, clearBtn, matchedBtn, dropsBtn, status };
+		const controls = [ E('div', { 'class': 'v-nft-search-wrap' }, [ input, clearBtn ]) ];
+		if (matchedBtn) controls.push(matchedBtn);
+		controls.push(dropsBtn, status);
+		return E('div', { 'class': 'v-nft-bar', 'role': 'search', 'aria-label': _('Filter firewall rules', 'vantage-theme') }, controls);
+	},
+
+	clearFilter() {
+		this.filter.query = '';
+		this.filter.matchedOnly = false;
+		this.filter.dropsOnly = false;
+		if (this.filterUi) {
+			this.filterUi.input.value = '';
+			if (this.filterUi.matchedBtn) this.filterUi.matchedBtn.setAttribute('aria-pressed', 'false');
+			if (this.filterUi.dropsBtn) this.filterUi.dropsBtn.setAttribute('aria-pressed', 'false');
+		}
+		this.applyFilter();
+	},
+
+	applyFilter() {
+		const active = this.filterActive();
+		const tokens = nftmodel.parseQuery(this.filter.query);
+		const opts = { matchedOnly: this.filter.matchedOnly, dropsOnly: this.filter.dropsOnly };
+		if (this.filterUi) this.filterUi.clearBtn.hidden = !this.filter.query;
+		let totalChains = 0, totalRules = 0;
+		this.sections.forEach((sec) => {
+			let shown = 0;
+			sec.keys.forEach((k) => {
+				const card = this.cards[k], meta = this.cardMeta[k];
+				if (!card || !meta) return;
+				if (!active) {
+					card.hidden = false;
+					if (meta.savedOpen != null) { card.open = meta.savedOpen; meta.savedOpen = null; }
+					if (meta.built) meta.rebuild();
+					shown++;
+					return;
+				}
+				const res = nftmodel.chainMatches(this.m, k, tokens, opts);
+				if (res.total === 0) {
+					if (meta.savedOpen == null) meta.savedOpen = !!card.open;
+					card.hidden = true;
+					return;
+				}
+				if (meta.savedOpen == null) meta.savedOpen = !!card.open;
+				card.hidden = false;
+				card.open = true;
+				meta.rebuild();
+				shown++;
+				totalChains++;
+				totalRules += res.total;
+			});
+			sec.heading.hidden = active && shown === 0;
+			sec.list.hidden = active && shown === 0;
+			Array.prototype.forEach.call(sec.list.children || [], (n) => {
+				if (n.classList && n.classList.contains('v-nft-empty')) n.hidden = active;
+			});
+		});
+		if (this.noMatchEl) this.noMatchEl.hidden = !(active && totalChains === 0);
+		if (this.filterUi) {
+			this.filterUi.status.hidden = !active;
+			if (active) {
+				this.filterUi.status.textContent = totalChains === 0
+					? _('No matching rules', 'vantage-theme')
+					: N_(totalRules, '%d matching rule', '%d matching rules', 'vantage-theme').format(totalRules) + ' · ' +
+						N_(totalChains, '%d chain', '%d chains', 'vantage-theme').format(totalChains);
+			}
+			else this.filterUi.status.textContent = '';
+		}
 	},
 
 	/* the way through the hooks: in, a fork (to this device and back out,
@@ -296,6 +414,7 @@ return baseclass.extend({
 	show(k) {
 		const card = this.cards[k];
 		if (!card) return;
+		if (card.hidden && this.filterActive()) this.clearFilter();
 		card.open = true;
 		card.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
 		const s = card.querySelector('summary');
@@ -330,16 +449,39 @@ return baseclass.extend({
 				&& group(m.chains[o].family) === group(c.family) && live(m.chains[o])).length;
 			if (more) meta.push(N_(more, '%d more chain at this hook', '%d more chains at this hook', 'vantage-theme').format(more));
 		}
+		const summaryKids = [ E('strong', {}, [ c.name ]), E('span', { 'class': 'v-nft-meta' }, [ meta.join(' · ') ]) ];
+		if (c.hits && c.hits.packets > 0) {
+			summaryKids.push(E('span', {
+				'class': 'v-nft-hits',
+				'title': _('Active traffic in chain: %.1000mPackets, %.1024mBytes', 'vantage-theme').format(c.hits.packets, c.hits.bytes)
+			}, [ _('%s matched', 'vantage-theme').format('%.1024mB'.format(c.hits.bytes)) ]));
+		}
+		if (c.base) summaryKids.push(this.policyChip(c));
 		const card = E('details', { 'class': 'v-nft-card', 'id': this.ids[k], 'data-chain': c.name, 'data-family': c.family }, [
-			E('summary', {}, [ E('strong', {}, [ c.name ]), E('span', { 'class': 'v-nft-meta' }, [ meta.join(' · ') ]) ].concat(c.base ? [ this.policyChip(c) ] : []))
+			E('summary', {}, summaryKids)
 		]);
 		/* the chains that drop what no rule accepts start open */
 		card.open = c.base && c.policy === 'drop';
-		let built = false;
-		const fill = () => { if (!built && card.open) { built = true; card.appendChild(this.flow(k, [ k ], [])); } };
+		const state = { built: false, flowEl: null, savedOpen: null, rebuild: null };
+		state.rebuild = () => {
+			/* closed: drawn when opened next, with the filter of then */
+			if (!card.open) {
+				if (state.flowEl) state.flowEl.remove();
+				state.flowEl = null;
+				state.built = false;
+				return;
+			}
+			const next = this.flow(k, [ k ], []);
+			if (state.flowEl && state.flowEl.parentNode === card) card.replaceChild(next, state.flowEl);
+			else card.appendChild(next);
+			state.flowEl = next;
+			state.built = true;
+		};
+		const fill = () => { if (!state.built && card.open) state.rebuild(); };
 		card.addEventListener('toggle', fill);
 		fill();
 		this.cards[k] = card;
+		this.cardMeta[k] = state;
 		return card;
 	},
 
@@ -376,10 +518,14 @@ return baseclass.extend({
 
 	/* a chain's rules as steps. path: the chains opened above it (to stop
 	   at a loop); stack: the chains to come back to (a jump adds its
-	   chain, a goto doesn't) */
+	   chain, a goto doesn't). Filtered as the page is; a chain opened from
+	   a rule that matched, with no match of its own, is drawn whole */
 	flow(k, path, stack) {
 		const c = this.m.chains[k];
 		const list = E('ol', { 'class': 'v-nft-flow' });
+		const active = this.filterActive() && (path.length < 2 || nftmodel.chainMatches(this.m, k, this.filter.query, this.filter).total > 0);
+		const tokens = active ? nftmodel.parseQuery(this.filter.query) : [];
+		const opts = active ? { matchedOnly: this.filter.matchedOnly, dropsOnly: this.filter.dropsOnly } : null;
 		const step = (r) => {
 			const row = this.luciRow(r);
 			const cond = r.parts.conds && row ? conditions(row, r.verdict.kind === 'vmap') : null;
@@ -394,26 +540,36 @@ return baseclass.extend({
 			if (also) what.push(also);
 			const then = this.outcome(r.verdict, c, path, stack);
 			if (r.counter)
-				then.push(E('span', { 'class': 'v-nft-count', 'title': _('Traffic matched by rule: %.1000mPackets, %.1024mBytes', 'nft counter').format(r.counter.packets, r.counter.bytes) },
-					[ _('%s matched', 'vantage-theme').format('%.1024mB'.format(r.counter.bytes)) ]));
+				then.push(E('span', {
+					'class': 'v-nft-count',
+					'data-matched': String(r.counter.packets > 0),
+					'title': _('Traffic matched by rule: %.1000mPackets, %.1024mBytes', 'nft counter').format(r.counter.packets, r.counter.bytes)
+				}, [ _('%s matched', 'vantage-theme').format('%.1024mB'.format(r.counter.bytes)) ]));
 			return E('li', { 'class': 'v-nft-step' }, [
 				E('span', { 'class': 'v-nft-n' }, [ String(r.index + 1) ]),
 				E('div', { 'class': 'v-nft-what' }, what),
 				E('div', { 'class': 'v-nft-then' }, then)
 			]);
 		};
-		c.rules.slice(0, MAX_STEPS).forEach((r) => list.appendChild(step(r)));
-		if (c.rules.length > MAX_STEPS) {
+		const visibleRules = active ? c.rules.filter((r) => {
+			if (nftmodel.ruleMatches(r, tokens, opts)) return true;
+			return nftmodel.leadsTo(r, opts).some((t) => {
+				const tk = nftmodel.keyOf(c.family, c.table, t);
+				return path.indexOf(tk) < 0 && nftmodel.chainMatches(this.m, tk, tokens, opts).total > 0;
+			});
+		}) : c.rules;
+		visibleRules.slice(0, MAX_STEPS).forEach((r) => list.appendChild(step(r)));
+		if (visibleRules.length > MAX_STEPS) {
 			const more = E('li', { 'class': 'v-nft-step v-nft-step-more' }, [
 				E('span', { 'class': 'v-nft-n', 'aria-hidden': 'true' }),
 				E('button', { 'type': 'button', 'class': 'v-nft-verdict v-nft-jump', 'click': () => {
-					c.rules.slice(MAX_STEPS).forEach((r) => list.insertBefore(step(r), more));
+					visibleRules.slice(MAX_STEPS).forEach((r) => list.insertBefore(step(r), more));
 					more.remove();
-				} }, [ N_(c.rules.length - MAX_STEPS, 'Show %d more rule', 'Show %d more rules', 'vantage-theme').format(c.rules.length - MAX_STEPS) ])
+				} }, [ N_(visibleRules.length - MAX_STEPS, 'Show %d more rule', 'Show %d more rules', 'vantage-theme').format(visibleRules.length - MAX_STEPS) ])
 			]);
 			list.appendChild(more);
 		}
-		list.appendChild(this.end(path, stack));
+		if (!active) list.appendChild(this.end(path, stack));
 		return list;
 	},
 
